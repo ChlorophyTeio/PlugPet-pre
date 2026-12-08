@@ -9,6 +9,7 @@
 #define PC_ASSISTANT_ESP_LINK_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <wchar.h>
 
 #ifdef __cplusplus
@@ -40,8 +41,29 @@ int esp_link_handshake(char *msg, size_t msg_cap);
 /* 指定总超时的握手（自动扫描时用较短超时）。 */
 int esp_link_handshake_ms(char *msg, size_t msg_cap, int total_ms);
 
-/* 读一行，timeout_ms 内没有完整行返回 0。 */
+/* 读一行，timeout_ms 内没有完整行返回 0。0 只检查已到达的数据。
+ * 触摸应答由连接层缓存，普通串口消费者继续读取其它应答。 */
 int esp_link_read_line(char *buf, size_t cap, int timeout_ms);
+
+enum { ESP_TOUCH_CHANNELS = 3 };
+
+typedef struct {
+        int gpio;
+        uint32_t raw;
+        uint32_t filtered;
+        uint32_t baseline;
+        int pressed;
+} esp_touch_channel_t;
+
+typedef struct {
+        uint64_t received_ms;
+        int press_pct;
+        int release_pct;
+        int direction;
+        esp_touch_channel_t channels[ESP_TOUCH_CHANNELS];
+} esp_touch_sample_t;
+
+const esp_touch_sample_t *esp_link_touch_latest(void);
 
 #ifdef __cplusplus
 }

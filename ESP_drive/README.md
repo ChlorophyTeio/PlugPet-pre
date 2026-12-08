@@ -7,7 +7,16 @@
 触发方式：串口命令（后续可由 PC 监控软件转发）；已兼容 PC 端
 `cn esp` → `bk esp\n` 握手，可被现有上位机扫描绑定。
 
-## SD 卡目录（仓库内 `sdcard/` 原样复制到卡根目录）
+## 资源目录（TF 卡或板载 Flash）
+
+固件优先挂载 FAT32 TF 卡。没有可挂载的卡时，会使用板载 Flash 的 12 MiB
+`petdata` 分区。两种介质都使用相同的目录和 UART0 同步协议，启动日志会显示实际挂载的介质。
+
+无卡首次使用时，用 PlatformIO 的 **Upload** 烧录固件和分区表，启动后
+关闭串口监视器，在仓库根目录运行 `utils\DL_SD.bat COM7 -Full`，把 `COM7`
+换成实际端口。首次会自动初始化空白的 `petdata` 分区，已写入的资源断电后保留。
+
+用 TF 卡时，可以把仓库的 `release/sdcard/` 内容复制到卡根目录。两种介质的文件布局如下。
 
 ```
 /config.txt                     索引配置
@@ -98,8 +107,13 @@ h=24
 | `ul:all` | 卸载所有非常驻资源 |
 | `cn:ram` | 查询 PSRAM，应答 `bk:ram,<百分比>\n` |
 | `cn:esp` | 握手，应答 `bk:esp\n`（旧 `cn esp` → `bk esp\n`） |
+| `cn:touch` | 返回三路触摸状态，供 PC_Assistant 的「触摸监控」读取 |
 | `sr` | 重新读取 `config.txt`、重建控件、重新预加载常驻 |
 | `help` / `?` | 命令帮助 |
+
+触摸应答是 `bk:touch,<按下阈值%>,<松开阈值%>,<方向>,...`。后续按左、中、右顺序
+各返回一组 `GPIO,原始计数,中值滤波计数,开机基线,按下状态`。方向为 WROOM-32 的
+`-1` 或 S3 的 `1`，按下状态为 `0` 或 `1`，基线为 `0` 表示尚无有效校准。
 
 `sa` 字段：
 
@@ -162,12 +176,80 @@ sa:1,0,0,,2,0,b    播放 2 次后返回 "sa:1 over"，继续播放
 
 ## 编译 / 烧录 / 监视
 
-必须在 **cmd.exe**（ESP-IDF 不支持 Git Bash/MSYS）：
+### VS Code + PlatformIO
+
+安装 **PlatformIO IDE** 扩展，在 VS Code 打开 `ESP_drive/`，选择环境
+`esp32s3_n16r8`。按 **Build → Upload → Monitor** 编译、烧录并查看 UART0
+日志。首次编译会自动安装工具链和 LVGL 8.4.0。
+
+```sh
+pio run                                # 编译
+pio device list                        # 查看串口
+pio run -t upload --upload-port COM7   # 把 COM7 换成实际端口
+pio device monitor --port COM7         # 115200
+```
+
+- 编译产物位于 `.pio/build/esp32s3_n16r8/`。`firmware.bin` 是应用镜像。首次烧录请使用 **Upload**，它也会写入 bootloader 和分区表。
+- `platformio.ini` 固定 espressif32 6.11.0 和 ESP-IDF 5.4.2。`boards/plugpet_n16r8.json` 定义 16 MB Flash，`sdkconfig.defaults` 启用 Octal PSRAM。引脚集中在 `main/board_pins.h`。
+- CH340N 板若上传停在 `Connecting…`，先关闭串口监视，再按住 BOOT、按一下 RESET、松开 BOOT 后上传。烧录完成后若未自动重启，再按一下 RESET。
+
+#### Windows 首次配置缺少组件管理器
+
+如果 CMake 报 `No module named 'idf_component_manager'`，在 VS Code 的 PowerShell
+终端中，把缺少的依赖装进日志显示的 ESP-IDF 虚拟环境。以下是默认安装路径。
+
+```powershell
+$idfPython = "$env:USERPROFILE\.platformio\penv\.espidf-5.4.2\Scripts\python.exe"
+& $idfPython -m pip install "idf-component-manager~=1.5.2"
+& $idfPython -c "import idf_component_manager.prepare_components; print('IDF component manager OK')"
+```
+
+看到 `IDF component manager OK` 后，先在 PlatformIO 点 **Build**，通过后再点 **Upload**。
+`Could NOT find Git` 是单独的警告。可在 Windows 终端用 `git --version` 检查
+Git 是否在 PATH 中。安装 Git 或改完 PATH 后，完全退出并重开 VS Code。
+
+### 临时使用 ESP32-WROOM-32
+
+按常见的 **4 MB Flash、无 PSRAM** 的 WROOM-32 开发板配置。在 PlatformIO
+明确选择 **Project Tasks → esp32_wroom32 → Upload**。命令行也可指定环境，
+将 `COM7` 换成实际端口。
+
+```sh
+pio run -e esp32_wroom32 -t upload --upload-port COM7
+pio device monitor -e esp32_wroom32 --port COM7
+```
+
+切换环境后，如果底部工具栏弹出 `Cannot read properties of undefined (reading 'id')`，
+可运行上面的命令并显式指定环境和 COM 口。在 VS Code 命令面板执行
+**Developer: Reload Window** 可重新加载扩展任务。
+
+UART0 仍用开发板的 USB 串口，115200。可先只接三个电极，开机校准时松手，
+串口日志会打印各通道的基线和 `DOWN`/`UP`。接了屏幕也可用随附配置显示触摸状态。
+WROOM-32 触摸计数比基线下降至少 5% 时判按下，降幅回到 2% 以下时判松开。
+
+| 外设 | 接线 |
+|---|---|
+| 左、中、右触摸电极 | GPIO27（T7）、GPIO33（T8）、GPIO32（T9） |
+| ST7789 SPI | SCK → GPIO18，MOSI → GPIO23，CS → GPIO21，DC → GPIO22，RST → GPIO25，BL → GPIO26 |
+| 屏幕供电 | GND 共地，VCC 接 3V3 |
+
+WROOM-32 环境使用 2.5 MiB 板载资源分区。关闭串口监视后，可在仓库根目录用下方
+PowerShell 命令上传 `examples/wroom32_touch` 测试配置。这个配置只用文本，
+适合无 PSRAM 的开发板。完整的 S3 示例资源和大动画需要为 WROOM-32 重新裁剪。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\utils\DL_SD.ps1 -Port COM7 -Source .\ESP_drive\examples\wroom32_touch -Full
+```
+
+### 原生 ESP-IDF
+
+在 ESP-IDF 5.4.4 命令提示符进入 `ESP_drive/`。两种构建方式共用
+`main/`、`sdkconfig.defaults` 和 `partitions.csv`。
 
 ```bat
 build.bat
-flash.bat          :: 默认 COM6
-monitor.bat
+flash.bat COM7
+monitor.bat COM7
 ```
 
 实测（COM6，按功能指令表）：

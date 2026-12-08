@@ -12,7 +12,7 @@
 #ifndef LIBPLATFORM_INCLUDE_PLATFORM_MAIN_H
 #define LIBPLATFORM_INCLUDE_PLATFORM_MAIN_H
 
-#include <Windows.h>
+#include <windows.h>
 #include <stdlib.h>
 #include <ptk.h>
 

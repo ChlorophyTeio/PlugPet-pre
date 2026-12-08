@@ -1,4 +1,9 @@
 build/
+.pio/
 sdkconfig
 sdkconfig.old
+sdkconfig.esp32s3_n16r8
+sdkconfig.esp32s3_n16r8.old
+sdkconfig.esp32_wroom32
+sdkconfig.esp32_wroom32.old
 .vscode/

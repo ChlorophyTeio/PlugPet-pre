@@ -16,8 +16,8 @@
 
 #if defined(PTK_WIN32) && !defined(WINAPI_PARTITION_APP)
 #pragma warning(disable : 4091)
-#include <Windows.h>
-#include <ShlObj.h>
+#include <windows.h>
+#include <shlobj.h>
 
 int ptk_open_uri(const char *uri)
 {

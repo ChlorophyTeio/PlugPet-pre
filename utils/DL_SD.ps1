@@ -1,5 +1,5 @@
 <#
-  DL_SD.ps1 - ESP_desk SD card hot update over UART (selective / incremental)
+  DL_SD.ps1 - PlugPet resource sync over UART (TF card or internal Flash)
   ------------------------------------------------------------------
   Flow:
     cn:esp -> bk:esp   bind port
@@ -12,8 +12,8 @@
 
   Only files whose content (size + CRC32) differs from the local manifest
   (utils\.dl_sd_manifest.txt, written after each successful upload) are sent.
-  The device never wipes the SD: files not sent are left untouched.
-  To force re-sending every local file, delete utils\.dl_sd_manifest.txt.
+  Files not sent are left untouched.
+  Use -Full for the first sync after changing devices or storage.
   (Files deleted locally are NOT removed from the device.)
 
   Source defaults to <repo>\release\sdcard (fallback: <repo>\sdcard).
@@ -28,7 +28,8 @@ param(
     [string]$Source = "",
     [int]$Baud = 115200,
     [int]$ChunkSize = 4096,
-    [string]$Manifest = ""
+    [string]$Manifest = "",
+    [switch]$Full
 )
 
 $ErrorActionPreference = "Stop"
@@ -145,7 +146,10 @@ function Write-Manifest($map, [string]$path) {
 }
 
 # ---- 1. scan local files and decide what to send ------------------------
-$manifestMap = Read-Manifest $Manifest
+$manifestMap = @{}
+if (-not $Full) {
+    $manifestMap = Read-Manifest $Manifest
+}
 
 $dirs = @(Get-ChildItem -LiteralPath $root -Recurse -Directory)
 $files = @(Get-ChildItem -LiteralPath $root -Recurse -File)
@@ -190,7 +194,7 @@ try {
     $serial.ReadTimeout = 200
     $serial.WriteTimeout = 15000
     $serial.Open()
-    # CH343 auto-reset circuit: keep DTR/RTS deasserted so the board keeps running
+    # Keep DTR/RTS deasserted so the board keeps running.
     $serial.DtrEnable = $false
     $serial.RtsEnable = $false
     Start-Sleep -Milliseconds 150
@@ -217,7 +221,7 @@ try {
     # ---- 3. prepare ----------------------------------------------------
     Send-Line "cn:sdr"
     if (-not (Wait-Token "bk:vsd" 40)) {
-        throw "device did not reply bk:vsd (SD card mounted? files locked?)"
+        throw "device did not reply bk:vsd (check the resource storage mount)"
     }
     Write-Host ("[DL_SD] device ready (bk:vsd, selective), sending {0} file(s)..." -f `
         $toSend.Count)
@@ -273,7 +277,7 @@ try {
     Write-Host $msg -ForegroundColor Green
 } catch {
     Write-Host "[DL_SD] ERROR: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host ("[DL_SD] SD may be incomplete. Re-run (selective will resume); " +
+    Write-Host ("[DL_SD] resource sync may be incomplete. Re-run (selective will resume); " +
                 "if the port is stuck, press RESET.") -ForegroundColor Yellow
     $exitCode = 1
 } finally {

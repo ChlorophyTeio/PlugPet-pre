@@ -32,6 +32,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #ifdef _WIN32
+#include <errno.h>
 #include <windows.h>
 
 #include "yutil/keywords.h"

@@ -747,8 +747,7 @@ bool espcfg_ui_file_path(const ui_info_t *u, wchar_t *out, size_t cap)
             !u8_to_w(u->dir, wdir, MAX_PATH)) {
                 return false;
         }
-        swprintf(out, cap, L"%ls\\%ls", g_sdcard, wdir);
-        return true;
+        return swprintf(out, cap, L"%ls\\%ls", g_sdcard, wdir) >= 0;
 }
 
 static bool find_named_section(line_list_t *ll, const char *name, int *start,
@@ -958,9 +957,8 @@ bool espcfg_frame_path(const anim_info_t *a, int frame, wchar_t *out,
             !u8_to_w(a->prefix, wprefix, 64)) {
                 return false;
         }
-        swprintf(out, cap, L"%ls\\%ls\\%ls_%d.espimg", g_sdcard, wdir,
-                 wprefix, a->start + frame);
-        return true;
+        return swprintf(out, cap, L"%ls\\%ls\\%ls_%d.espimg", g_sdcard, wdir,
+                        wprefix, a->start + frame) >= 0;
 }
 
 bool espcfg_save_interval(int anim_index, int t, char *err, size_t cap)

@@ -1,16 +1,11 @@
-/*
- * app/ui.c -- PC_Assistant 界面
- *
- * 左边栏：加载ESP32配置 / 动画助手 / UI配置 / 资源配置 / 监控助手配置 / 全量测试
- * 必须先「加载配置」或「重置配置」才能进入其它页面。
- * 动画助手：动画预览（列表/首帧悬停预览/播放/保存间隔/删除）
- *           动画制作（GIF 或精灵图 → .espimg，导出并写入 config.txt）
- */
+/* PC_Assistant shell, workspace and editing tools. */
 #include "ui.h"
 
 #include <LCUI.h>
 #include <windows.h>
+#include <shellapi.h>
 
+#include <limits.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -23,10 +18,14 @@
 #include "esp_link.h"
 #include "espcfg.h"
 #include "moncfg.h"
+#include "ui_icon.h"
+#include "ui_theme.h"
 #include "uipreview.h"
 #include "winframe.h"
 
 #define NAV_COUNT 6
+#define MAKE_PREVIEW_SIZE 264
+#define MAKE_PREVIEW_CSS_SIZE "264px"
 #define MAX_FRAMES ANIMTOOLS_MAX_FRAMES
 
 enum {
@@ -41,6 +40,8 @@ enum {
 typedef struct nav_item {
         ui_widget_t *btn;
         ui_widget_t *label;
+        ui_widget_t *icon;
+        ui_widget_t *marker;
 } nav_item_t;
 
 typedef struct action_btn {
@@ -60,22 +61,41 @@ typedef struct toggle_btn {
 } toggle_btn_t;
 
 static const char *NAV_TEXT[NAV_COUNT] = {
-    "加载ESP32配置", "动画助手", "UI预览", "用户事件配置", "监控助手配置", "全量测试",
+    "工作区", "动画助手", "UI 预览", "触摸事件", "监控助手", "联调检查",
 };
 
-static const char *PAGE_TITLES[NAV_COUNT] = {
-    "加载ESP32配置", "动画助手", "UI预览", "用户事件配置", "监控助手配置",
-    "全量测试",
+static const app_icon_t NAV_ICONS[NAV_COUNT] = {
+    [PAGE_LOAD] = ICON_WORKSPACE,
+    [PAGE_ANIM] = ICON_ANIMATION,
+    [PAGE_UI] = ICON_SCREEN,
+    [PAGE_RES] = ICON_TOUCH,
+    [PAGE_MON] = ICON_MONITOR,
+    [PAGE_TEST] = ICON_CHECK,
 };
 
-static const char *PAGE_DESCS[NAV_COUNT] = {
-    "选择加载 test\\E_Ass\\sdcard 的全部内容，或删除后重新生成基础模板。",
-    "预览 sdcard 中已经切好的动画，或把 GIF / 精灵图制作成 .espimg。",
-    "预览 sdcard/ui 下的描述型界面，可重载预览或删除界面配置。",
-    "把串口指令绑定到 13 个用户事件（触摸左/中/右与 SD 更新完成）。",
-    "配置 PC_Monitor 的 M/R 插件、模式阈值、冷却和绑定关系。",
-    "串口指令回环、UI 页面扫描、SD 热更新与全量功能测试。",
+enum {
+        CHECK_CONFIG,
+        CHECK_ANIM,
+        CHECK_UI,
+        CHECK_MONITOR,
+        CHECK_SERIAL,
+        CHECK_COUNT,
 };
+
+typedef struct touch_card {
+        ui_widget_t *name;
+        ui_widget_t *badge;
+        ui_widget_t *state;
+        ui_widget_t *counts;
+        ui_widget_t *delta;
+        ui_widget_t *level;
+} touch_card_t;
+
+typedef struct check_row {
+        ui_widget_t *badge;
+        ui_widget_t *state;
+        ui_widget_t *detail;
+} check_row_t;
 
 static wchar_t g_exe_dir[MAX_PATH];
 static wchar_t g_sdcard[MAX_PATH];
@@ -84,8 +104,24 @@ static bool g_ready;
 static int g_active_page;
 static ui_widget_t *g_pages[NAV_COUNT];
 static ui_widget_t *g_frame;
+static ui_widget_t *g_theme_label;
+static ui_widget_t *g_theme_icon;
+static bool g_dark_theme;
+static wchar_t g_settings_path[MAX_PATH + 32];
 static nav_item_t g_nav[NAV_COUNT];
 static ui_widget_t *g_load_status;
+static ui_widget_t *g_load_button_label;
+static ui_widget_t *g_workspace_counts[3];
+static ui_widget_t *g_workspace_screen;
+static ui_widget_t *g_workspace_screen_label;
+static wchar_t g_workspace_bmp[MAX_PATH];
+static ui_widget_t *g_connection_dot;
+static ui_widget_t *g_connection_label;
+static check_row_t g_checks[CHECK_COUNT];
+static ui_widget_t *g_check_next_label;
+static bool g_load_attempted;
+static ui_widget_t *g_win_max_icon;
+static bool g_win_maximized;
 
 static action_btn_t g_actions[48];
 static int g_action_count;
@@ -233,6 +269,7 @@ static bool g_pin_u_back;        /* U 的 sa 带 back，尚未播完 */
 static bool g_pin_u_seen;        /* 本轮已抬起 */
 static ui_widget_t *g_sidebar_editor_btn;
 static ui_widget_t *g_sidebar_editor_label;
+static ui_widget_t *g_sidebar_editor_icon;
 
 /* 指令编辑器浮窗 */
 enum {
@@ -443,6 +480,14 @@ static volatile LONG g_mon_key_head;
 static volatile LONG g_mon_key_tail;
 static uint64_t g_mon_log_last_update;
 
+static ui_widget_t *g_mon_touch_panel;
+static ui_widget_t *g_mon_touch_status;
+static ui_widget_t *g_mon_touch_toggle_label;
+static touch_card_t g_mon_touch_cards[ESP_TOUCH_CHANNELS];
+static bool g_mon_touch_open;
+static uint64_t g_mon_touch_probe;
+
+static void mon_touch_frame(void);
 static void mon_runtime_frame(void);
 static void mon_uninstall_key_hook(void);
 
@@ -465,6 +510,25 @@ static void st(ui_widget_t *w, const char *prop, const char *value)
         ui_widget_set_style_string(w, prop, value);
 }
 
+/* A widget has at most one paint class per CSS property (fg-, fill-, edge-…).
+ * The dark ancestor selects the matching palette, including for new widgets. */
+static void set_paint(ui_widget_t *w, const char *name)
+{
+        const char *separator = strchr(name, '-');
+        size_t prefix;
+        int i;
+
+        if (!w || !separator) return;
+        prefix = (size_t)(separator - name) + 1;
+        for (i = 0; w->classes && w->classes[i]; ++i) {
+                if (strncmp(w->classes[i], name, prefix) != 0) continue;
+                if (strcmp(w->classes[i], name) == 0) return;
+                ui_widget_remove_class(w, w->classes[i]);
+                break;
+        }
+        ui_widget_add_class(w, name);
+}
+
 static ui_widget_t *make_text(const char *text, const char *size,
                               const char *color, int bold)
 {
@@ -472,11 +536,27 @@ static ui_widget_t *make_text(const char *text, const char *size,
 
         ui_text_set_content(w, text ? text : "");
         st(w, "font-size", size);
-        st(w, "color", color);
+        set_paint(w, color);
         if (bold) {
                 st(w, "font-weight", "bold");
         }
         return w;
+}
+
+static ui_widget_t *theme_box(const char *class_name)
+{
+        ui_widget_t *w = ui_create_widget(NULL);
+
+        ui_widget_add_class(w, class_name);
+        return w;
+}
+
+static ui_widget_t *make_icon(app_icon_t kind, int size, const char *color)
+{
+        ui_widget_t *icon = app_icon_create(kind, size);
+
+        set_paint(icon, color);
+        return icon;
 }
 
 static void make_wrap(ui_widget_t *w)
@@ -501,6 +581,98 @@ static void path_join(wchar_t *out, size_t cap, const wchar_t *a,
                       const wchar_t *b)
 {
         swprintf(out, cap, L"%ls\\%ls", a, b);
+}
+
+static void set_theme_root(ui_widget_t *root)
+{
+        if (g_dark_theme) {
+                ui_widget_add_class(root, "pp-dark");
+        } else {
+                ui_widget_remove_class(root, "pp-dark");
+        }
+        ui_widget_request_refresh_children(root);
+}
+
+static const char *theme_action_text(void)
+{
+        return g_dark_theme ? "切换浅色" : "切换深色";
+}
+
+static void apply_theme(bool dark)
+{
+        g_dark_theme = dark;
+        set_theme_root(g_frame);
+        if (g_ed_win && g_ed_win != g_frame) {
+                set_theme_root(g_ed_win);
+        }
+        ui_text_set_content(g_theme_label, theme_action_text());
+        app_icon_set(g_theme_icon, g_dark_theme ? ICON_SUN : ICON_MOON);
+}
+
+static bool read_dark_theme(void)
+{
+        wchar_t name[16];
+        GetPrivateProfileStringW(L"appearance", L"theme", L"light", name,
+                                 16, g_settings_path);
+        return wcscmp(name, L"dark") == 0;
+}
+
+static void init_theme(void)
+{
+        path_join(g_settings_path, MAX_PATH + 32, g_exe_dir, L"pcassistant.ini");
+        app_icons_init();
+        ui_load_css_string(assistant_theme, "plugpet-assistant");
+        ui_load_css_string(assistant_palette, "plugpet-palette");
+        g_dark_theme = read_dark_theme();
+}
+
+static void on_toggle_theme(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)e;
+        (void)arg;
+        apply_theme(!g_dark_theme);
+        WritePrivateProfileStringW(L"appearance", L"theme",
+                                  g_dark_theme ? L"dark" : L"light",
+                                  g_settings_path);
+}
+
+static void on_theme_key(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        if (e->key.code == KEY_ENTER || e->key.code == KEY_SPACE) {
+                on_toggle_theme(w, e, arg);
+                e->cancel_bubble = true;
+        }
+}
+
+static ui_widget_t *make_theme_button(void)
+{
+        ui_widget_t *button = theme_box("pp-row");
+        ui_widget_add_class(button, "pp-theme-button");
+        button->tab_index = 0;
+        g_theme_label = make_text(theme_action_text(), "13px", "fg-body", 1);
+        st(g_theme_label, "pointer-events", "none");
+        st(g_theme_label, "white-space", "nowrap");
+        g_theme_icon = make_icon(g_dark_theme ? ICON_SUN : ICON_MOON, 16,
+                                 "fg-accent");
+        st(g_theme_icon, "margin-right", "6px");
+        ui_widget_append(button, g_theme_icon);
+        ui_widget_append(button, g_theme_label);
+        ui_widget_on(button, "click", on_toggle_theme, NULL);
+        ui_widget_on(button, "keyup", on_theme_key, NULL);
+        return button;
+}
+
+/* The standalone editor and main window share the portable preference. */
+static void sync_theme_on_activate(void)
+{
+        static bool was_active;
+        bool active = GetForegroundWindow() == app_window_hwnd();
+        if (active && !was_active) {
+                bool dark = read_dark_theme();
+                if (dark != g_dark_theme) apply_theme(dark);
+        }
+        was_active = active;
 }
 
 static void w_to_u8(const wchar_t *s, char *out, int cap)
@@ -544,6 +716,9 @@ static void set_bg_image(ui_widget_t *w, const wchar_t *path)
 static void set_canvas_blank(ui_widget_t *w)
 {
         st(w, "background-image", "none");
+        if (w && ui_widget_has_class(w, "pp-preview")) {
+                st(ui_widget_get_child(w, 0), "display", "block");
+        }
 }
 
 /* 预览按设备 240x240 屏等比缩放：130x149 的图在 300px 预览框里显示为
@@ -554,6 +729,9 @@ static void set_canvas_image_240(ui_widget_t *w, const wchar_t *path,
         char css[64];
 
         set_bg_image(w, path);
+        if (w && ui_widget_has_class(w, "pp-preview")) {
+                st(ui_widget_get_child(w, 0), "display", "none");
+        }
         if (img_w <= 0 || img_h <= 0) {
                 st(w, "background-size", "contain");
                 return;
@@ -575,10 +753,33 @@ static ui_widget_t *make_canvas(void)
         st(w, "background-position", "center");
         st(w, "background-repeat", "no-repeat");
         st(w, "background-size", "contain");
-        st(w, "border", "1px solid #333333");
-        st(w, "border-radius", "10px");
-        st(w, "box-shadow", "4px 4px 12px #cccccc");
+        st(w, "border", "1px solid #2d3b59");
+        st(w, "border-radius", "14px");
+        st(w, "flex-shrink", "0");
+        set_paint(w, "shadow-panel");
         return w;
+}
+
+static ui_widget_t *make_preview_canvas(const char *hint)
+{
+        ui_widget_t *w = make_canvas();
+
+        ui_widget_add_class(w, "pp-preview");
+        ui_widget_add_class(w, "pp-row");
+        st(w, "justify-content", "center");
+        ui_widget_append(w, make_text(hint, "14px", "fg-hero-muted", 0));
+        return w;
+}
+
+static void style_preview_panel(ui_widget_t *panel)
+{
+        set_paint(panel, "fill-surface");
+        set_paint(panel, "edge-panel");
+        st(panel, "border-radius", "12px");
+        st(panel, "margin-right", "14px");
+        st(panel, "padding", "12px 10px");
+        st(panel, "box-sizing", "border-box");
+        st(panel, "align-items", "center");
 }
 
 static int read_int_input(ui_widget_t *w, int def)
@@ -627,11 +828,11 @@ static ui_widget_t *make_text_input(const char *value, const char *width,
         st(w, "height", "34px");
         st(w, "box-sizing", "border-box");
         st(w, "padding", "4px 8px");
-        st(w, "border", "1px solid #b8b8b8");
-        st(w, "border-radius", "6px");
-        st(w, "background-color", "#ffffff");
+        set_paint(w, "edge-input");
+        st(w, "border-radius", "7px");
+        set_paint(w, "fill-chrome");
         st(w, "font-size", "16px");
-        st(w, "color", "#111111");
+        set_paint(w, "fg-title");
         if (value) {
                 ui_textinput_set_text(w, value);
         }
@@ -649,7 +850,7 @@ static void on_action_over(ui_widget_t *w, ui_event_t *e, void *arg)
 
         (void)w;
         (void)arg;
-        st(b->btn, "background-color", b->hover);
+        set_paint(b->btn, b->hover);
 }
 
 static void on_action_out(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -658,7 +859,7 @@ static void on_action_out(ui_widget_t *w, ui_event_t *e, void *arg)
 
         (void)w;
         (void)arg;
-        st(b->btn, "background-color", b->base);
+        set_paint(b->btn, b->base);
 }
 
 static void on_action_down(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -667,7 +868,7 @@ static void on_action_down(ui_widget_t *w, ui_event_t *e, void *arg)
 
         (void)w;
         (void)arg;
-        st(b->btn, "background-color", b->press);
+        set_paint(b->btn, b->press);
 }
 
 static void on_action_up(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -676,7 +877,7 @@ static void on_action_up(ui_widget_t *w, ui_event_t *e, void *arg)
 
         (void)w;
         (void)arg;
-        st(b->btn, "background-color", b->hover);
+        set_paint(b->btn, b->hover);
 }
 
 static ui_widget_t *make_action_button_ex(const char *text,
@@ -701,17 +902,18 @@ static ui_widget_t *make_action_button_ex(const char *text,
         a->press = press;
 
         btn = ui_create_widget(NULL);
-        st(btn, "height", "44px");
-        st(btn, "padding", "0px 25px");
+        st(btn, "height", "38px");
+        st(btn, "padding", "0px 16px");
+        st(btn, "flex-shrink", "0");
         st(btn, "box-sizing", "border-box");
         st(btn, "display", "flex");
         st(btn, "align-items", "center");
         st(btn, "justify-content", "center");
-        st(btn, "border-radius", "4px");
-        st(btn, "background-color", a->base);
+        st(btn, "border-radius", "8px");
+        set_paint(btn, a->base);
         st(btn, "border", "none");
 
-        label = make_text(text, "18px", fg, 0);
+        label = make_text(text, "14px", fg, 1);
         st(label, "pointer-events", "none");
         st(label, "white-space", "nowrap");
         ui_widget_append(btn, label);
@@ -731,15 +933,13 @@ static ui_widget_t *make_action_button_ex(const char *text,
         return btn;
 }
 
-/* 参照 style/默认按键样式.css：无边框、小圆角、左右留白；
- * 颜色暂沿用现有浅蓝配色（用户要求先只取形状）。 */
 static ui_widget_t *make_action_button(const char *text,
                                        ui_event_handler_t click,
                                        void *click_data,
                                        ui_widget_t **label_out)
 {
-        return make_action_button_ex(text, "#a9d6ff", "#bfe3ff", "#8cc8ff",
-                                     "#111111", click, click_data,
+        return make_action_button_ex(text, "fill-secondary", "fill-secondary-hover", "fill-secondary-press",
+                                     "fg-accent", click, click_data,
                                      label_out);
 }
 
@@ -748,8 +948,8 @@ static ui_widget_t *make_danger_button(const char *text,
                                        ui_event_handler_t click,
                                        void *click_data)
 {
-        return make_action_button_ex(text, "#ffd6d6", "#ffc4c4", "#ffb0b0",
-                                     "#c62828", click, click_data, NULL);
+        return make_action_button_ex(text, "fill-danger", "fill-danger-hover", "fill-danger-press",
+                                     "fg-error", click, click_data, NULL);
 }
 
 /* ---------------- 开关按钮（用户 CSS 风格） ---------------- */
@@ -762,7 +962,7 @@ static void toggle_apply_visual(toggle_btn_t *t, bool on)
                 return;
         }
         t->on = on;
-        st(t->track, "background-color", on ? "#2196F3" : "#d2d2d2");
+        set_paint(t->track, on ? "fill-accent" : "fill-off");
         st(t->knob, "left", on ? "32px" : "4px");
 }
 
@@ -810,7 +1010,7 @@ static toggle_btn_t *make_toggle_ex(toggle_btn_t *pool, int *count, int max,
         st(track, "flex-shrink", "0");
         st(track, "box-sizing", "border-box");
         st(track, "border-radius", "15px");
-        st(track, "background-color", on ? "#2196F3" : "#d2d2d2");
+        set_paint(track, on ? "fill-accent" : "fill-off");
 
         knob = ui_create_widget(NULL);
         st(knob, "position", "absolute");
@@ -819,7 +1019,7 @@ static toggle_btn_t *make_toggle_ex(toggle_btn_t *pool, int *count, int max,
         st(knob, "width", "22px");
         st(knob, "height", "22px");
         st(knob, "border-radius", "11px");
-        st(knob, "background-color", "#ffffff");
+        set_paint(knob, "fill-white");
         st(knob, "box-shadow", "0 0 8px 2px rgba(0,0,0,0.25)");
         st(knob, "pointer-events", "none");
         ui_widget_append(track, knob);
@@ -866,9 +1066,9 @@ static void on_delete_over(ui_widget_t *w, ui_event_t *e, void *arg)
 
         (void)e;
         (void)arg;
-        st(w, "background-color", "rgba(168,7,7,0.08)");
+        set_paint(w, "fill-danger");
         if (icon) {
-                st(icon, "color", "#a80707");
+                set_paint(icon, "fg-error");
         }
         if (tip) {
                 st(tip, "display", "flex");
@@ -882,9 +1082,9 @@ static void on_delete_out(ui_widget_t *w, ui_event_t *e, void *arg)
 
         (void)e;
         (void)arg;
-        st(w, "background-color", "transparent");
+        set_paint(w, "fill-clear");
         if (icon) {
-                st(icon, "color", "#888888");
+                set_paint(icon, "fg-subtle");
         }
         if (tip) {
                 st(tip, "display", "none");
@@ -906,11 +1106,11 @@ static ui_widget_t *make_delete_button(ui_event_handler_t click, void *data)
         st(btn, "align-items", "center");
         st(btn, "justify-content", "center");
         st(btn, "border-radius", "4px");
-        st(btn, "background-color", "transparent");
+        set_paint(btn, "fill-clear");
         st(btn, "border", "none");
         st(btn, "flex-shrink", "0");
 
-        icon = make_text("×", "18px", "#888888", 0);
+        icon = make_text("×", "18px", "fg-subtle", 0);
         st(icon, "pointer-events", "none");
         ui_widget_append(btn, icon);
 
@@ -924,10 +1124,10 @@ static ui_widget_t *make_delete_button(ui_event_handler_t click, void *data)
         st(tip, "display", "none");
         st(tip, "align-items", "center");
         st(tip, "justify-content", "center");
-        st(tip, "background-color", "#a80707");
+        set_paint(tip, "fill-danger-strong");
         st(tip, "border-radius", "5px");
         st(tip, "pointer-events", "none");
-        tip_label = make_text("删除", "10px", "#ffffff", 0);
+        tip_label = make_text("删除", "10px", "fg-white", 0);
         st(tip_label, "pointer-events", "none");
         st(tip_label, "white-space", "nowrap");
         ui_widget_append(tip, tip_label);
@@ -941,43 +1141,29 @@ static ui_widget_t *make_delete_button(ui_event_handler_t click, void *data)
         return btn;
 }
 
-/* ---------------- 侧栏按钮（用户 CSS 风格） ---------------- */
+/* ---------------- Navigation ---------------- */
+
+static bool nav_enabled(int index)
+{
+        return index == PAGE_LOAD || index == PAGE_TEST || g_ready;
+}
 
 static void apply_nav_style(int index, int hovered)
 {
         nav_item_t *item = &g_nav[index];
-        bool enabled = index == 0 || g_ready;
+        bool active = index == g_active_page;
+        bool enabled = nav_enabled(index);
 
-        if (!enabled) {
-                st(item->btn, "background-color", "#f2f2f2");
-                st(item->btn, "border", "1px solid #e2e2e2");
-                st(item->btn, "box-shadow", "none");
-                st(item->label, "color", "#b0b0b0");
-        } else if (index == g_active_page) {
-                st(item->btn, "background-color", "#ebebeb");
-                st(item->btn, "border", "1px solid #357af0");
-                st(item->btn, "box-shadow", "5px 5px 15px #cccccc");
-                st(item->label, "color", "#357af0");
-        } else if (hovered) {
-                st(item->btn, "background-color", "#e0e0e0");
-                st(item->btn, "border", "1px solid rgba(255,255,255,0.12)");
-                st(item->btn, "box-shadow", "5px 5px 15px #cccccc");
-                st(item->label, "color", "#357af0");
-        } else {
-                st(item->btn, "background-color", "#ebebeb");
-                st(item->btn, "border", "1px solid rgba(255,255,255,0.12)");
-                st(item->btn, "box-shadow", "5px 5px 15px #cccccc");
-                st(item->label, "color", "rgba(65,129,240,0.60)");
-        }
+        set_paint(item->btn, active ? "fill-selected" : hovered && enabled ? "fill-nav-hover" : "fill-clear");
+        set_paint(item->label, active ? "fg-white" : enabled ? "fg-nav" : "fg-nav-muted");
+        set_paint(item->icon, active ? "fg-nav-active" : enabled ? "fg-nav-icon" : "fg-nav-muted");
+        set_paint(item->marker, active ? "fill-indicator" : "fill-clear");
 }
 
 static void apply_sidebar_editor_style(void)
 {
-        if (g_sidebar_editor_label == NULL) {
-                return;
-        }
-        st(g_sidebar_editor_label, "color",
-           g_ready ? "#357af0" : "rgba(65,129,240,0.45)");
+        set_paint(g_sidebar_editor_label, g_ready ? "fg-nav" : "fg-nav-muted");
+        set_paint(g_sidebar_editor_icon, g_ready ? "fg-nav-icon" : "fg-nav-muted");
 }
 
 static void apply_all_nav(void)
@@ -991,6 +1177,8 @@ static void apply_all_nav(void)
 }
 
 static void show_page(int page);
+static void refresh_checks(void);
+static void update_connection_indicator(void);
 static void show_anim_tab(int tab);
 static int mon_reload(void);
 static void mon_auto_connect(int full_scan);
@@ -1004,9 +1192,9 @@ static void on_nav_click(ui_widget_t *w, ui_event_t *e, void *arg)
         if (index < 0 || index >= NAV_COUNT) {
                 return;
         }
-        if (index > 0 && !g_ready) {
+        if (!nav_enabled(index)) {
                 ui_text_set_content(g_load_status,
-                                    "请先在「加载ESP32配置」中选择：加载配置 / 重置配置。");
+                                    "请先在工作区加载配置。");
                 show_page(PAGE_LOAD);
                 return;
         }
@@ -1019,9 +1207,7 @@ static void on_nav_over(ui_widget_t *w, ui_event_t *e, void *arg)
 
         (void)w;
         (void)arg;
-        if (index == 0 || g_ready) {
-                apply_nav_style(index, 1);
-        }
+        apply_nav_style(index, 1);
 }
 
 static void on_nav_out(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -1068,8 +1254,9 @@ static void on_sidebar_editor_over(ui_widget_t *w, ui_event_t *e, void *arg)
         if (!g_ready) {
                 return;
         }
-        st(g_sidebar_editor_btn, "background-color", "#e0e0e0");
-        st(g_sidebar_editor_label, "color", "#1f5fd0");
+        set_paint(g_sidebar_editor_btn, "fill-selected");
+        set_paint(g_sidebar_editor_label, "fg-white");
+        set_paint(g_sidebar_editor_icon, "fg-nav-active");
 }
 
 static void on_sidebar_editor_out(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -1077,67 +1264,66 @@ static void on_sidebar_editor_out(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)w;
         (void)e;
         (void)arg;
-        st(g_sidebar_editor_btn, "background-color", "#ebebeb");
+        set_paint(g_sidebar_editor_btn, "fill-nav-button");
         apply_sidebar_editor_style();
 }
 
 static ui_widget_t *make_sidebar_editor_button(void)
 {
-        ui_widget_t *btn = ui_create_widget(NULL);
-        ui_widget_t *label = make_text("指令编辑器", "17px",
-                                       "rgba(65,129,240,0.60)", 1);
+        ui_widget_t *btn = theme_box("pp-row");
+        ui_widget_t *label = make_text("指令编辑器", "14px", "fg-nav-muted", 1);
+        ui_widget_t *icon = make_icon(ICON_TERMINAL, 18, "fg-nav-muted");
 
         st(btn, "width", "100%");
-        st(btn, "margin-top", "6px");
-        st(btn, "padding", "16px 32px");
-        st(btn, "box-sizing", "border-box");
-        st(btn, "display", "flex");
-        st(btn, "align-items", "center");
-        st(btn, "justify-content", "flex-start");
-        st(btn, "border-radius", "20px");
-        st(btn, "background-color", "#ebebeb");
-        st(btn, "border", "1px solid rgba(255,255,255,0.12)");
-        st(btn, "box-shadow", "5px 5px 15px #cccccc");
+        st(btn, "height", "42px");
+        st(btn, "padding", "0px 14px");
+        st(btn, "border-radius", "8px");
+        set_paint(btn, "fill-nav-button");
+        set_paint(btn, "edge-input");
         st(label, "pointer-events", "none");
         st(label, "white-space", "nowrap");
+        st(icon, "margin-right", "9px");
+        ui_widget_append(btn, icon);
         ui_widget_append(btn, label);
         ui_widget_on(btn, "click", on_sidebar_editor_click, NULL);
         ui_widget_on(btn, "mouseover", on_sidebar_editor_over, NULL);
         ui_widget_on(btn, "mouseout", on_sidebar_editor_out, NULL);
         g_sidebar_editor_btn = btn;
         g_sidebar_editor_label = label;
+        g_sidebar_editor_icon = icon;
         return btn;
 }
 
 static ui_widget_t *make_nav_button(int index, const char *text)
 {
-        ui_widget_t *btn = ui_create_widget(NULL);
-        ui_widget_t *label = make_text(text, "17px",
-                                       "rgba(65,129,240,0.60)", 1);
+        ui_widget_t *btn = theme_box("pp-row");
+        ui_widget_t *label = make_text(text, "15px", "fg-nav", 1);
+        ui_widget_t *icon = make_icon(NAV_ICONS[index], 20, "fg-nav-muted");
+        ui_widget_t *marker = ui_create_widget(NULL);
         void *data = (void *)(intptr_t)index;
 
         st(btn, "width", "100%");
-        st(btn, "margin-bottom", "18px");
-        st(btn, "padding", "16px 32px");
-        st(btn, "box-sizing", "border-box");
-        st(btn, "display", "flex");
-        st(btn, "align-items", "center");
-        st(btn, "justify-content", "flex-start");
-        st(btn, "border-radius", "20px");
-        st(btn, "background-color", "#ebebeb");
-        st(btn, "border", "1px solid rgba(255,255,255,0.12)");
-        st(btn, "box-shadow", "5px 5px 15px #cccccc");
-
+        st(btn, "height", "44px");
+        st(btn, "margin-bottom", "5px");
+        st(btn, "padding", "0px 10px");
+        st(btn, "border-radius", "8px");
+        st(marker, "width", "3px");
+        st(marker, "height", "20px");
+        st(marker, "margin-right", "12px");
+        st(marker, "border-radius", "2px");
+        st(marker, "pointer-events", "none");
+        st(icon, "margin-right", "9px");
         st(label, "pointer-events", "none");
         st(label, "white-space", "nowrap");
+        ui_widget_append(btn, marker);
+        ui_widget_append(btn, icon);
         ui_widget_append(btn, label);
 
         ui_widget_on(btn, "click", on_nav_click, data);
         ui_widget_on(btn, "mouseover", on_nav_over, data);
         ui_widget_on(btn, "mouseout", on_nav_out, data);
 
-        g_nav[index].btn = btn;
-        g_nav[index].label = label;
+        g_nav[index] = (nav_item_t){ btn, label, icon, marker };
         return btn;
 }
 
@@ -1245,11 +1431,10 @@ static void mon_save_window_size(void)
         float scale;
         int win_w;
         int win_h;
-        wchar_t ini[MAX_PATH + 32];
         wchar_t num[32];
 
-        if (hwnd == NULL || !GetClientRect(hwnd, &rc) || rc.right <= 0 ||
-            rc.bottom <= 0) {
+        if (hwnd == NULL || IsZoomed(hwnd) || IsIconic(hwnd) ||
+            !GetClientRect(hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0) {
                 return;
         }
         scale = ui_get_actual_scale();
@@ -1267,20 +1452,30 @@ static void mon_save_window_size(void)
         }
         g_win_saved_w = win_w;
         g_win_saved_h = win_h;
-        swprintf(ini, MAX_PATH + 32, L"%ls\\pcassistant.ini", g_exe_dir);
+
         swprintf(num, 32, L"%d", win_w);
-        WritePrivateProfileStringW(L"window", L"width", num, ini);
+        WritePrivateProfileStringW(L"window", L"width", num, g_settings_path);
         swprintf(num, 32, L"%d", win_h);
-        WritePrivateProfileStringW(L"window", L"height", num, ini);
+        WritePrivateProfileStringW(L"window", L"height", num, g_settings_path);
 }
 
 static void on_frame(uint64_t timestamp, void *data)
 {
         (void)data;
+        sync_theme_on_activate();
         event_frame_tick(timestamp);
         ed_frame_tick(timestamp);
         mon_poll_drag();
         mon_runtime_frame();
+        mon_touch_frame();
+        if (g_win_max_icon) {
+                bool maximized = IsZoomed(app_window_hwnd()) != 0;
+
+                if (maximized != g_win_maximized) {
+                        g_win_maximized = maximized;
+                        app_icon_set(g_win_max_icon, maximized ? ICON_RESTORE : ICON_MAXIMIZE);
+                }
+        }
         mon_save_window_size();
         if (!g_playing || g_play_count <= 0 || g_play_canvas == NULL ||
             g_play_bmps == NULL) {
@@ -1340,19 +1535,18 @@ static void apply_radio_style(ui_widget_t *radio, ui_widget_t *dot,
                 return;
         }
         if (hovered) {
-                st(radio, "border", "1px solid #f33195");
-                st(label, "color", "#f33195");
+                set_paint(radio, "edge-hover");
+                set_paint(label, "fg-hover");
                 st(dot, "display", "block");
-                st(dot, "background-color",
-                   active ? "#f33195" : "rgba(243,49,149,0.55)");
+                set_paint(dot, active ? "fill-radio-hover" : "fill-radio-soft");
         } else if (active) {
-                st(radio, "border", "1px solid #127acf");
-                st(label, "color", "#127acf");
+                set_paint(radio, "edge-accent");
+                set_paint(label, "fg-accent");
                 st(dot, "display", "block");
-                st(dot, "background-color", "#127acf");
+                set_paint(dot, "fill-wire");
         } else {
-                st(radio, "border", "1px solid #666666");
-                st(label, "color", "#666666");
+                set_paint(radio, "edge-muted");
+                set_paint(label, "fg-muted");
                 st(dot, "display", "none");
         }
         /* 文字颜色变化后强制重排/重绘，避免局部脏矩形只重绘部分字形，
@@ -1726,7 +1920,7 @@ static void on_make_select_gif(ui_widget_t *w, ui_event_t *e, void *arg)
             &g_build, g_make_bmps, MAX_FRAMES, err, sizeof(err));
         if (g_make_bmp_count > 0) {
                 set_canvas_image_240(g_make_canvas, g_make_bmps[0],
-                                     b.w, b.h, 300);
+                                     b.w, b.h, MAKE_PREVIEW_SIZE);
                 g_play_canvas = g_make_canvas;
                 g_play_bmps = g_make_bmps;
                 g_play_count = g_make_bmp_count;
@@ -1768,7 +1962,7 @@ static void on_make_select_sprite(ui_widget_t *w, ui_event_t *e, void *arg)
             &g_build, g_make_bmps, MAX_FRAMES, err, sizeof(err));
         if (g_make_bmp_count > 0) {
                 set_canvas_image_240(g_make_canvas, g_make_bmps[0],
-                                     b.w, b.h, 300);
+                                     b.w, b.h, MAKE_PREVIEW_SIZE);
                 g_play_canvas = g_make_canvas;
                 g_play_bmps = g_make_bmps;
                 g_play_count = g_make_bmp_count;
@@ -1796,7 +1990,8 @@ static void on_make_play(ui_widget_t *w, ui_event_t *e, void *arg)
         }
         start_playback(g_make_canvas, g_make_bmps, g_make_bmp_count,
                        read_int_input(g_make_interval_input, g_build.t),
-                       g_build.w, g_build.h, 300, g_make_play_label);
+                       g_build.w, g_build.h, MAKE_PREVIEW_SIZE,
+                       g_make_play_label);
 }
 
 static void on_make_clear(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -2301,7 +2496,7 @@ static void event_body_fill(int i)
         if (g_event_input_count[i] < 4) {
                 ui_widget_t *btn = ui_create_widget(NULL);
                 ui_widget_t *lab =
-                    make_text("＋ 添加指令", "12px", "#2f6fed", 0);
+                    make_text("＋ 添加指令", "12px", "fg-accent", 0);
 
                 st(btn, "height", "24px");
                 st(btn, "width", "120px");
@@ -2311,8 +2506,8 @@ static void event_body_fill(int i)
                 st(btn, "align-items", "center");
                 st(btn, "justify-content", "center");
                 st(btn, "border-radius", "6px");
-                st(btn, "background-color", "#eef4ff");
-                st(btn, "border", "1px solid #9fc0f5");
+                set_paint(btn, "fill-secondary");
+                set_paint(btn, "edge-accent");
                 st(btn, "margin-top", "4px");
                 st(lab, "pointer-events", "none");
                 ui_widget_append(btn, lab);
@@ -2352,17 +2547,17 @@ static void apply_event_item_style(int i)
                 return;
         }
         if (g_event_play_mode) {
-                st(item, "background-color", "#f2f2f2");
-                st(item, "border", "1px solid #e0e0e0");
+                set_paint(item, "fill-raised");
+                set_paint(item, "edge-panel");
         } else if (i == g_event_sel) {
-                st(item, "background-color", "#e6efff");
-                st(item, "border", "1px solid #2f6fed");
+                set_paint(item, "fill-secondary-press");
+                set_paint(item, "edge-accent");
         } else if (g_event_open[i]) {
-                st(item, "background-color", "#f0f4fa");
-                st(item, "border", "1px solid #9fc0f5");
+                set_paint(item, "fill-raised");
+                set_paint(item, "edge-accent");
         } else {
-                st(item, "background-color", "#f7f7f7");
-                st(item, "border", "1px solid #cccccc");
+                set_paint(item, "fill-raised");
+                set_paint(item, "edge-panel");
         }
 }
 
@@ -2453,7 +2648,7 @@ static void event_preview_clear(void)
         if (g_event_preview) {
                 set_canvas_blank(g_event_preview);
         }
-        g_ev_cur_class[0] = ' ';
+        g_ev_cur_class[0] = '\0';
         g_ev_cur_num = -1;
 }
 
@@ -2775,14 +2970,11 @@ static void event_apply_pin_state(void)
                 if (!g_pin_btns[i]) {
                         continue;
                 }
-                st(g_pin_btns[i], "background-color",
-                   g_event_play_mode ? "#eef4ff" : "#f2f2f2");
-                st(g_pin_btns[i], "border",
-                   g_event_play_mode ? "1px solid #9fc0f5"
-                                     : "1px solid #dddddd");
+                set_paint(g_pin_btns[i], g_event_play_mode ? "fill-secondary" : "fill-raised");
+                set_paint(g_pin_btns[i], g_event_play_mode ? "edge-accent"
+                                     : "edge-panel");
                 if (g_pin_labels[i]) {
-                        st(g_pin_labels[i], "color",
-                           g_event_play_mode ? "#222222" : "#aaaaaa");
+                        set_paint(g_pin_labels[i], g_event_play_mode ? "fg-title" : "fg-subtle");
                 }
         }
 }
@@ -3285,7 +3477,7 @@ static void on_ed_btn_over(ui_widget_t *w, ui_event_t *e, void *arg)
         int primary = (int)(intptr_t)e->data;
 
         (void)arg;
-        st(w, "background-color", primary ? "#5a8ff0" : "#dce8ff");
+        set_paint(w, primary ? "fill-accent-hover" : "fill-secondary-hover");
 }
 
 static void on_ed_btn_out(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -3293,7 +3485,7 @@ static void on_ed_btn_out(ui_widget_t *w, ui_event_t *e, void *arg)
         int primary = (int)(intptr_t)e->data;
 
         (void)arg;
-        st(w, "background-color", primary ? "#2f6fed" : "#eef4ff");
+        set_paint(w, primary ? "fill-accent" : "fill-secondary");
 }
 
 static ui_widget_t *ed_button(const char *text, ui_event_handler_t cb,
@@ -3301,7 +3493,7 @@ static ui_widget_t *ed_button(const char *text, ui_event_handler_t cb,
 {
         ui_widget_t *b = ui_create_widget(NULL);
         ui_widget_t *l = make_text(text, "15px",
-                                   primary ? "#ffffff" : "#222222", 0);
+                                   primary ? "fg-white" : "fg-title", 0);
 
         st(b, "height", "32px");
         st(b, "padding", "0 18px");
@@ -3310,7 +3502,7 @@ static ui_widget_t *ed_button(const char *text, ui_event_handler_t cb,
         st(b, "align-items", "center");
         st(b, "justify-content", "center");
         st(b, "border-radius", "4px");
-        st(b, "background-color", primary ? "#2f6fed" : "#eef4ff");
+        set_paint(b, primary ? "fill-accent" : "fill-secondary");
         st(b, "border", "none");
         st(l, "pointer-events", "none");
         ui_widget_append(b, l);
@@ -3339,7 +3531,7 @@ static void ed_labeled_input(ui_widget_t *row, const char *label,
                              const char *value, const char *width,
                              ui_widget_t **input_out)
 {
-        ui_widget_t *lab = make_text(label, "14px", "#333333", 0);
+        ui_widget_t *lab = make_text(label, "14px", "fg-body", 0);
 
         st(lab, "width", "86px");
         st(lab, "flex-shrink", "0");
@@ -3465,11 +3657,11 @@ static void ed_build_kind_step(void)
         ui_widget_t *grid;
         int i;
 
-        title = make_text("选择指令类型", "20px", "#111111", 1);
+        title = make_text("选择指令类型", "20px", "fg-title", 1);
         ui_widget_append(g_ed_body, title);
         hint = make_text("选择类型后按协议填写参数；动画/组件可拖动定位，"
                          "最后生成指令并复制或绑定。",
-                         "14px", "#555555", 0);
+                         "14px", "fg-body", 0);
         make_wrap(hint);
         st(hint, "width", "100%");
         st(hint, "margin-top", "8px");
@@ -3502,7 +3694,7 @@ static void ed_build_result_step(void)
         char buf[256];
         const event_info_t *ev = espcfg_event(g_event_sel);
 
-        title = make_text("生成的指令", "20px", "#111111", 1);
+        title = make_text("生成的指令", "20px", "fg-title", 1);
         ui_widget_append(g_ed_body, title);
 
         box = ui_create_widget(NULL);
@@ -3510,11 +3702,11 @@ static void ed_build_result_step(void)
         st(box, "box-sizing", "border-box");
         st(box, "margin-top", "10px");
         st(box, "padding", "12px");
-        st(box, "border", "1px solid #b8c7dd");
+        set_paint(box, "edge-input");
         st(box, "border-radius", "8px");
-        st(box, "background-color", "#f4f8ff");
+        set_paint(box, "fill-raised");
         ui_widget_append(g_ed_body, box);
-        code = make_text(g_ed_cmd, "17px", "#123a7a", 1);
+        code = make_text(g_ed_cmd, "17px", "fg-accent", 1);
         make_wrap(code);
         st(code, "width", "100%");
         ui_widget_append(box, code);
@@ -3535,13 +3727,13 @@ static void ed_build_result_step(void)
         } else {
                 snprintf(buf, sizeof(buf), "绑定目标：未选择事件");
         }
-        note = make_text(buf, "14px", "#555555", 0);
+        note = make_text(buf, "14px", "fg-body", 0);
         st(note, "margin-top", "12px");
         ui_widget_append(g_ed_body, note);
         note = make_text(
             "提示：固件每个事件最多 4 条动作，单条动作上限 80 字符；"
             "超过时请复制指令后通过其它方式使用。",
-            "13px", "#888888", 0);
+            "13px", "fg-subtle", 0);
         make_wrap(note);
         st(note, "width", "100%");
         st(note, "margin-top", "6px");
@@ -3573,8 +3765,8 @@ static void ed_build_chrome(void)
         st(titlebar, "display", "flex");
         st(titlebar, "align-items", "center");
         st(titlebar, "padding", "0 10px");
-        st(titlebar, "background-color", "#ffffff");
-        st(titlebar, "border-bottom", "2px solid #111111");
+        set_paint(titlebar, "fill-chrome");
+        set_paint(titlebar, "bottom-divider");
         st(titlebar, "border-radius", "0px");
         st(titlebar, "position", "relative");
         ui_widget_append(g_ed_win, titlebar);
@@ -3587,7 +3779,7 @@ static void ed_build_chrome(void)
         st(title_drag, "flex-grow", "1");
         st(title_drag, "min-width", "0");
         st(title_drag, "padding-left", "8px");
-        title = make_text("指令编辑器", "18px", "#111111", 1);
+        title = make_text("指令编辑器", "18px", "fg-title", 1);
         st(title, "pointer-events", "none");
         ui_widget_append(title_drag, title);
         if (g_editor_standalone) {
@@ -3603,6 +3795,9 @@ static void ed_build_chrome(void)
         st(btns, "align-items", "center");
         st(btns, "flex-shrink", "0");
         ui_widget_append(titlebar, btns);
+        if (g_editor_standalone) {
+                ui_widget_append(btns, make_theme_button());
+        }
         back = ed_button("后退", on_ed_back, NULL, 0);
         st(back, "height", "32px");
         st(back, "margin-right", "8px");
@@ -3610,20 +3805,14 @@ static void ed_build_chrome(void)
         st(back, "flex-shrink", "0");
         ui_widget_append(btns, back);
         g_ed_back_btn = back;
-        min_btn = ed_button("-", on_ed_min, NULL, 0);
-        st(min_btn, "height", "32px");
-        st(min_btn, "width", "34px");
-        st(min_btn, "padding", "0px");
-        st(min_btn, "margin-right", "6px");
-        st(min_btn, "flex-shrink", "0");
+        min_btn = theme_box("pp-editor-control");
+        ui_widget_append(min_btn, make_icon(ICON_MINIMIZE, 15, "fg-title"));
+        ui_widget_on(min_btn, "click", on_ed_min, NULL);
         ui_widget_append(btns, min_btn);
-        close = ed_button("X", on_ed_close, NULL, 0);
-        st(close, "height", "32px");
-        st(close, "width", "34px");
-        st(close, "padding", "0px");
-        st(close, "flex-shrink", "0");
-        st(close, "background-color", "#ffb3b3");
-        st(close, "border", "1px solid #ff9f9f");
+        close = theme_box("pp-editor-control");
+        ui_widget_add_class(close, "pp-editor-close");
+        ui_widget_append(close, make_icon(ICON_CLOSE, 16, "fg-title"));
+        ui_widget_on(close, "click", on_ed_close, NULL);
         ui_widget_append(btns, close);
 
         g_ed_body = ui_create_widget(NULL);
@@ -3636,13 +3825,13 @@ static void ed_build_chrome(void)
         st(g_ed_body, "padding", "14px 16px");
         ui_widget_append(g_ed_win, g_ed_body);
 
-        g_ed_status = make_text("", "13px", "#555555", 0);
+        g_ed_status = make_text("", "13px", "fg-body", 0);
         make_wrap(g_ed_status);
         st(g_ed_status, "width", "100%");
         st(g_ed_status, "height", "46px");
         st(g_ed_status, "box-sizing", "border-box");
         st(g_ed_status, "padding", "8px 14px");
-        st(g_ed_status, "border-top", "1px solid #e0e0e0");
+        set_paint(g_ed_status, "top-divider");
         st(g_ed_status, "flex-shrink", "0");
         ui_widget_append(g_ed_win, g_ed_status);
 }
@@ -3730,13 +3919,14 @@ static void ed_recreate_window(void)
                 return;
         }
         g_ed_win = ui_create_widget(NULL);
+        set_theme_root(g_ed_win);
         st(g_ed_win, "width", "860px");
         st(g_ed_win, "height", "650px");
         st(g_ed_win, "box-sizing", "border-box");
         st(g_ed_win, "display", "flex");
         st(g_ed_win, "flex-direction", "column");
-        st(g_ed_win, "background-color", "#ffffff");
-        st(g_ed_win, "border", "2px solid #111111");
+        set_paint(g_ed_win, "fill-surface");
+        set_paint(g_ed_win, "edge-window");
         ed_build_chrome();
         ed_build_content();
         ui_server_connect(g_ed_win, g_ed_window);
@@ -4222,7 +4412,7 @@ static ui_widget_t *ed_make_canvas(void)
         st(res, "box-sizing", "border-box");
         ui_widget_append(canvas, res);
         g_ed_res = res;
-        g_ed_res_text = make_text("", "12px", "#ffffff", 0);
+        g_ed_res_text = make_text("", "12px", "fg-white", 0);
         st(g_ed_res_text, "position", "absolute");
         st(g_ed_res_text, "left", "4px");
         st(g_ed_res_text, "top", "2px");
@@ -4732,11 +4922,11 @@ static void ed_build_sa(void)
         st(left, "flex-shrink", "0");
         ui_widget_append(row, left);
         ui_widget_append(left, ed_make_canvas());
-        g_ed_coord = make_text("x=0   y=0", "15px", "#111111", 1);
+        g_ed_coord = make_text("x=0   y=0", "15px", "fg-title", 1);
         st(g_ed_coord, "margin-top", "6px");
         ui_widget_append(left, g_ed_coord);
         hint = make_text("在画布上拖动动画设置 x/y，也可直接输入。", "13px",
-                         "#666666", 0);
+                         "fg-muted", 0);
         make_wrap(hint);
         st(hint, "width", "100%");
         st(hint, "margin-top", "4px");
@@ -4766,7 +4956,7 @@ static void ed_build_sa(void)
                 st(listcol, "width", "150px");
                 st(listcol, "flex-shrink", "0");
                 ui_widget_append(right, listcol);
-                title = make_text("动画列表", "14px", "#222222", 1);
+                title = make_text("动画列表", "14px", "fg-title", 1);
                 st(title, "margin-bottom", "2px");
                 ui_widget_append(listcol, title);
                 for (i = 0; i < n; i++) {
@@ -4784,7 +4974,7 @@ static void ed_build_sa(void)
                 if (n == 0) {
                         ui_widget_append(listcol,
                                          make_text("（无动画）", "13px",
-                                                   "#888888", 0));
+                                                   "fg-subtle", 0));
                 }
 
                 st(setcol, "display", "flex");
@@ -4797,13 +4987,13 @@ static void ed_build_sa(void)
                 r = ed_row();
                 st(r, "margin-top", "0px");
                 ui_widget_append(setcol, r);
-                lab = make_text("x", "14px", "#333333", 0);
+                lab = make_text("x", "14px", "fg-body", 0);
                 st(lab, "width", "18px");
                 ui_widget_append(r, lab);
                 snprintf(buf, sizeof(buf), "%d", g_ed_x);
                 g_ed_in_x = make_text_input(buf, "46px", "");
                 ui_widget_append(r, g_ed_in_x);
-                lab = make_text("y", "14px", "#333333", 0);
+                lab = make_text("y", "14px", "fg-body", 0);
                 st(lab, "width", "18px");
                 st(lab, "margin-left", "6px");
                 ui_widget_append(r, lab);
@@ -4813,7 +5003,7 @@ static void ed_build_sa(void)
 
                 r = ed_row();
                 ui_widget_append(setcol, r);
-                lab = make_text("镜像", "14px", "#333333", 0);
+                lab = make_text("镜像", "14px", "fg-body", 0);
                 st(lab, "width", "40px");
                 ui_widget_append(r, lab);
                 ui_widget_append(r, ed_choice("无", g_ed_mirror == 0,
@@ -4827,7 +5017,7 @@ static void ed_build_sa(void)
 
                 r = ed_row();
                 ui_widget_append(setcol, r);
-                lab = make_text("次数", "14px", "#333333", 0);
+                lab = make_text("次数", "14px", "fg-body", 0);
                 st(lab, "width", "40px");
                 ui_widget_append(r, lab);
                 g_ed_in_times = make_text_input(g_ed_times, "50px", "");
@@ -4835,12 +5025,12 @@ static void ed_build_sa(void)
 
                 r = ed_row();
                 ui_widget_append(setcol, r);
-                lab = make_text("stop", "14px", "#333333", 0);
+                lab = make_text("stop", "14px", "fg-body", 0);
                 st(lab, "width", "34px");
                 ui_widget_append(r, lab);
                 g_ed_in_stop = make_text_input(g_ed_stop, "48px", "");
                 ui_widget_append(r, g_ed_in_stop);
-                lab = make_text("clean", "14px", "#333333", 0);
+                lab = make_text("clean", "14px", "fg-body", 0);
                 st(lab, "width", "42px");
                 st(lab, "margin-left", "6px");
                 ui_widget_append(r, lab);
@@ -4849,7 +5039,7 @@ static void ed_build_sa(void)
 
                 r = ed_row();
                 ui_widget_append(setcol, r);
-                lab = make_text("返回", "14px", "#333333", 0);
+                lab = make_text("返回", "14px", "fg-body", 0);
                 st(lab, "width", "40px");
                 ui_widget_append(r, lab);
                 ui_widget_append(r, ed_choice("不返回", g_ed_back == 0,
@@ -4906,11 +5096,11 @@ static void ed_build_ml(void)
         st(left, "flex-shrink", "0");
         ui_widget_append(row, left);
         ui_widget_append(left, ed_make_canvas());
-        g_ed_coord = make_text("x=0   y=0", "15px", "#111111", 1);
+        g_ed_coord = make_text("x=0   y=0", "15px", "fg-title", 1);
         st(g_ed_coord, "margin-top", "6px");
         ui_widget_append(left, g_ed_coord);
         lab = make_text("拖动占位组件设置 x/y；文本值里不能含逗号/分号。",
-                        "13px", "#666666", 0);
+                        "13px", "fg-muted", 0);
         make_wrap(lab);
         st(lab, "width", "100%");
         st(lab, "margin-top", "4px");
@@ -4991,7 +5181,7 @@ static void ed_build_ml(void)
 
         r = ed_row();
         ui_widget_append(right, r);
-        lab = make_text("图层 lv", "14px", "#333333", 0);
+        lab = make_text("图层 lv", "14px", "fg-body", 0);
         st(lab, "width", "86px");
         ui_widget_append(r, lab);
         ui_widget_append(r, ed_choice("0", g_ed_ml_lv == 0,
@@ -5001,7 +5191,7 @@ static void ed_build_ml(void)
 
         r = ed_row();
         ui_widget_append(right, r);
-        lab = make_text("移动", "14px", "#333333", 0);
+        lab = make_text("移动", "14px", "fg-body", 0);
         st(lab, "width", "86px");
         ui_widget_append(r, lab);
         ui_widget_append(r, ed_choice("无", g_ed_ml_mov == 0,
@@ -5031,7 +5221,7 @@ static void ed_build_ml(void)
 
         r = ed_row();
         ui_widget_append(right, r);
-        lab = make_text("自动销毁", "14px", "#333333", 0);
+        lab = make_text("自动销毁", "14px", "fg-body", 0);
         st(lab, "width", "86px");
         ui_widget_append(r, lab);
         ui_widget_append(r, ed_choice("无", g_ed_ml_ak == 0,
@@ -5138,7 +5328,7 @@ static void ed_build_su(void)
         st(right, "min-width", "0");
         st(right, "padding-left", "16px");
         ui_widget_append(row, right);
-        title = make_text("UI 列表", "16px", "#222222", 1);
+        title = make_text("UI 列表", "16px", "fg-title", 1);
         st(title, "margin-bottom", "6px");
         ui_widget_append(right, title);
         for (i = 0; i < n; i++) {
@@ -5156,10 +5346,10 @@ static void ed_build_su(void)
         if (n == 0) {
                 ui_widget_append(right,
                                  make_text("（没有可用的 [ui:X]）", "14px",
-                                           "#888888", 0));
+                                           "fg-subtle", 0));
         }
 
-        title = make_text("图层", "16px", "#222222", 1);
+        title = make_text("图层", "16px", "fg-title", 1);
         st(title, "margin-top", "10px");
         st(title, "margin-bottom", "6px");
         ui_widget_append(right, title);
@@ -5192,7 +5382,7 @@ static void ed_build_res(void)
         char buf[32];
         int i;
 
-        title = make_text("资源操作", "16px", "#222222", 1);
+        title = make_text("资源操作", "16px", "fg-title", 1);
         ui_widget_append(g_ed_body, title);
         wrap = ui_create_widget(NULL);
         st(wrap, "display", "flex");
@@ -5209,7 +5399,7 @@ static void ed_build_res(void)
         r = ed_row();
         ui_widget_append(g_ed_body, r);
         {
-                ui_widget_t *lab = make_text("资源类", "14px", "#333333", 0);
+                ui_widget_t *lab = make_text("资源类", "14px", "fg-body", 0);
                 st(lab, "width", "86px");
                 ui_widget_append(r, lab);
         }
@@ -5238,7 +5428,7 @@ static void ed_build_cn(void)
         ui_widget_t *title;
         int i;
 
-        title = make_text("系统指令", "16px", "#222222", 1);
+        title = make_text("系统指令", "16px", "fg-title", 1);
         ui_widget_append(g_ed_body, title);
         wrap = ui_create_widget(NULL);
         st(wrap, "display", "flex");
@@ -5276,7 +5466,7 @@ static void ed_build_misc(void)
         char buf[32];
         int i;
 
-        title = make_text("其它指令", "16px", "#222222", 1);
+        title = make_text("其它指令", "16px", "fg-title", 1);
         ui_widget_append(g_ed_body, title);
         wrap = ui_create_widget(NULL);
         st(wrap, "display", "flex");
@@ -5303,6 +5493,103 @@ static void ed_build_misc(void)
         ui_widget_append(r, ed_button("生成指令", on_ed_misc_make, NULL, 1));
 }
 
+static void update_workspace_counts(void)
+{
+        int bound_events = 0;
+        int counts[3];
+        char value[32];
+        int i;
+
+        for (i = 0; g_ready && i < espcfg_event_count(); i++) {
+                const event_info_t *event = espcfg_event(i);
+
+                if (event && event->value[0]) {
+                        bound_events++;
+                }
+        }
+        counts[0] = espcfg_anim_count();
+        counts[1] = espcfg_ui_count();
+        counts[2] = bound_events;
+        for (i = 0; i < 3; i++) {
+                if (g_ready) {
+                        snprintf(value, sizeof(value), "%d", counts[i]);
+                } else {
+                        strcpy(value, "—");
+                }
+                ui_text_set_content(g_workspace_counts[i], value);
+        }
+}
+
+static void update_workspace_preview(void)
+{
+        wchar_t frame[MAX_PATH] = { 0 };
+        char error[128];
+        int width, height;
+
+        set_canvas_blank(g_workspace_screen);
+        st(g_workspace_screen_label, "display", "block");
+        if (g_workspace_bmp[0]) {
+                DeleteFileW(g_workspace_bmp);
+                g_workspace_bmp[0] = L'\0';
+        }
+        if (g_ready) {
+                const anim_info_t *anim = espcfg_anim(0);
+
+                if (!anim || anim->frames <= 0 ||
+                    !espcfg_frame_path(anim, 0, frame, MAX_PATH)) {
+                        return;
+                }
+        } else if (!g_load_attempted) {
+                path_join(frame, MAX_PATH, g_sdcard,
+                          L"anim\\neco_idle\\neco_idle_0.espimg");
+        } else {
+                return;
+        }
+        if (!animtools_esp_size(frame, &width, &height)) {
+                return;
+        }
+
+        CreateDirectoryW(g_preview_dir, NULL);
+        swprintf(g_workspace_bmp, MAX_PATH, L"%ls\\workspace_%lu_%u.bmp",
+                 g_preview_dir, (unsigned long)GetCurrentProcessId(), ++g_bmp_seq);
+        if (animtools_esp_to_bmp(frame, g_workspace_bmp, error, sizeof(error))) {
+                set_canvas_image_240(g_workspace_screen, g_workspace_bmp,
+                                     width, height, 148);
+                st(g_workspace_screen_label, "display", "none");
+        }
+}
+
+static void complete_workspace_load(const char *message)
+{
+        g_load_attempted = true;
+        ui_text_set_content(g_load_status, g_ready ? "已加载，可使用侧栏工具。" : message);
+        set_paint(g_load_status, g_ready ? "fg-success" : "fg-error");
+        ui_text_set_content(g_load_button_label, g_ready ? "重新加载" : "加载配置");
+        update_workspace_counts();
+        update_workspace_preview();
+        apply_all_nav();
+}
+
+static void on_open_workspace(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        DWORD attributes = GetFileAttributesW(g_sdcard);
+
+        (void)w;
+        (void)e;
+        (void)arg;
+        if (attributes == INVALID_FILE_ATTRIBUTES ||
+            !(attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                ui_text_set_content(g_load_status, "未找到 SD 工作目录，可通过重置创建基础模板。");
+                set_paint(g_load_status, "fg-error");
+                return;
+        }
+        if ((INT_PTR)ShellExecuteW(app_window_hwnd(), L"open", g_sdcard,
+                                   NULL, NULL, SW_SHOWNORMAL) <= 32) {
+                ui_text_set_content(g_load_status, "无法在文件资源管理器打开工作目录。");
+                set_paint(g_load_status, "fg-error");
+        }
+}
+
 /* ---------------- 加载/重置 ---------------- */
 
 static void do_load(void)
@@ -5310,8 +5597,7 @@ static void do_load(void)
         char msg[1024];
 
         g_ready = espcfg_load(g_sdcard, msg, sizeof(msg)) && espcfg_ready();
-        ui_text_set_content(g_load_status, msg);
-        apply_all_nav();
+        complete_workspace_load(msg);
         g_sel_index = -1;
         g_sel_arr = -1;
         if (g_preview_canvas) {
@@ -5347,8 +5633,7 @@ static void on_reset_click(ui_widget_t *w, ui_event_t *e, void *arg)
                 return;
         }
         g_ready = espcfg_reset(g_sdcard, msg, sizeof(msg)) && espcfg_ready();
-        ui_text_set_content(g_load_status, msg);
-        apply_all_nav();
+        complete_workspace_load(msg);
         refresh_anim_list();
         stop_playback();
         g_sel_index = -1;
@@ -5370,7 +5655,7 @@ static void show_page(int page)
 {
         int i;
 
-        if (page > 0 && !g_ready) {
+        if (!nav_enabled(page)) {
                 page = PAGE_LOAD;
         }
         if (page != g_active_page) {
@@ -5393,7 +5678,11 @@ static void show_page(int page)
         g_active_page = page;
         hide_tooltip();
         apply_all_nav();
-        if (page == PAGE_ANIM) {
+        if (page == PAGE_LOAD) {
+                update_workspace_counts();
+        } else if (page == PAGE_TEST) {
+                refresh_checks();
+        } else if (page == PAGE_ANIM) {
                 refresh_anim_list();
         } else if (page == PAGE_UI) {
                 refresh_ui_list();
@@ -5439,17 +5728,14 @@ static void apply_tab_style(void)
                 bool hovered = (i == g_tab_hover && !active);
 
                 if (g_tab_labels[i]) {
-                        st(g_tab_labels[i], "color",
-                           active ? "#2f6fed"
-                                  : (hovered ? "#2f6fed" : "#666666"));
+                        set_paint(g_tab_labels[i], active || hovered ? "fg-accent" : "fg-muted");
                         st(g_tab_labels[i], "font-weight",
                            active ? "bold" : "normal");
                 }
                 if (g_tab_btns[i]) {
-                        st(g_tab_btns[i], "background-color",
-                           active ? "#ffffff"
-                                  : (hovered ? "rgba(255,255,255,0.60)"
-                                             : "transparent"));
+                        set_paint(g_tab_btns[i], active ? "fill-surface"
+                                  : (hovered ? "fill-hover"
+                                             : "fill-clear"));
                         st(g_tab_btns[i], "box-shadow",
                            active ? "0 2px 8px rgba(0,0,0,0.10)" : "none");
                 }
@@ -5498,7 +5784,7 @@ static void on_tab_out(ui_widget_t *w, ui_event_t *e, void *arg)
 static ui_widget_t *make_tab_button(int index, const char *text)
 {
         ui_widget_t *btn = ui_create_widget(NULL);
-        ui_widget_t *label = make_text(text, "15px", "#666666", 0);
+        ui_widget_t *label = make_text(text, "15px", "fg-muted", 0);
         void *data = (void *)(intptr_t)index;
 
         st(btn, "flex-grow", "1");
@@ -5509,7 +5795,7 @@ static ui_widget_t *make_tab_button(int index, const char *text)
         st(btn, "align-items", "center");
         st(btn, "justify-content", "center");
         st(btn, "border-radius", "8px");
-        st(btn, "background-color", "transparent");
+        set_paint(btn, "fill-clear");
         st(label, "pointer-events", "none");
         ui_widget_append(btn, label);
         ui_widget_on(btn, "click", on_tab_click, data);
@@ -5523,53 +5809,98 @@ static ui_widget_t *make_tab_button(int index, const char *text)
 
 static void build_load_page(ui_widget_t *page)
 {
-        ui_widget_t *title;
-        ui_widget_t *desc;
-        ui_widget_t *row;
-        ui_widget_t *hint;
+        static const char *labels[] = { "动画", "设备界面", "已配置事件" };
+        ui_widget_t *hero = theme_box("pp-row");
+        ui_widget_t *copy = theme_box("pp-column");
+        ui_widget_t *screen = theme_box("pp-column");
+        ui_widget_t *buttons = theme_box("pp-row");
+        ui_widget_t *stats = theme_box("pp-row");
+        ui_widget_t *workspace = theme_box("pp-column");
+        ui_widget_t *work_head = theme_box("pp-row");
+        ui_widget_t *label;
+        ui_widget_t *btn;
+        char folder[MAX_PATH * 4];
+        int i;
 
-        st(page, "padding", "36px 40px");
-        st(page, "display", "flex");
-        st(page, "flex-direction", "column");
+        ui_widget_add_class(page, "pp-column");
+        ui_widget_add_class(page, "pp-page");
+        ui_widget_add_class(hero, "pp-hero");
+        ui_widget_add_class(copy, "pp-fill");
+        ui_widget_add_class(copy, "pp-hero-copy");
+        st(copy, "padding-right", "16px");
+        st(screen, "align-items", "center");
 
-        title = make_text(PAGE_TITLES[PAGE_LOAD], "30px", "#111111", 1);
-        ui_widget_append(page, title);
+        label = make_text("SD 工作区", "34px", "fg-white", 1);
+        ui_widget_append(copy, label);
+        label = make_text("加载设备配置，管理动画、界面与触摸事件。",
+                          "15px", "fg-hero-muted", 0);
+        make_wrap(label);
+        st(label, "margin-top", "10px");
+        ui_widget_append(copy, label);
 
-        desc = make_text(PAGE_DESCS[PAGE_LOAD], "16px", "#555555", 0);
-        make_wrap(desc);
-        st(desc, "width", "100%");
-        st(desc, "margin-top", "10px");
-        ui_widget_append(page, desc);
+        st(buttons, "margin-top", "22px");
+        btn = make_action_button_ex("加载配置", "fill-primary", "fill-primary-hover", "fill-primary-press",
+                                    "fg-primary", on_load_click, NULL, &g_load_button_label);
+        ui_widget_append(buttons, btn);
+        btn = make_action_button_ex("打开目录", "fill-hero-button", "fill-hero-hover", "fill-hero-press",
+                                    "fg-white", on_open_workspace, NULL, NULL);
+        st(btn, "margin-left", "10px");
+        ui_widget_append(buttons, btn);
+        ui_widget_append(copy, buttons);
+        ui_widget_append(hero, copy);
 
-        row = ui_create_widget(NULL);
-        st(row, "display", "flex");
-        st(row, "flex-direction", "row");
-        st(row, "margin-top", "28px");
-        ui_widget_append(page, row);
+        g_workspace_screen = theme_box("pp-row");
+        ui_widget_add_class(g_workspace_screen, "pp-screen");
+        g_workspace_screen_label = make_text("240 × 240", "20px", "fg-hero-muted", 1);
+        ui_widget_append(g_workspace_screen, g_workspace_screen_label);
+        ui_widget_append(screen, g_workspace_screen);
+        label = make_text("设备屏幕 · 240 × 240", "12px", "fg-hero-muted", 0);
+        st(label, "margin-top", "8px");
+        ui_widget_append(screen, label);
+        ui_widget_append(hero, screen);
+        ui_widget_append(page, hero);
 
-        {
-                ui_widget_t *btn =
-                    make_action_button("加载配置", on_load_click, NULL, NULL);
-                ui_widget_append(row, btn);
+        st(stats, "width", "100%");
+        st(stats, "margin-top", "16px");
+        st(stats, "flex-shrink", "0");
+        for (i = 0; i < 3; i++) {
+                ui_widget_t *card = theme_box("pp-panel");
+
+                ui_widget_add_class(card, "pp-column");
+                ui_widget_add_class(card, "pp-stat");
+                if (i > 0) {
+                        st(card, "margin-left", "12px");
+                }
+                g_workspace_counts[i] = make_text("—", "26px", "fg-accent", 1);
+                ui_widget_append(card, g_workspace_counts[i]);
+                ui_widget_append(card, make_text(labels[i], "14px", "fg-muted", 0));
+                ui_widget_append(stats, card);
         }
-        {
-                ui_widget_t *btn =
-                    make_action_button("重置配置", on_reset_click, NULL, NULL);
-                st(btn, "margin-left", "18px");
-                ui_widget_append(row, btn);
-        }
+        ui_widget_append(page, stats);
 
-        g_load_status = make_text("尚未加载配置。请选择：加载配置 / 重置配置。",
-                                  "16px", "#444444", 0);
+        ui_widget_add_class(workspace, "pp-panel");
+        st(workspace, "margin-top", "16px");
+        st(workspace, "padding", "14px 16px");
+        label = make_text("工作目录", "16px", "fg-title", 1);
+        ui_widget_add_class(label, "pp-fill");
+        ui_widget_append(work_head, label);
+        btn = make_danger_button("重置配置", on_reset_click, NULL);
+        st(btn, "height", "32px");
+        ui_widget_append(work_head, btn);
+        ui_widget_append(workspace, work_head);
+
+        w_to_u8(g_sdcard, folder, sizeof(folder));
+        label = make_text(folder, "13px", "fg-muted", 0);
+        make_wrap(label);
+        st(label, "margin-top", "8px");
+        st(label, "word-break", "break-all");
+        ui_widget_append(workspace, label);
+        g_load_status = make_text("未加载配置", "13px", "fg-muted", 0);
         make_wrap(g_load_status);
-        st(g_load_status, "width", "100%");
-        st(g_load_status, "margin-top", "26px");
-        ui_widget_append(page, g_load_status);
-
-        hint = make_text("加载/重置成功后才能使用其它侧栏功能。", "14px",
-                         "#888888", 0);
-        st(hint, "margin-top", "10px");
-        ui_widget_append(page, hint);
+        st(g_load_status, "margin-top", "10px");
+        ui_widget_append(workspace, g_load_status);
+        ui_widget_append(page, workspace);
+        update_workspace_preview();
 }
 
 static void build_anim_preview(ui_widget_t *page)
@@ -5606,47 +5937,51 @@ static void build_anim_preview(ui_widget_t *page)
         st(left, "min-width", "0");
         ui_widget_append(body, left);
 
-        g_preview_canvas = make_canvas();
+        style_preview_panel(left);
+        g_preview_canvas = make_preview_canvas("从右侧选择动画");
         ui_widget_append(left, g_preview_canvas);
 
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
         st(row, "align-items", "center");
         st(row, "margin-top", "12px");
+        st(row, "width", "310px");
         ui_widget_append(left, row);
         {
-                ui_widget_t *lab = make_text("标签：", "17px", "#333333", 0);
+                ui_widget_t *lab = make_text("标签：", "17px", "fg-body", 0);
                 st(lab, "width", "90px");
                 ui_widget_append(row, lab);
-                g_anim_label_value = make_text("-", "17px", "#111111", 1);
+                g_anim_label_value = make_text("-", "17px", "fg-title", 1);
                 ui_widget_append(row, g_anim_label_value);
         }
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
         st(row, "align-items", "center");
         st(row, "margin-top", "6px");
+        st(row, "width", "310px");
         ui_widget_append(left, row);
         {
-                ui_widget_t *lab = make_text("尺寸：", "17px", "#333333", 0);
+                ui_widget_t *lab = make_text("尺寸：", "17px", "fg-body", 0);
                 st(lab, "width", "90px");
                 ui_widget_append(row, lab);
-                g_anim_size_value = make_text("-", "17px", "#111111", 0);
+                g_anim_size_value = make_text("-", "17px", "fg-title", 0);
                 ui_widget_append(row, g_anim_size_value);
         }
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
         st(row, "align-items", "center");
         st(row, "margin-top", "6px");
+        st(row, "width", "310px");
         ui_widget_append(left, row);
         {
-                ui_widget_t *lab = make_text("播放间隔：", "17px", "#333333", 0);
+                ui_widget_t *lab = make_text("播放间隔：", "17px", "fg-body", 0);
                 st(lab, "width", "90px");
                 ui_widget_append(row, lab);
                 g_anim_interval_input = make_text_input("100", "86px", "ms");
                 ui_widget_append(row, g_anim_interval_input);
                 {
                         ui_widget_t *unit =
-                            make_text(" ms", "16px", "#555555", 0);
+                            make_text(" ms", "16px", "fg-body", 0);
                         ui_widget_append(row, unit);
                 }
         }
@@ -5656,6 +5991,7 @@ static void build_anim_preview(ui_widget_t *page)
         st(row, "flex-direction", "row");
         st(row, "align-items", "center");
         st(row, "margin-top", "14px");
+        st(row, "width", "310px");
         ui_widget_append(left, row);
         {
                 ui_widget_t *btn = make_action_button(
@@ -5677,9 +6013,9 @@ static void build_anim_preview(ui_widget_t *page)
                 ui_widget_append(row, btn);
         }
 
-        g_anim_status = make_text("", "14px", "#555555", 0);
+        g_anim_status = make_text("", "14px", "fg-body", 0);
         make_wrap(g_anim_status);
-        st(g_anim_status, "width", "100%");
+        st(g_anim_status, "width", "310px");
         st(g_anim_status, "margin-top", "10px");
         ui_widget_append(left, g_anim_status);
 
@@ -5687,14 +6023,16 @@ static void build_anim_preview(ui_widget_t *page)
         st(right, "width", "230px");
         st(right, "flex-shrink", "0");
         st(right, "box-sizing", "border-box");
-        st(right, "padding-left", "16px");
-        st(right, "border-left", "1px solid #d9d9d9");
+        st(right, "padding", "12px");
+        set_paint(right, "edge-panel");
+        st(right, "border-radius", "12px");
+        set_paint(right, "fill-surface");
         st(right, "display", "flex");
         st(right, "flex-direction", "column");
         st(right, "min-height", "0");
         ui_widget_append(body, right);
 
-        list_title = make_text("动画列表", "18px", "#222222", 1);
+        list_title = make_text("动画列表", "18px", "fg-title", 1);
         st(list_title, "margin-bottom", "10px");
         ui_widget_append(right, list_title);
 
@@ -5722,7 +6060,7 @@ static void build_anim_preview(ui_widget_t *page)
                 st(item, "box-sizing", "border-box");
                 st(item, "display", "flex");
                 st(item, "align-items", "center");
-                st(item, "background-color", "transparent");
+                set_paint(item, "fill-clear");
                 st(item, "border", "none");
 
                 radio = ui_create_widget(NULL);
@@ -5730,7 +6068,7 @@ static void build_anim_preview(ui_widget_t *page)
                 st(radio, "width", "24px");
                 st(radio, "height", "24px");
                 st(radio, "box-sizing", "border-box");
-                st(radio, "border", "1px solid #666666");
+                set_paint(radio, "edge-muted");
                 st(radio, "border-radius", "12px");
                 st(radio, "flex-shrink", "0");
                 st(radio, "pointer-events", "none");
@@ -5742,12 +6080,12 @@ static void build_anim_preview(ui_widget_t *page)
                 st(dot, "width", "16px");
                 st(dot, "height", "16px");
                 st(dot, "border-radius", "8px");
-                st(dot, "background-color", "#127acf");
+                set_paint(dot, "fill-wire");
                 st(dot, "display", "none");
                 st(dot, "pointer-events", "none");
                 ui_widget_append(radio, dot);
 
-                label = make_text("", "15px", "#666666", 0);
+                label = make_text("", "15px", "fg-muted", 0);
                 st(label, "margin-left", "8px");
                 st(label, "pointer-events", "none");
                 st(label, "white-space", "nowrap");
@@ -5764,7 +6102,7 @@ static void build_anim_preview(ui_widget_t *page)
                 g_anim_item_dots[i] = dot;
                 g_anim_item_labels[i] = label;
         }
-        g_anim_list_empty = make_text("暂无动画", "15px", "#888888", 0);
+        g_anim_list_empty = make_text("暂无动画", "15px", "fg-subtle", 0);
         st(g_anim_list_empty, "display", "none");
         ui_widget_append(content, g_anim_list_empty);
 
@@ -5779,10 +6117,10 @@ static void build_anim_preview(ui_widget_t *page)
         st(g_tooltip, "flex-direction", "column");
         st(g_tooltip, "pointer-events", "none");
         st(g_tooltip, "padding", "10px");
-        st(g_tooltip, "background-color", "#ffffff");
-        st(g_tooltip, "border", "1px solid #999999");
+        set_paint(g_tooltip, "fill-surface");
+        set_paint(g_tooltip, "edge-input");
         st(g_tooltip, "border-radius", "10px");
-        st(g_tooltip, "box-shadow", "5px 5px 15px #bbbbbb");
+        set_paint(g_tooltip, "shadow-popup");
         ui_widget_append(g_frame, g_tooltip);
 
         g_tooltip_img = ui_create_widget(NULL);
@@ -5795,7 +6133,7 @@ static void build_anim_preview(ui_widget_t *page)
         st(g_tooltip_img, "pointer-events", "none");
         ui_widget_append(g_tooltip, g_tooltip_img);
 
-        g_tooltip_label = make_text("", "14px", "#333333", 0);
+        g_tooltip_label = make_text("", "14px", "fg-body", 0);
         make_wrap(g_tooltip_label);
         st(g_tooltip_label, "width", "100%");
         st(g_tooltip_label, "margin-top", "6px");
@@ -5834,93 +6172,112 @@ static void build_anim_make(ui_widget_t *page)
         st(left, "min-width", "0");
         ui_widget_append(body, left);
 
-        g_make_canvas = make_canvas();
+        style_preview_panel(left);
+        g_make_canvas = make_preview_canvas("选择 GIF 或精灵图");
+        st(g_make_canvas, "width", MAKE_PREVIEW_CSS_SIZE);
+        st(g_make_canvas, "height", MAKE_PREVIEW_CSS_SIZE);
         ui_widget_append(left, g_make_canvas);
 
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
         st(row, "align-items", "center");
-        st(row, "margin-top", "12px");
+        st(row, "margin-top", "8px");
+        st(row, "width", "310px");
+        st(row, "flex-shrink", "0");
         ui_widget_append(left, row);
         {
-                ui_widget_t *lab = make_text("标签：", "17px", "#333333", 0);
+                ui_widget_t *lab = make_text("标签：", "17px", "fg-body", 0);
                 st(lab, "width", "90px");
                 ui_widget_append(row, lab);
                 g_make_name_input = make_text_input("", "220px", "anim_name");
+                st(g_make_name_input, "height", "28px");
                 ui_widget_append(row, g_make_name_input);
         }
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
         st(row, "align-items", "center");
-        st(row, "margin-top", "6px");
+        st(row, "margin-top", "4px");
+        st(row, "width", "310px");
+        st(row, "flex-shrink", "0");
         ui_widget_append(left, row);
         {
                 ui_widget_t *lab =
-                    make_text("帧尺寸：", "17px", "#333333", 0);
+                    make_text("帧尺寸：", "17px", "fg-body", 0);
                 st(lab, "width", "90px");
                 ui_widget_append(row, lab);
                 g_make_size_input = make_text_input("", "100px", "WxH");
+                st(g_make_size_input, "height", "28px");
                 ui_widget_append(row, g_make_size_input);
                 {
                         ui_widget_t *unit =
                             make_text("（自动读取）", "13px",
-                                      "#888888", 0);
+                                      "fg-subtle", 0);
                         ui_widget_append(row, unit);
                 }
         }
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
         st(row, "align-items", "center");
-        st(row, "margin-top", "6px");
+        st(row, "margin-top", "4px");
+        st(row, "width", "310px");
+        st(row, "flex-shrink", "0");
         ui_widget_append(left, row);
         {
                 ui_widget_t *lab =
-                    make_text("播放间隔：", "17px", "#333333", 0);
+                    make_text("播放间隔：", "17px", "fg-body", 0);
                 st(lab, "width", "90px");
                 ui_widget_append(row, lab);
                 g_make_interval_input = make_text_input("100", "86px", "ms");
+                st(g_make_interval_input, "height", "28px");
                 ui_widget_append(row, g_make_interval_input);
         }
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
         st(row, "align-items", "center");
-        st(row, "margin-top", "6px");
+        st(row, "margin-top", "4px");
+        st(row, "width", "310px");
+        st(row, "flex-shrink", "0");
         ui_widget_append(left, row);
         {
-                ui_widget_t *lab = make_text("帧数：", "17px", "#333333", 0);
+                ui_widget_t *lab = make_text("帧数：", "17px", "fg-body", 0);
                 st(lab, "width", "90px");
                 ui_widget_append(row, lab);
-                g_make_frames_value = make_text("0", "17px", "#111111", 0);
+                g_make_frames_value = make_text("0", "17px", "fg-title", 0);
                 ui_widget_append(row, g_make_frames_value);
         }
 
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
         st(row, "flex-direction", "row");
-        st(row, "margin-top", "14px");
+        st(row, "margin-top", "10px");
+        st(row, "width", "310px");
+        st(row, "flex-shrink", "0");
         ui_widget_append(left, row);
         {
                 ui_widget_t *btn = make_action_button(
                     "播放", on_make_play, NULL, &g_make_play_label);
                 g_make_play_btn = btn;
+                st(btn, "height", "34px");
                 ui_widget_append(row, btn);
         }
         {
                 ui_widget_t *btn =
                     make_action_button("清除", on_make_clear, NULL, NULL);
+                st(btn, "height", "34px");
                 st(btn, "margin-left", "14px");
                 ui_widget_append(row, btn);
         }
         {
                 ui_widget_t *btn =
                     make_action_button("导出", on_make_export, NULL, NULL);
+                st(btn, "height", "34px");
                 st(btn, "margin-left", "14px");
                 ui_widget_append(row, btn);
         }
 
-        g_make_status = make_text("", "14px", "#555555", 0);
+        g_make_status = make_text("", "14px", "fg-body", 0);
         make_wrap(g_make_status);
-        st(g_make_status, "width", "100%");
+        st(g_make_status, "width", "310px");
         st(g_make_status, "margin-top", "10px");
         ui_widget_append(left, g_make_status);
 
@@ -5928,13 +6285,15 @@ static void build_anim_make(ui_widget_t *page)
         st(right, "width", "230px");
         st(right, "flex-shrink", "0");
         st(right, "box-sizing", "border-box");
-        st(right, "padding-left", "20px");
-        st(right, "border-left", "1px solid #d9d9d9");
+        st(right, "padding", "12px");
+        set_paint(right, "edge-panel");
+        st(right, "border-radius", "12px");
+        set_paint(right, "fill-surface");
         st(right, "display", "flex");
         st(right, "flex-direction", "column");
         ui_widget_append(body, right);
 
-        title = make_text("资源选择", "18px", "#222222", 1);
+        title = make_text("资源选择", "18px", "fg-title", 1);
         st(title, "margin-bottom", "14px");
         ui_widget_append(right, title);
         {
@@ -5955,7 +6314,7 @@ static void build_anim_make(ui_widget_t *page)
             "GIF 会自动拆帧；精灵图选择任意一张切好的图片即可："
             "自动索引同目录、同名、数字后缀的图片（如 neco_dance_1.png），"
             "按数字升序整组作为动画帧。",
-            "14px", "#777777", 0);
+            "14px", "fg-muted", 0);
         make_wrap(hint);
         st(hint, "width", "100%");
         st(hint, "margin-top", "20px");
@@ -5970,7 +6329,6 @@ static void build_ui_page(ui_widget_t *page)
         ui_widget_t *row;
         ui_widget_t *list_title;
         ui_widget_t *content;
-        ui_widget_t *spacer;
         int i;
 
         st(page, "padding", "20px 32px");
@@ -5979,6 +6337,14 @@ static void build_ui_page(ui_widget_t *page)
         st(page, "box-sizing", "border-box");
         st(page, "width", "100%");
         st(page, "height", "100%");
+
+        {
+                ui_widget_t *heading = make_text("UI 预览", "24px", "fg-title", 1);
+
+                st(heading, "margin-bottom", "12px");
+                st(heading, "flex-shrink", "0");
+                ui_widget_append(page, heading);
+        }
 
         body = ui_create_widget(NULL);
         st(body, "display", "flex");
@@ -5999,47 +6365,44 @@ static void build_ui_page(ui_widget_t *page)
         st(left, "height", "100%");
         ui_widget_append(body, left);
 
-        g_ui_canvas = make_canvas();
+        style_preview_panel(left);
+        g_ui_canvas = make_preview_canvas("从右侧选择界面");
         ui_widget_append(left, g_ui_canvas);
 
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
         st(row, "align-items", "center");
         st(row, "margin-top", "12px");
+        st(row, "width", "310px");
         ui_widget_append(left, row);
         {
-                ui_widget_t *lab = make_text("名称：", "17px", "#333333", 0);
+                ui_widget_t *lab = make_text("名称：", "17px", "fg-body", 0);
                 st(lab, "width", "90px");
                 ui_widget_append(row, lab);
-                g_ui_name_value = make_text("-", "17px", "#111111", 1);
+                g_ui_name_value = make_text("-", "17px", "fg-title", 1);
                 ui_widget_append(row, g_ui_name_value);
         }
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
         st(row, "align-items", "center");
         st(row, "margin-top", "6px");
+        st(row, "width", "310px");
         ui_widget_append(left, row);
         {
-                ui_widget_t *lab = make_text("文件：", "17px", "#333333", 0);
+                ui_widget_t *lab = make_text("文件：", "17px", "fg-body", 0);
                 st(lab, "width", "90px");
                 ui_widget_append(row, lab);
-                g_ui_file_value = make_text("-", "15px", "#555555", 0);
+                g_ui_file_value = make_text("-", "15px", "fg-body", 0);
                 make_wrap(g_ui_file_value);
                 st(g_ui_file_value, "flex-grow", "1");
                 ui_widget_append(row, g_ui_file_value);
         }
 
-        g_ui_status = make_text("", "14px", "#555555", 0);
+        g_ui_status = make_text("", "14px", "fg-body", 0);
         make_wrap(g_ui_status);
-        st(g_ui_status, "width", "100%");
+        st(g_ui_status, "width", "310px");
         st(g_ui_status, "margin-top", "10px");
         ui_widget_append(left, g_ui_status);
-
-        spacer = ui_create_widget(NULL);
-        st(spacer, "flex-grow", "1");
-        st(spacer, "flex-basis", "0");
-        st(spacer, "min-height", "0");
-        ui_widget_append(left, spacer);
 
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
@@ -6049,6 +6412,7 @@ static void build_ui_page(ui_widget_t *page)
         st(row, "flex-shrink", "0");
         st(row, "margin-top", "12px");
         st(row, "padding-bottom", "8px");
+        st(row, "width", "310px");
         ui_widget_append(left, row);
         {
                 ui_widget_t *btn =
@@ -6067,14 +6431,16 @@ static void build_ui_page(ui_widget_t *page)
         st(right, "width", "230px");
         st(right, "flex-shrink", "0");
         st(right, "box-sizing", "border-box");
-        st(right, "padding-left", "16px");
-        st(right, "border-left", "1px solid #d9d9d9");
+        st(right, "padding", "12px");
+        set_paint(right, "edge-panel");
+        st(right, "border-radius", "12px");
+        set_paint(right, "fill-surface");
         st(right, "display", "flex");
         st(right, "flex-direction", "column");
         st(right, "min-height", "0");
         ui_widget_append(body, right);
 
-        list_title = make_text("UI列表", "18px", "#222222", 1);
+        list_title = make_text("UI列表", "18px", "fg-title", 1);
         st(list_title, "margin-bottom", "10px");
         ui_widget_append(right, list_title);
 
@@ -6102,7 +6468,7 @@ static void build_ui_page(ui_widget_t *page)
                 st(item, "box-sizing", "border-box");
                 st(item, "display", "flex");
                 st(item, "align-items", "center");
-                st(item, "background-color", "transparent");
+                set_paint(item, "fill-clear");
                 st(item, "border", "none");
 
                 radio = ui_create_widget(NULL);
@@ -6110,7 +6476,7 @@ static void build_ui_page(ui_widget_t *page)
                 st(radio, "width", "24px");
                 st(radio, "height", "24px");
                 st(radio, "box-sizing", "border-box");
-                st(radio, "border", "1px solid #666666");
+                set_paint(radio, "edge-muted");
                 st(radio, "border-radius", "12px");
                 st(radio, "flex-shrink", "0");
                 st(radio, "pointer-events", "none");
@@ -6122,12 +6488,12 @@ static void build_ui_page(ui_widget_t *page)
                 st(dot, "width", "16px");
                 st(dot, "height", "16px");
                 st(dot, "border-radius", "8px");
-                st(dot, "background-color", "#127acf");
+                set_paint(dot, "fill-wire");
                 st(dot, "display", "none");
                 st(dot, "pointer-events", "none");
                 ui_widget_append(radio, dot);
 
-                label = make_text("", "15px", "#666666", 0);
+                label = make_text("", "15px", "fg-muted", 0);
                 st(label, "margin-left", "8px");
                 st(label, "pointer-events", "none");
                 st(label, "white-space", "nowrap");
@@ -6270,11 +6636,20 @@ static void build_event_page(ui_widget_t *page)
         st(page, "width", "100%");
         st(page, "height", "100%");
 
+        {
+                ui_widget_t *heading = make_text("触摸事件", "24px", "fg-title", 1);
+
+                st(heading, "margin-bottom", "12px");
+                st(heading, "flex-shrink", "0");
+                ui_widget_append(page, heading);
+        }
+
         body = ui_create_widget(NULL);
         st(body, "display", "flex");
         st(body, "flex-direction", "row");
         st(body, "width", "100%");
-        st(body, "height", "100%");
+        st(body, "flex-grow", "1");
+        st(body, "flex-basis", "0");
         st(body, "min-height", "0");
         ui_widget_append(page, body);
 
@@ -6296,7 +6671,7 @@ static void build_event_page(ui_widget_t *page)
         for (pin = 0; pin < 3; pin++) {
                 ui_widget_t *b = ui_create_widget(NULL);
                 ui_widget_t *pl = make_text(pin_names[pin], "15px",
-                                            "#222222", 0);
+                                            "fg-title", 0);
 
                 st(b, "width", "94px");
                 st(b, "height", "38px");
@@ -6307,8 +6682,8 @@ static void build_event_page(ui_widget_t *page)
                 st(b, "align-items", "center");
                 st(b, "justify-content", "center");
                 st(b, "border-radius", "8px");
-                st(b, "background-color", "#f2f2f2");
-                st(b, "border", "1px solid #dddddd");
+                set_paint(b, "fill-raised");
+                set_paint(b, "edge-panel");
                 st(pl, "pointer-events", "none");
                 ui_widget_append(b, pl);
                 ui_widget_on(b, "mousedown", on_pin_down,
@@ -6322,7 +6697,7 @@ static void build_event_page(ui_widget_t *page)
 
         g_event_status = make_text(
             "先按「播放」准备数据并锁定右侧配置，然后按住/松开 L/M/R 模拟事件。",
-            "13px", "#555555", 0);
+            "13px", "fg-body", 0);
         make_wrap(g_event_status);
         st(g_event_status, "width", "100%");
         st(g_event_status, "margin-top", "8px");
@@ -6362,14 +6737,14 @@ static void build_event_page(ui_widget_t *page)
         st(right, "padding-left", "16px");
         ui_widget_append(body, right);
 
-        title = make_text("用户事件", "18px", "#111111", 1);
+        title = make_text("用户事件", "18px", "fg-title", 1);
         ui_widget_append(right, title);
         hint = make_text("点击事件行展开/收起，可同时展开多个。", "13px",
-                         "#666666", 0);
+                         "fg-muted", 0);
         st(hint, "width", "100%");
         st(hint, "margin-top", "4px");
         ui_widget_append(right, hint);
-        hint = make_text("用「添加指令」追加新指令。", "13px", "#666666", 0);
+        hint = make_text("用「添加指令」追加新指令。", "13px", "fg-muted", 0);
         st(hint, "width", "100%");
         st(hint, "margin-top", "2px");
         ui_widget_append(right, hint);
@@ -6427,9 +6802,9 @@ static void build_event_page(ui_widget_t *page)
                 st(header, "display", "flex");
                 st(header, "align-items", "center");
                 st(header, "border-radius", "6px");
-                st(header, "background-color", "#f7f7f7");
-                st(header, "border", "1px solid #cccccc");
-                label = make_text("", "13px", "#222222", 1);
+                set_paint(header, "fill-raised");
+                set_paint(header, "edge-panel");
+                label = make_text("", "13px", "fg-title", 1);
                 st(label, "pointer-events", "none");
                 ui_widget_append(header, label);
                 ui_widget_on(header, "click", on_event_item_click, data);
@@ -6440,8 +6815,8 @@ static void build_event_page(ui_widget_t *page)
                 st(body, "flex-direction", "column");
                 st(body, "padding", "2px 8px 4px 16px");
                 st(body, "box-sizing", "border-box");
-                st(body, "background-color", "#f8faff");
-                st(body, "border-left", "2px solid #cfe0ff");
+                set_paint(body, "fill-raised");
+                set_paint(body, "left-divider");
                 st(body, "margin-left", "6px");
                 st(body, "margin-bottom", "2px");
                 ui_widget_append(wrap, body);
@@ -6455,38 +6830,240 @@ static void build_event_page(ui_widget_t *page)
         refresh_event_list();
 }
 
-static void build_placeholder_page(int page, ui_widget_t *w)
-{
-        ui_widget_t *title;
-        ui_widget_t *desc;
-        ui_widget_t *card;
-        ui_widget_t *text;
+/* ---------------- Workspace checks ---------------- */
 
-        st(w, "padding", "36px 40px");
-        st(w, "display", "flex");
-        st(w, "flex-direction", "column");
-        title = make_text(PAGE_TITLES[page], "30px", "#111111", 1);
-        ui_widget_append(w, title);
-        desc = make_text(PAGE_DESCS[page], "16px", "#555555", 0);
-        make_wrap(desc);
-        st(desc, "width", "100%");
-        st(desc, "margin-top", "10px");
-        ui_widget_append(w, desc);
-        card = ui_create_widget(NULL);
-        st(card, "width", "100%");
-        st(card, "height", "220px");
-        st(card, "box-sizing", "border-box");
-        st(card, "margin-top", "28px");
-        st(card, "padding", "24px");
-        st(card, "border-radius", "14px");
-        st(card, "border", "1px solid #d9d9d9");
-        st(card, "background-color", "#fafafa");
-        ui_widget_append(w, card);
-        text = make_text("该页面将在后续接入。", "16px", "#777777", 0);
-        ui_widget_append(card, text);
+static bool check_file_exists(const wchar_t *path)
+{
+        DWORD attributes = GetFileAttributesW(path);
+
+        return attributes != INVALID_FILE_ATTRIBUTES &&
+               !(attributes & FILE_ATTRIBUTE_DIRECTORY);
 }
 
-/* ---------------- 监控助手配置：M/R 图形化 ---------------- */
+static void show_check(int index, const char *state, const char *detail,
+                       const char *fg, const char *bg)
+{
+        check_row_t *row = &g_checks[index];
+
+        ui_text_set_content(row->state, state);
+        ui_text_set_content(row->detail, detail);
+        set_paint(row->state, fg);
+        set_paint(row->badge, bg);
+}
+
+static void show_pending(int index, const char *state, const char *detail)
+{
+        show_check(index, state, detail, "fg-muted", "fill-raised");
+}
+
+static void show_result(int index, bool ok, const char *state, const char *detail)
+{
+        show_check(index, state, detail, ok ? "fg-success" : "fg-warning",
+                   ok ? "fill-good" : "fill-warn");
+}
+
+static void update_connection_indicator(void)
+{
+        char port[64] = "";
+        char detail[112];
+        bool open = esp_link_is_open();
+
+        if (!g_connection_label) {
+                return;
+        }
+        if (open) {
+                w_to_u8(esp_link_port(), port, sizeof(port));
+                snprintf(detail, sizeof(detail), "ESP32 · %s", port);
+        } else {
+                strcpy(detail, "ESP32 未连接");
+        }
+        ui_text_set_content(g_connection_label, detail);
+        set_paint(g_connection_dot, open ? "fill-connected" : "fill-quiet");
+        if (!g_checks[CHECK_SERIAL].state) {
+                return;
+        }
+        if (open) {
+                snprintf(detail, sizeof(detail), "%s · 115200 8N1", port);
+                show_result(CHECK_SERIAL, true, "已连接", detail);
+        } else {
+                show_pending(CHECK_SERIAL, "未连接", "可在「监控助手」中连接 ESP32。");
+        }
+}
+
+static void check_workspace_resources(void)
+{
+        wchar_t path[MAX_PATH];
+        char detail[144];
+        int checked = 0;
+        int missing = 0;
+        int truncated = 0;
+        int described = 0;
+        int i;
+
+        if (!g_ready) {
+                show_pending(CHECK_ANIM, "待加载", "加载配置后检查动画帧。");
+                show_pending(CHECK_UI, "待加载", "加载配置后检查界面描述文件。");
+                return;
+        }
+        for (i = 0; i < espcfg_anim_count(); i++) {
+                const anim_info_t *anim = espcfg_anim(i);
+                int limit = anim->frames;
+                int frame;
+
+                if (limit > MAX_FRAMES) {
+                        limit = MAX_FRAMES;
+                        truncated++;
+                }
+                for (frame = 0; frame < limit && anim->start <= INT_MAX - frame;
+                     frame++) {
+                        checked++;
+                        if (!espcfg_frame_path(anim, frame, path, MAX_PATH) ||
+                            !check_file_exists(path)) {
+                                missing++;
+                        }
+                }
+                if (frame < limit) {
+                        truncated++;
+                }
+        }
+        if (truncated) {
+                snprintf(detail, sizeof(detail),
+                         "已检查 %d 帧，缺少 %d 帧，%d 个动画仅检查部分帧。",
+                         checked, missing, truncated);
+        } else {
+                snprintf(detail, sizeof(detail), "已检查 %d 帧，缺少 %d 帧。",
+                         checked, missing);
+        }
+        if (checked || truncated) {
+                bool ok = missing == 0 && truncated == 0;
+
+                show_result(CHECK_ANIM, ok, ok ? "齐全" : "需检查", detail);
+        } else {
+                show_pending(CHECK_ANIM, "无资源", "配置中没有可检查的动画帧。");
+        }
+
+        missing = 0;
+        for (i = 0; i < espcfg_ui_count(); i++) {
+                const ui_info_t *ui = espcfg_ui(i);
+
+                /* Inline labels have no external description to check. */
+                if (ui->dir[0]) {
+                        described++;
+                        if (!espcfg_ui_file_path(ui, path, MAX_PATH) ||
+                            !check_file_exists(path)) {
+                                missing++;
+                        }
+                }
+        }
+        if (described) {
+                snprintf(detail, sizeof(detail), "已检查 %d 项文件引用，缺少 %d 项。",
+                         described, missing);
+                show_result(CHECK_UI, missing == 0, missing ? "需检查" : "齐全", detail);
+        } else {
+                show_pending(CHECK_UI, "无引用", "配置中没有外部 UI 描述文件。");
+        }
+}
+
+static void refresh_checks(void)
+{
+        wchar_t path[MAX_PATH];
+        bool exists;
+
+        path_join(path, MAX_PATH, g_sdcard, L"config.txt");
+        if (!check_file_exists(path)) {
+                show_result(CHECK_CONFIG, false, "缺少文件", "未找到 sdcard\\config.txt。");
+        } else if (g_ready) {
+                show_result(CHECK_CONFIG, true, "已加载", "sdcard\\config.txt");
+        } else {
+                show_pending(CHECK_CONFIG, "待加载", "已找到文件，请在「工作区」加载配置。");
+        }
+        ui_text_set_content(g_check_next_label, g_ready ? "前往监控助手" : "去工作区加载");
+        check_workspace_resources();
+        path_join(path, MAX_PATH, g_exe_dir, L"PC_Monitor\\config.json");
+        exists = check_file_exists(path);
+        show_result(CHECK_MONITOR, exists, exists ? "已找到" : "缺少文件",
+                    "PC_Monitor\\config.json");
+        update_connection_indicator();
+}
+
+static void on_check_refresh(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)e;
+        (void)arg;
+        refresh_checks();
+}
+
+static void on_check_next(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)e;
+        (void)arg;
+        show_page(g_ready ? PAGE_MON : PAGE_LOAD);
+}
+
+static void build_check_page(ui_widget_t *page)
+{
+        static const char *names[] = {
+            "SD 配置", "动画帧", "UI 描述", "监控配置", "ESP32 串口",
+        };
+        ui_widget_t *header = theme_box("pp-row");
+        ui_widget_t *heading = theme_box("pp-column");
+        ui_widget_t *panel = theme_box("pp-panel");
+        ui_widget_t *btn;
+        int i;
+
+        ui_widget_add_class(page, "pp-column");
+        ui_widget_add_class(page, "pp-page");
+        ui_widget_add_class(heading, "pp-fill");
+        ui_widget_append(heading, make_text("联调检查", "30px", "fg-title", 1));
+        ui_widget_append(heading, make_text("查看工作目录中的文件和当前设备连接状态。",
+                                          "14px", "fg-muted", 0));
+        ui_widget_append(header, heading);
+        btn = make_action_button("重新检查", on_check_refresh, NULL, NULL);
+        ui_widget_append(header, btn);
+        ui_widget_append(page, header);
+
+        ui_widget_add_class(panel, "pp-column");
+        st(panel, "margin-top", "18px");
+        for (i = 0; i < CHECK_COUNT; i++) {
+                ui_widget_t *item = theme_box("pp-row");
+                ui_widget_t *body = theme_box("pp-column");
+                check_row_t *row = &g_checks[i];
+
+                ui_widget_add_class(item, "pp-check-row");
+                if (i == CHECK_COUNT - 1) {
+                        st(item, "border-bottom", "none");
+                }
+                ui_widget_add_class(body, "pp-fill");
+                st(body, "padding-right", "12px");
+                ui_widget_append(body, make_text(names[i], "15px", "fg-title", 1));
+                row->detail = make_text("", "13px", "fg-muted", 0);
+                make_wrap(row->detail);
+                st(row->detail, "margin-top", "3px");
+                ui_widget_append(body, row->detail);
+                ui_widget_append(item, body);
+
+                row->badge = theme_box("pp-row");
+                ui_widget_add_class(row->badge, "pp-check-state");
+                row->state = make_text("", "13px", "fg-muted", 1);
+                ui_widget_append(row->badge, row->state);
+                ui_widget_append(item, row->badge);
+                ui_widget_append(panel, item);
+        }
+        ui_widget_append(page, panel);
+        {
+                ui_widget_t *actions = theme_box("pp-row");
+
+                st(actions, "margin-top", "16px");
+                btn = make_action_button("前往监控助手", on_check_next, NULL,
+                                         &g_check_next_label);
+                ui_widget_append(actions, btn);
+                ui_widget_append(page, actions);
+        }
+}
+
+/* ---------------- 监控助手配置 ---------------- */
 
 static void mon_set_status(const char *fmt, ...)
 {
@@ -6545,11 +7122,6 @@ static int mon_monitor_has_mode(const mon_node_ui *node, const char *mode)
 
 /* ---------- 布局记忆 ---------- */
 
-static void mon_ini_path(wchar_t *out, size_t cap)
-{
-        swprintf(out, cap, L"%ls\\pcassistant.ini", g_exe_dir);
-}
-
 static void mon_layout_key(int kind, const char *name, wchar_t *out,
                            size_t cap)
 {
@@ -6561,15 +7133,13 @@ static void mon_layout_key(int kind, const char *name, wchar_t *out,
 
 static int mon_read_layout(int kind, const char *name, float *x, float *y)
 {
-        wchar_t ini[600];
         wchar_t key[160];
         wchar_t value[64];
         int a;
         int b;
 
-        mon_ini_path(ini, 600);
         mon_layout_key(kind, name, key, 160);
-        GetPrivateProfileStringW(L"mon_layout", key, L"", value, 64, ini);
+        GetPrivateProfileStringW(L"mon_layout", key, L"", value, 64, g_settings_path);
         if (value[0] != L'\0' && swscanf(value, L"%d,%d", &a, &b) == 2) {
                 *x = (float)a;
                 *y = (float)b;
@@ -6580,15 +7150,13 @@ static int mon_read_layout(int kind, const char *name, float *x, float *y)
 
 static void mon_write_layout(const mon_node_ui *node)
 {
-        wchar_t ini[600];
         wchar_t key[160];
         wchar_t value[64];
         moncfg_plugin *p = mon_plugin_at(node);
 
-        mon_ini_path(ini, 600);
         mon_layout_key(node->kind, p->name, key, 160);
         swprintf(value, 64, L"%d,%d", (int)node->x, (int)node->y);
-        WritePrivateProfileStringW(L"mon_layout", key, value, ini);
+        WritePrivateProfileStringW(L"mon_layout", key, value, g_settings_path);
 }
 
 /* ---------- 端口/节点外观 ---------- */
@@ -6639,16 +7207,16 @@ static void mon_style_port(int node_index, int row, int is_output)
                 return;
         }
         if (active) {
-                st(port, "background-color", always ? "#27ae60" : "#2f6fed");
-                st(port, "border", always ? "2px solid #1e8449"
-                                          : "2px solid #2f6fed");
+                set_paint(port, always ? "fill-connected" : "fill-accent");
+                set_paint(port, always ? "edge-connected"
+                                          : "edge-selected");
         } else {
-                st(port, "background-color", "#ffffff");
-                st(port, "border", "2px solid #8aa9d6");
+                set_paint(port, "fill-surface");
+                set_paint(port, "edge-port");
         }
         if (label) {
-                st(label, "color", active ? (always ? "#1e8449" : "#2f6fed")
-                                          : "#4b5b70");
+                set_paint(label, active ? (always ? "fg-success" : "fg-accent")
+                                          : "fg-muted");
         }
 }
 
@@ -6674,16 +7242,13 @@ static void mon_update_node_visual(int index)
         int selected = g_mon_sel_kind == node->kind &&
                        g_mon_sel_index == node->index;
 
-        st(node->node, "border",
-           selected ? "2px solid #2f6fed" : "1px solid #c9d6ea");
-        st(node->node, "box-shadow",
-           selected ? "0px 8px 20px #c9dcff" : "3px 3px 10px #e1e8f2");
+        set_paint(node->node, selected ? "edge-selected" : "edge-panel");
+        set_paint(node->node, selected ? "shadow-active" : "shadow-panel");
         st(node->node, "opacity", p->enabled ? "1" : "0.55");
         ui_text_set_content(node->title, p->display_name);
         ui_text_set_content(node->status_label, p->enabled ? "●" : "○");
-        st(node->status_label, "color",
-           p->enabled ? (node->kind == 0 ? "#2f6fed" : "#e67e22")
-                      : "#b3b3b3");
+        set_paint(node->status_label, p->enabled ? (node->kind == 0 ? "fg-accent" : "fg-warning")
+                      : "fg-subtle");
         if (node->kind == 0 && node->body_label) {
                 char buf[260] = "输出：";
                 int i;
@@ -6748,7 +7313,7 @@ static ui_widget_t *mon_make_segment(void)
         ui_widget_t *w = ui_create_widget(NULL);
 
         st(w, "position", "absolute");
-        st(w, "background-color", "#7fa8e6");
+        set_paint(w, "fill-wire");
         st(w, "pointer-events", "none");
         st(w, "border-radius", "1px");
         st(w, "left", "0px");
@@ -6787,11 +7352,11 @@ static void mon_update_wire_geometry(void)
                         moncfg_plugin *mp = mon_plugin_at(m);
                         const char *color =
                             strcmp(g_mon_wire_sel, mp->name) == 0
-                                ? "#e67e22"
-                                : "#7fa8e6";
-                        st(wire->h1, "background-color", color);
-                        st(wire->v, "background-color", color);
-                        st(wire->h2, "background-color", color);
+                                ? "fill-wire-hot"
+                                : "fill-wire";
+                        set_paint(wire->h1, color);
+                        set_paint(wire->v, color);
+                        set_paint(wire->h2, color);
                 }
                 mon_set_rect(wire->h1, x1, y1 - 1, mid - x1, 2);
                 mon_set_rect(wire->v, mid - 1, top, 2, height);
@@ -7187,7 +7752,7 @@ static void on_mon_port_over(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)e;
         (void)arg;
-        st(w, "background-color", "#cfe0ff");
+        set_paint(w, "fill-secondary-hover");
 }
 
 static void on_mon_port_out(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -7527,14 +8092,14 @@ static void on_mon_play_over(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)e;
         (void)arg;
-        st(w, "background-color", "#cfe0ff");
+        set_paint(w, "fill-secondary-hover");
 }
 
 static void on_mon_play_out(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)e;
         (void)arg;
-        st(w, "background-color", "#e8f2ff");
+        set_paint(w, "fill-secondary");
 }
 
 static void on_mon_node_play(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -7625,9 +8190,9 @@ static ui_widget_t *mon_make_button(const char *text,
                 return NULL;
         }
         a = &g_mon_actions[g_mon_action_count++];
-        a->base = "#a9d6ff";
-        a->hover = "#bfe3ff";
-        a->press = "#8cc8ff";
+        a->base = "fill-secondary";
+        a->hover = "fill-secondary-hover";
+        a->press = "fill-secondary-press";
 
         btn = ui_create_widget(NULL);
         st(btn, "height", "32px");
@@ -7637,11 +8202,11 @@ static ui_widget_t *mon_make_button(const char *text,
         st(btn, "align-items", "center");
         st(btn, "justify-content", "center");
         st(btn, "border-radius", "4px");
-        st(btn, "background-color", a->base);
+        set_paint(btn, a->base);
         st(btn, "border", "none");
         st(btn, "flex-shrink", "0");
 
-        label = make_text(text, "12px", "#111111", 0);
+        label = make_text(text, "12px", "fg-title", 0);
         st(label, "pointer-events", "none");
         st(label, "white-space", "nowrap");
         ui_widget_append(btn, label);
@@ -7663,13 +8228,11 @@ static ui_widget_t *mon_make_button(const char *text,
 
 static void mon_default_port(char *out, size_t cap)
 {
-        wchar_t ini[600];
         wchar_t value[64];
         char u8[64];
 
         if (cap == 0) return;
-        mon_ini_path(ini, 600);
-        GetPrivateProfileStringW(L"esp", L"port", L"COM6", value, 64, ini);
+        GetPrivateProfileStringW(L"esp", L"port", L"COM6", value, 64, g_settings_path);
         WideCharToMultiByte(CP_UTF8, 0, value, -1, u8, 64, NULL, NULL);
         strncpy(out, u8, cap - 1);
         out[cap - 1] = '\0';
@@ -7677,12 +8240,10 @@ static void mon_default_port(char *out, size_t cap)
 
 static void mon_save_port(const char *port)
 {
-        wchar_t ini[600];
         wchar_t value[64];
 
         MultiByteToWideChar(CP_UTF8, 0, port, -1, value, 64);
-        mon_ini_path(ini, 600);
-        WritePrivateProfileStringW(L"esp", L"port", value, ini);
+        WritePrivateProfileStringW(L"esp", L"port", value, g_settings_path);
 }
 
 static void mon_update_conn_ui(void)
@@ -7707,9 +8268,9 @@ static void mon_update_conn_ui(void)
                         strcpy(buf, "未连接");
                 }
                 ui_text_set_content(g_mon_conn_status, buf);
-                st(g_mon_conn_status, "color",
-                   esp_link_is_open() ? "#1e8449" : "#888888");
+                set_paint(g_mon_conn_status, esp_link_is_open() ? "fg-success" : "fg-subtle");
         }
+        update_connection_indicator();
 }
 
 static void mon_auto_connect(int full_scan)
@@ -7987,33 +8548,33 @@ static void mon_build_behavior_editor(int full)
                 g_mon_act_edit[0] = '\0';
                 return;
         }
-        title = make_text("行为激活设置", full ? "16px" : "13px", "#111111", 1);
+        title = make_text("行为激活设置", full ? "16px" : "13px", "fg-title", 1);
         st(title, "margin-top", full ? "0px" : "8px");
         ui_widget_append(g_mon_inspector, title);
         snprintf(buf, sizeof(buf), "M %s → R %s（%s）", m->name,
                  m->link_exec, m->link_mode);
-        mon_add_wrapped(g_mon_inspector, buf, "11px", "#2f6fed");
+        mon_add_wrapped(g_mon_inspector, buf, "11px", "fg-accent");
 
         if (m->persist) {
                 mon_add_wrapped(g_mon_inspector,
                                 "沿用已开启：分析失败时继续保留当前 R；箭头指令仍在模式激活时执行。",
-                                "10px", "#c0392b");
+                                "10px", "fg-error");
         } else {
                 mon_add_wrapped(g_mon_inspector,
                                 "M 触发该模式后，按顺序执行下列指令；执行完毕再启用 R。",
-                                "10px", "#666666");
+                                "10px", "fg-muted");
         }
 
         if (m->action_count == 0) {
                 mon_add_wrapped(g_mon_inspector, "尚无指令。", "11px",
-                                "#888888");
+                                "fg-subtle");
         }
         for (i = 0; i < m->action_count; i++) {
                 char summary[360];
                 mon_action_summary(&m->actions[i], summary, sizeof(summary));
                 row = mon_row();
                 ui_widget_append(g_mon_inspector, row);
-                label = make_text(summary, "10px", "#334455", 0);
+                label = make_text(summary, "10px", "fg-body", 0);
                 st(label, "flex-grow", "1");
                 st(label, "min-width", "0");
                 st(label, "white-space", "nowrap");
@@ -8042,7 +8603,7 @@ static void mon_build_behavior_editor(int full)
                         st(btn, "padding", "0px 6px");
                         if (i) st(btn, "margin-left", "4px");
                         if (g_mon_act_type == types[i]) {
-                                st(btn, "background-color", "#7fb0ff");
+                                set_paint(btn, "fill-secondary-press");
                         }
                         ui_widget_append(row, btn);
                 }
@@ -8090,15 +8651,15 @@ static void mon_build_behavior_editor(int full)
         if (g_mon_act_type == MONCFG_ACT_SERIAL) {
                 mon_add_wrapped(g_mon_inspector,
                                 "可先在指令编辑器生成指令并复制到这里；发送前会写入运行日志。",
-                                "10px", "#888888");
+                                "10px", "fg-subtle");
         } else if (g_mon_act_type == MONCFG_ACT_DELAY) {
                 mon_add_wrapped(g_mon_inspector,
                                 "延时期间不启用 R；到时间后继续执行下一条。",
-                                "10px", "#888888");
+                                "10px", "fg-subtle");
         } else {
                 mon_add_wrapped(g_mon_inspector,
                                 "等待 ESP32 返回包含该文本的行（默认超时 2000ms）；超时后继续。",
-                                "10px", "#888888");
+                                "10px", "fg-subtle");
         }
 }
 
@@ -8131,84 +8692,90 @@ static void mon_refresh_inspector(void)
                 return;
         }
 
-        title = make_text("ESP32 真实测试", "16px", "#111111", 1);
+        title = make_text("ESP32 真实测试", "16px", "fg-title", 1);
         ui_widget_append(g_mon_inspector, title);
 
         row = mon_row();
         ui_widget_append(g_mon_inspector, row);
-        g_mon_conn_status = make_text("未连接", "10px", "#888888", 0);
+        g_mon_conn_status = make_text("未连接", "10px", "fg-subtle", 0);
         st(g_mon_conn_status, "white-space", "nowrap");
         ui_widget_append(row, g_mon_conn_status);
         mon_add_wrapped(g_mon_inspector,
                         "顶部「连接ESP32」用 cn:esp 自动扫描 COM 口并握手；连接后插件运行产生的 ml 指令会实时发送到设备。",
-                        "10px", "#888888");
+                        "10px", "fg-subtle");
         mon_update_conn_ui();
 
-        title = make_text("全局设置", "16px", "#111111", 1);
+        title = make_text("全局设置", "16px", "fg-title", 1);
         st(title, "margin-top", "8px");
         ui_widget_append(g_mon_inspector, title);
 
         row = mon_row();
         ui_widget_append(g_mon_inspector, row);
-        ui_widget_append(row, make_text("分析周期", "12px", "#555555", 0));
+        ui_widget_append(row, make_text("分析周期", "12px", "fg-body", 0));
         snprintf(buf, sizeof(buf), "%d", g_moncfg.analysis_interval_ms);
         g_mon_interval_input = mon_small_input(buf, "72px");
         st(g_mon_interval_input, "margin-left", "8px");
         ui_widget_append(row, g_mon_interval_input);
-        ui_widget_append(row, make_text(" ms", "12px", "#777777", 0));
+        ui_widget_append(row, make_text(" ms", "12px", "fg-muted", 0));
 
         row = mon_row();
         ui_widget_append(g_mon_inspector, row);
-        ui_widget_append(row, make_text("最低概率", "12px", "#555555", 0));
+        {
+                ui_widget_t *label = make_text("最低概率", "12px", "fg-muted", 0);
+
+                st(label, "white-space", "nowrap");
+                st(label, "flex-shrink", "0");
+                ui_widget_append(row, label);
+        }
         snprintf(buf, sizeof(buf), "%d", g_moncfg.min_probability);
         g_mon_minprob_input = mon_small_input(buf, "56px");
         st(g_mon_minprob_input, "margin-left", "8px");
         ui_widget_append(row, g_mon_minprob_input);
-        ui_widget_append(row, make_text("  (1..100)", "11px", "#888888", 0));
+        ui_widget_append(row, make_text(" %", "11px", "fg-muted", 0));
 
         mon_add_wrapped(g_mon_inspector,
                         "修改上方数值后，点页面顶部的「应用设置」写回 config.json。",
-                        "10px", "#888888");
+                        "10px", "fg-subtle");
 
-        title = make_text("选中节点", "16px", "#111111", 1);
+        title = make_text("选中节点", "16px", "fg-title", 1);
         st(title, "margin-top", "10px");
         ui_widget_append(g_mon_inspector, title);
 
         if (g_mon_sel_kind < 0 || g_mon_sel_index < 0) {
                 mon_add_wrapped(g_mon_inspector,
                                 "点击画布中的 M/R 节点查看详情；拖动节点标题可移动。",
-                                "12px", "#777777");
+                                "12px", "fg-muted");
         } else {
                 moncfg_plugin *p = g_mon_sel_kind == 0
                                        ? &g_moncfg.monitors[g_mon_sel_index]
                                        : &g_moncfg.executors[g_mon_sel_index];
                 snprintf(buf, sizeof(buf), "%s  (%s)", p->display_name, p->name);
                 ui_widget_append(g_mon_inspector,
-                                 make_text(buf, "14px", "#1c2b3a", 1));
+                                 make_text(buf, "14px", "fg-title", 1));
                 snprintf(buf, sizeof(buf), "类型：%s    版本：v%s    状态：%s",
                          g_mon_sel_kind == 0 ? "M 监控" : "R 执行",
                          p->version[0] ? p->version : "?",
                          p->enabled ? "启用" : "停用");
-                mon_add_wrapped(g_mon_inspector, buf, "11px", "#555555");
+                mon_add_wrapped(g_mon_inspector, buf, "11px", "fg-body");
                 if (p->metadata_error[0]) {
                         snprintf(buf, sizeof(buf), "元数据：%s", p->metadata_error);
-                        mon_add_wrapped(g_mon_inspector, buf, "11px", "#c0392b");
+                        mon_add_wrapped(g_mon_inspector, buf, "11px", "fg-error");
                 }
                 if (p->description[0]) {
                         mon_add_wrapped(g_mon_inspector, p->description,
-                                        "11px", "#4b5b70");
+                                        "11px", "fg-muted");
                 }
                 if (p->config_path[0]) {
                         snprintf(buf, sizeof(buf), "配置：%s", p->config_path);
                 } else {
                         snprintf(buf, sizeof(buf), "配置：config.json 内联");
                 }
-                mon_add_wrapped(g_mon_inspector, buf, "10px", "#7a889c");
+                mon_add_wrapped(g_mon_inspector, buf, "10px", "fg-subtle");
 
                 row = mon_row();
                 ui_widget_append(g_mon_inspector, row);
                 ui_widget_append(row, make_text("插件启用", "12px",
-                                                "#555555", 0));
+                                                "fg-body", 0));
                 {
                         toggle_btn_t *tg = make_mon_toggle(
                             p->enabled, on_mon_toggle_enabled, NULL);
@@ -8220,7 +8787,7 @@ static void mon_refresh_inspector(void)
                 }
                 {
                         ui_widget_t *state = make_text(
-                            p->enabled ? "启用" : "停用", "11px", "#7a889c", 0);
+                            p->enabled ? "启用" : "停用", "11px", "fg-subtle", 0);
 
                         st(state, "margin-left", "6px");
                         ui_widget_append(row, state);
@@ -8230,20 +8797,20 @@ static void mon_refresh_inspector(void)
                         row = mon_row();
                         ui_widget_append(g_mon_inspector, row);
                         ui_widget_append(row, make_text("冷却(ms)", "12px",
-                                                        "#555555", 0));
+                                                        "fg-body", 0));
                         snprintf(buf, sizeof(buf), "%d", p->cooldown_ms);
                         g_mon_cooldown_input = mon_small_input(buf, "82px");
                         st(g_mon_cooldown_input, "margin-left", "8px");
                         ui_widget_append(row, g_mon_cooldown_input);
                         ui_widget_append(row, make_text(" 应用设置保存", "10px",
-                                                        "#888888", 0));
+                                                        "fg-subtle", 0));
 
                         row = mon_row();
                         st(row, "margin-top", "8px");
                         ui_widget_append(g_mon_inspector, row);
                         ui_widget_append(row,
                                          make_text("分析失败沿用", "12px",
-                                                   "#555555", 0));
+                                                   "fg-body", 0));
                         {
                                 toggle_btn_t *tg = make_mon_toggle(
                                     p->persist, on_mon_toggle_persist, NULL);
@@ -8256,7 +8823,7 @@ static void mon_refresh_inspector(void)
                         {
                                 ui_widget_t *state = make_text(
                                     p->persist ? "开" : "关", "11px",
-                                    "#7a889c", 0);
+                                    "fg-subtle", 0);
 
                                 st(state, "margin-left", "6px");
                                 ui_widget_append(row, state);
@@ -8265,7 +8832,7 @@ static void mon_refresh_inspector(void)
                                 mon_add_wrapped(
                                     g_mon_inspector,
                                     "开启：该 M 上次激活后识别失败、且无其他 M 命中时，继续启用它开启的 R；箭头指令在模式激活时仍执行。",
-                                    "10px", "#888888");
+                                    "10px", "fg-subtle");
                         }
                         strncpy(g_mon_act_edit, p->name,
                                 sizeof(g_mon_act_edit) - 1);
@@ -8281,7 +8848,7 @@ static void mon_refresh_inspector(void)
                         strncat(buf, ", always",
                                 sizeof(buf) - strlen(buf) - 1);
                         snprintf(buf2, sizeof(buf2), "输入口：%s", buf);
-                        mon_add_wrapped(g_mon_inspector, buf2, "10px", "#7a889c");
+                        mon_add_wrapped(g_mon_inspector, buf2, "10px", "fg-subtle");
                         buf[0] = '\0';
                         for (i = 0; i < g_moncfg.binding_count; i++) {
                                 if (strcmp(g_moncfg.bindings[i].exec, p->name) !=
@@ -8297,7 +8864,7 @@ static void mon_refresh_inspector(void)
                         }
                         snprintf(buf2, sizeof(buf2), "已绑定模式：%s",
                                  buf[0] ? buf : "（无）");
-                        mon_add_wrapped(g_mon_inspector, buf2, "10px", "#7a889c");
+                        mon_add_wrapped(g_mon_inspector, buf2, "10px", "fg-subtle");
                 }
         }
         mon_inspector_clamp_scroll();
@@ -8364,10 +8931,10 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
         mon_set_px(node->node, "width", (float)node->w);
         mon_set_px(node->node, "height", (float)node->h);
         st(node->node, "box-sizing", "border-box");
-        st(node->node, "background-color", "#ffffff");
-        st(node->node, "border", "1px solid #c9d6ea");
+        set_paint(node->node, "fill-surface");
+        set_paint(node->node, "edge-panel");
         st(node->node, "border-radius", "12px");
-        st(node->node, "box-shadow", "3px 3px 10px #e1e8f2");
+        set_paint(node->node, "shadow-panel");
 
         header = ui_create_widget(NULL);
         st(header, "position", "absolute");
@@ -8381,8 +8948,8 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
         st(header, "align-items", "center");
         st(header, "padding-left", "8px");
         st(header, "padding-right", "32px");
-        st(header, "background-color", "#ffffff");
-        st(header, "border-bottom", "1px solid #edf1f7");
+        set_paint(header, "fill-surface");
+        set_paint(header, "bottom-divider");
         ui_widget_append(node->node, header);
 
         badge = ui_create_widget(NULL);
@@ -8393,11 +8960,11 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
         st(badge, "align-items", "center");
         st(badge, "justify-content", "center");
         st(badge, "border-radius", "7px");
-        st(badge, "background-color", kind == 0 ? "#2f6fed" : "#e67e22");
+        set_paint(badge, kind == 0 ? "fill-accent" : "fill-wire-hot");
         st(badge, "pointer-events", "none");
         {
                 ui_widget_t *bl = make_text(kind == 0 ? "M" : "R", "13px",
-                                            "#ffffff", 1);
+                                            "fg-white", 1);
                 st(bl, "pointer-events", "none");
                 ui_widget_append(badge, bl);
         }
@@ -8411,25 +8978,25 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
         st(title_col, "min-width", "0");
         st(title_col, "margin-left", "6px");
         st(title_col, "pointer-events", "none");
-        display = make_text(p->display_name, "13px", "#1c2b3a", 1);
+        display = make_text(p->display_name, "13px", "fg-title", 1);
         st(display, "pointer-events", "none");
         st(display, "white-space", "nowrap");
         ui_widget_append(title_col, display);
-        name = make_text(p->name, "10px", "#8795a8", 0);
+        name = make_text(p->name, "10px", "fg-subtle", 0);
         st(name, "pointer-events", "none");
         st(name, "white-space", "nowrap");
         ui_widget_append(title_col, name);
         ui_widget_append(header, title_col);
 
         status = make_text(p->enabled ? "●" : "○", "11px",
-                           kind == 0 ? "#2f6fed" : "#e67e22", 0);
+                           kind == 0 ? "fg-accent" : "fg-warning", 0);
         st(status, "flex-shrink", "0");
         st(status, "pointer-events", "none");
         ui_widget_append(header, status);
 
         {
                 ui_widget_t *play = ui_create_widget(NULL);
-                ui_widget_t *pl = make_text(">", "13px", "#2f6fed", 1);
+                ui_widget_t *pl = make_text(">", "13px", "fg-accent", 1);
 
                 st(play, "position", "absolute");
                 st(play, "right", "8px");
@@ -8440,8 +9007,8 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
                 st(play, "align-items", "center");
                 st(play, "justify-content", "center");
                 st(play, "border-radius", "11px");
-                st(play, "background-color", "#e8f2ff");
-                st(play, "border", "1px solid #7fa8e6");
+                set_paint(play, "fill-secondary");
+                set_paint(play, "edge-accent");
                 st(pl, "pointer-events", "none");
                 ui_widget_append(play, pl);
                 ui_widget_on(play, "click", on_mon_node_play, node_data);
@@ -8474,7 +9041,7 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
                 }
                 snprintf(buf, sizeof(buf), "输出：%s",
                          modes[0] ? modes : "（未知）");
-                node->body_label = make_text(buf, "9px", "#7a889c", 0);
+                node->body_label = make_text(buf, "9px", "fg-subtle", 0);
                 st(node->body_label, "position", "absolute");
                 st(node->body_label, "left", "10px");
                 st(node->body_label, "top", "52px");
@@ -8486,7 +9053,7 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
                 {
                         ui_widget_t *row = ui_create_widget(NULL);
                         ui_widget_t *lbl = make_text("模式输出", "11px",
-                                                     "#2f6fed", 1);
+                                                     "fg-accent", 1);
                         ui_widget_t *port = ui_create_widget(NULL);
                         void *pdata = (void *)(intptr_t)((node_index << 16) |
                                                          0xFFFF);
@@ -8502,7 +9069,7 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
                         st(row, "justify-content", "flex-end");
                         st(row, "padding-right", "26px");
                         st(row, "box-sizing", "border-box");
-                        st(row, "background-color", "#ffffff");
+                        set_paint(row, "fill-surface");
                         st(lbl, "pointer-events", "none");
                         ui_widget_append(row, lbl);
 
@@ -8513,8 +9080,8 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
                         st(port, "height", "16px");
                         st(port, "box-sizing", "border-box");
                         st(port, "border-radius", "8px");
-                        st(port, "background-color", "#ffffff");
-                        st(port, "border", "2px solid #8aa9d6");
+                        set_paint(port, "fill-surface");
+                        set_paint(port, "edge-port");
                         ui_widget_on(row, "click", on_mon_output_click,
                                      (void *)(intptr_t)node_index);
                         ui_widget_on(port, "mouseover", on_mon_port_over,
@@ -8540,7 +9107,7 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
 
                         snprintf(buf, sizeof(buf), "%s  %s",
                                  moncfg_mode_label(mode), mode);
-                        lbl = make_text(buf, "11px", "#4b5b70", 0);
+                        lbl = make_text(buf, "11px", "fg-muted", 0);
                         st(lbl, "pointer-events", "none");
                         st(row, "position", "absolute");
                         st(row, "left", "0px");
@@ -8553,7 +9120,7 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
                         st(row, "align-items", "center");
                         st(row, "padding-left", "26px");
                         st(row, "box-sizing", "border-box");
-                        st(row, "background-color", "#ffffff");
+                        set_paint(row, "fill-surface");
                         st(port, "position", "absolute");
                         st(port, "left", "2px");
                         st(port, "top", "6px");
@@ -8561,8 +9128,8 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
                         st(port, "height", "16px");
                         st(port, "box-sizing", "border-box");
                         st(port, "border-radius", "8px");
-                        st(port, "background-color", "#ffffff");
-                        st(port, "border", "2px solid #8aa9d6");
+                        set_paint(port, "fill-surface");
+                        set_paint(port, "edge-port");
                         ui_widget_on(row, "click", on_mon_input_click, data);
                         ui_widget_on(port, "mouseover", on_mon_port_over,
                                      data);
@@ -8689,6 +9256,204 @@ static void on_mon_save(ui_widget_t *w, ui_event_t *e, void *arg)
         }
 }
 
+/* ---------------- Touch telemetry ---------------- */
+
+typedef enum {
+        TOUCH_NOT_CONNECTED,
+        TOUCH_WAITING,
+        TOUCH_NO_REPLY,
+        TOUCH_LIVE
+} touch_view_t;
+
+static void show_touch_sample(touch_view_t view, const esp_touch_sample_t *sample)
+{
+        static const char *messages[] = {
+                "连接 ESP32 后开始采样",
+                "正在读取触摸数据…",
+                "设备未返回触摸数据，请检查连接或固件",
+        };
+        static const char *names[ESP_TOUCH_CHANNELS] = { "左触摸", "中触摸", "右触摸" };
+        char text[128];
+
+        if (view == TOUCH_LIVE) {
+                snprintf(text, sizeof(text), "实时 · 按下 ≥%d%% · 松开 <%d%%",
+                         sample->press_pct, sample->release_pct);
+        } else {
+                snprintf(text, sizeof(text), "%s", messages[view]);
+        }
+        ui_text_set_content(g_mon_touch_status, text);
+        set_paint(g_mon_touch_status, view == TOUCH_LIVE ? "fg-accent" :
+                  view == TOUCH_NO_REPLY ? "fg-warning" : "fg-muted");
+
+        for (int i = 0; i < ESP_TOUCH_CHANNELS; ++i) {
+                touch_card_t *card = &g_mon_touch_cards[i];
+                const esp_touch_channel_t *channel = &sample->channels[i];
+                bool calibrated = view == TOUCH_LIVE && channel->baseline != 0;
+                bool pressed = calibrated && channel->pressed;
+                double delta = calibrated ?
+                    ((double)channel->filtered - channel->baseline) *
+                         sample->direction * 100.0 / channel->baseline : 0;
+                double bar = 0;
+
+                if (view == TOUCH_LIVE) {
+                        snprintf(text, sizeof(text), "%s · GPIO%d", names[i], channel->gpio);
+                } else {
+                        snprintf(text, sizeof(text), "%s", names[i]);
+                }
+                ui_text_set_content(card->name, text);
+                ui_text_set_content(card->state, calibrated ? (pressed ? "按下" : "松开") :
+                                    view == TOUCH_LIVE ? "待校准" : "—");
+                set_paint(card->state, pressed ? "fg-success" : "fg-muted");
+                set_paint(card->badge, pressed ? "fill-good" : "fill-raised");
+                if (calibrated) {
+                        snprintf(text, sizeof(text), "变化 %+.1f%%", delta);
+                        bar = delta * 50.0 / sample->press_pct;
+                        if (bar < 0) bar = 0;
+                        if (bar > 100) bar = 100;
+                } else {
+                        snprintf(text, sizeof(text), "变化 —");
+                }
+                ui_text_set_content(card->delta, text);
+                set_paint(card->delta, pressed ? "fg-success" : "fg-accent");
+                snprintf(text, sizeof(text), "%.1f%%", bar);
+                st(card->level, "width", text);
+
+                if (calibrated) {
+                        snprintf(text, sizeof(text), "原始 %u · 滤波 %u · 基线 %u",
+                                 (unsigned)channel->raw, (unsigned)channel->filtered,
+                                 (unsigned)channel->baseline);
+                } else {
+                        snprintf(text, sizeof(text), "原始 — · 滤波 — · 基线 —");
+                }
+                ui_text_set_content(card->counts, text);
+        }
+}
+
+static void mon_touch_frame(void)
+{
+        static uint64_t last_poll;
+        static uint64_t last_request;
+        static uint64_t last_sample;
+        static touch_view_t last_view = TOUCH_NOT_CONNECTED;
+        uint64_t now = GetTickCount64();
+
+        if (!g_mon_touch_open || g_active_page != PAGE_MON) {
+                g_mon_touch_probe = 0;
+                return;
+        }
+        if (now - last_poll < 250) {
+                return;
+        }
+        last_poll = now;
+
+        touch_view_t view = TOUCH_NOT_CONNECTED;
+        const esp_touch_sample_t *sample = esp_link_touch_latest();
+        if (esp_link_is_open()) {
+                /* Plugin simulation has its own serial consumer. Both paths
+                 * receive touch snapshots through the same connection cache. */
+                if (!monrun_active()) {
+                        char line[256];
+                        for (int i = 0; i < 24; ++i) {
+                                if (!esp_link_read_line(line, sizeof(line), 0)) {
+                                        break;
+                                }
+                        }
+                }
+                if (!g_mon_touch_probe) {
+                        g_mon_touch_probe = now;
+                        last_request = 0;
+                }
+                if (sample->received_ms && GetTickCount64() - sample->received_ms < 1500) {
+                        view = TOUCH_LIVE;
+                } else {
+                        view = now - g_mon_touch_probe < 1500 ? TOUCH_WAITING : TOUCH_NO_REPLY;
+                }
+                /* An old device can print a help screen for an unknown query. */
+                uint64_t interval = view == TOUCH_NO_REPLY ? 2500 : 250;
+                if (now - last_request >= interval) {
+                        esp_link_send_line("cn:touch");
+                        last_request = now;
+                }
+        } else {
+                g_mon_touch_probe = 0;
+        }
+        if (view != last_view ||
+            (view == TOUCH_LIVE && sample->received_ms != last_sample)) {
+                show_touch_sample(view, sample);
+                last_view = view;
+                last_sample = sample->received_ms;
+        }
+}
+
+static void on_mon_touch_toggle(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)e;
+        (void)arg;
+        g_mon_touch_open = !g_mon_touch_open;
+        ui_text_set_content(g_mon_touch_toggle_label,
+                            g_mon_touch_open ? "收起触摸" : "触摸监控");
+        st(g_mon_touch_panel, "display", g_mon_touch_open ? "flex" : "none");
+}
+
+static void build_touch_monitor(ui_widget_t *page)
+{
+        ui_widget_t *header = theme_box("pp-row");
+        ui_widget_t *cards = theme_box("pp-row");
+
+        g_mon_touch_panel = theme_box("pp-panel");
+        ui_widget_add_class(g_mon_touch_panel, "pp-column");
+        ui_widget_add_class(g_mon_touch_panel, "pp-touch-panel");
+        ui_widget_add_class(header, "pp-touch-header");
+        ui_widget_add_class(cards, "pp-touch-cards");
+        ui_widget_append(header, make_text("触摸电容监控", "15px", "fg-title", 1));
+        g_mon_touch_status = make_text("", "12px", "fg-muted", 0);
+        ui_widget_append(header, g_mon_touch_status);
+        ui_widget_append(g_mon_touch_panel, header);
+
+        for (int i = 0; i < ESP_TOUCH_CHANNELS; ++i) {
+                touch_card_t *card = &g_mon_touch_cards[i];
+                ui_widget_t *item = theme_box("pp-column");
+                ui_widget_t *title = theme_box("pp-row");
+                ui_widget_t *track = theme_box("pp-touch-track");
+                ui_widget_t *mark = theme_box("pp-touch-mark");
+
+                ui_widget_add_class(item, "pp-touch-card");
+                if (i) {
+                        st(item, "margin-left", "8px");
+                }
+                set_paint(item, "fill-workspace");
+                set_paint(item, "edge-panel");
+                ui_widget_add_class(title, "pp-touch-header");
+                card->name = make_text("", "12px", "fg-title", 1);
+                ui_widget_append(title, card->name);
+                card->badge = theme_box("pp-row");
+                ui_widget_add_class(card->badge, "pp-touch-badge");
+                card->state = make_text("", "11px", "fg-muted", 1);
+                ui_widget_append(card->badge, card->state);
+                ui_widget_append(title, card->badge);
+                ui_widget_append(item, title);
+
+                card->delta = make_text("", "16px", "fg-accent", 1);
+                ui_widget_append(item, card->delta);
+                card->level = theme_box("pp-touch-level");
+                set_paint(card->level, "fill-indicator");
+                set_paint(track, "fill-raised");
+                set_paint(mark, "fill-quiet");
+                ui_widget_append(track, card->level);
+                ui_widget_append(track, mark);
+                ui_widget_append(item, track);
+
+                card->counts = make_text("", "11px", "fg-muted", 0);
+                ui_widget_append(item, card->counts);
+                ui_widget_append(cards, item);
+        }
+        ui_widget_append(g_mon_touch_panel, cards);
+        st(g_mon_touch_panel, "display", "none");
+        ui_widget_append(page, g_mon_touch_panel);
+        show_touch_sample(TOUCH_NOT_CONNECTED, esp_link_touch_latest());
+}
+
 static void build_mon_page(ui_widget_t *page)
 {
         ui_widget_t *title;
@@ -8701,7 +9466,7 @@ static void build_mon_page(ui_widget_t *page)
         ui_widget_t *btn;
         ui_widget_t *bl = NULL;
 
-        st(page, "padding", "18px 24px");
+        st(page, "padding", "18px 20px");
         st(page, "position", "relative");
         st(page, "display", "flex");
         st(page, "flex-direction", "column");
@@ -8724,7 +9489,7 @@ static void build_mon_page(ui_widget_t *page)
         st(head_left, "min-width", "0");
         ui_widget_append(head, head_left);
 
-        title = make_text("监控助手配置", "26px", "#111111", 1);
+        title = make_text("监控助手", "24px", "fg-title", 1);
         ui_widget_append(head_left, title);
 
         head_btns = ui_create_widget(NULL);
@@ -8734,6 +9499,13 @@ static void build_mon_page(ui_widget_t *page)
         st(head_btns, "flex-shrink", "0");
         st(head_btns, "margin-left", "12px");
         ui_widget_append(head, head_btns);
+        btn = make_action_button("触摸监控", on_mon_touch_toggle, NULL,
+                                 &g_mon_touch_toggle_label);
+        st(btn, "height", "30px");
+        st(btn, "padding", "0px 10px");
+        st(btn, "margin-right", "6px");
+        st(g_mon_touch_toggle_label, "font-size", "13px");
+        ui_widget_append(head_btns, btn);
         btn = make_action_button("重新读取", on_mon_reload, NULL, &bl);
         st(btn, "height", "30px");
         st(btn, "padding", "0px 10px");
@@ -8763,9 +9535,9 @@ static void build_mon_page(ui_widget_t *page)
                 st(chip, "padding", "2px 8px 2px 10px");
                 st(chip, "box-sizing", "border-box");
                 st(chip, "border-radius", "15px");
-                st(chip, "background-color", "#f4f6f9");
-                st(chip, "border", "1px solid #e0e0e0");
-                g_mon_conn_label = make_text("连接ESP32", "12px", "#555555", 0);
+                set_paint(chip, "fill-raised");
+                set_paint(chip, "edge-panel");
+                g_mon_conn_label = make_text("连接ESP32", "12px", "fg-body", 0);
                 st(g_mon_conn_label, "pointer-events", "none");
                 st(g_mon_conn_label, "white-space", "nowrap");
                 st(g_mon_conn_label, "margin-right", "8px");
@@ -8778,6 +9550,8 @@ static void build_mon_page(ui_widget_t *page)
                 ui_widget_append(head_btns, chip);
                 toggle_apply_visual(g_mon_conn_toggle, esp_link_is_open());
         }
+
+        build_touch_monitor(page);
 
         body = ui_create_widget(NULL);
         st(body, "display", "flex");
@@ -8796,9 +9570,9 @@ static void build_mon_page(ui_widget_t *page)
         st(graph_box, "min-width", "0");
         st(graph_box, "height", "100%");
         st(graph_box, "box-sizing", "border-box");
-        st(graph_box, "border", "1px solid #d5deea");
+        set_paint(graph_box, "edge-panel");
         st(graph_box, "border-radius", "12px");
-        st(graph_box, "background-color", "#f8fbff");
+        set_paint(graph_box, "fill-workspace");
         st(graph_box, "overflow", "hidden");
         ui_widget_append(body, graph_box);
 
@@ -8831,7 +9605,7 @@ static void build_mon_page(ui_widget_t *page)
         ui_widget_on(g_mon_nodes_layer, "mouseup", on_mon_graph_up, NULL);
 
         hint = make_text("拖动节点标题移动；点 M 输出口再点 R 输入口连接；点击连线可配置行为激活指令。",
-                         "10px", "#7a889c", 0);
+                         "10px", "fg-subtle", 0);
         st(hint, "position", "absolute");
         st(hint, "left", "12px");
         st(hint, "bottom", "8px");
@@ -8842,14 +9616,14 @@ static void build_mon_page(ui_widget_t *page)
 
         g_mon_inspector_view = ui_create_widget(NULL);
         st(g_mon_inspector_view, "position", "relative");
-        st(g_mon_inspector_view, "width", "268px");
+        st(g_mon_inspector_view, "width", "238px");
         st(g_mon_inspector_view, "flex-shrink", "0");
         st(g_mon_inspector_view, "height", "100%");
         st(g_mon_inspector_view, "box-sizing", "border-box");
         st(g_mon_inspector_view, "margin-left", "12px");
-        st(g_mon_inspector_view, "border", "1px solid #d5deea");
+        set_paint(g_mon_inspector_view, "edge-panel");
         st(g_mon_inspector_view, "border-radius", "12px");
-        st(g_mon_inspector_view, "background-color", "#fbfcfe");
+        set_paint(g_mon_inspector_view, "fill-surface");
         st(g_mon_inspector_view, "overflow", "hidden");
         ui_widget_append(body, g_mon_inspector_view);
         ui_widget_on(g_mon_inspector_view, "mousewheel",
@@ -8870,7 +9644,7 @@ static void build_mon_page(ui_widget_t *page)
         ui_widget_append(g_mon_inspector_view, g_mon_inspector);
 
         g_mon_status = make_text("就绪：点击「重新读取」载入 PC_Monitor\\config.json。",
-                                 "11px", "#555555", 0);
+                                 "11px", "fg-body", 0);
         st(g_mon_status, "width", "100%");
         st(g_mon_status, "flex-shrink", "0");
         st(g_mon_status, "margin-top", "6px");
@@ -8887,10 +9661,10 @@ static void build_mon_page(ui_widget_t *page)
         st(g_mon_sim_popup, "display", "none");
         st(g_mon_sim_popup, "flex-direction", "column");
         st(g_mon_sim_popup, "box-sizing", "border-box");
-        st(g_mon_sim_popup, "background-color", "#ffffff");
-        st(g_mon_sim_popup, "border", "2px solid #2f6fed");
+        set_paint(g_mon_sim_popup, "fill-surface");
+        set_paint(g_mon_sim_popup, "edge-selected");
         st(g_mon_sim_popup, "border-radius", "12px");
-        st(g_mon_sim_popup, "box-shadow", "6px 6px 20px #b8c7dd");
+        set_paint(g_mon_sim_popup, "shadow-popup");
         ui_widget_append(page, g_mon_sim_popup);
 
         {
@@ -8908,10 +9682,10 @@ static void build_mon_page(ui_widget_t *page)
                 st(bar, "justify-content", "space-between");
                 st(bar, "padding", "0px 12px");
                 st(bar, "box-sizing", "border-box");
-                st(bar, "border-bottom", "1px solid #d5deea");
+                set_paint(bar, "bottom-divider");
                 ui_widget_append(g_mon_sim_popup, bar);
                 ui_widget_append(bar,
-                                 make_text("插件运行日志", "16px", "#111111", 1));
+                                 make_text("插件运行日志", "16px", "fg-title", 1));
                 close_btn = make_action_button("关闭", on_mon_sim_close,
                                                NULL, &bl);
                 st(close_btn, "height", "28px");
@@ -8926,13 +9700,13 @@ static void build_mon_page(ui_widget_t *page)
                 st(box, "margin", "10px");
                 st(box, "padding", "8px");
                 st(box, "box-sizing", "border-box");
-                st(box, "border", "1px solid #d5deea");
+                set_paint(box, "edge-panel");
                 st(box, "border-radius", "6px");
-                st(box, "background-color", "#f7f9fc");
+                set_paint(box, "fill-raised");
                 st(box, "overflow", "hidden");
                 ui_widget_append(g_mon_sim_popup, box);
                 g_mon_sim_text_widget =
-                    make_text("尚未运行仿真。", "10px", "#334455", 0);
+                    make_text("尚未运行仿真。", "10px", "fg-body", 0);
                 make_wrap(g_mon_sim_text_widget);
                 st(g_mon_sim_text_widget, "width", "100%");
                 ui_widget_append(box, g_mon_sim_text_widget);
@@ -8950,6 +9724,7 @@ typedef struct hover_btn {
 } hover_btn_t;
 
 static hover_btn_t g_win_min_hover;
+static hover_btn_t g_win_max_hover;
 static hover_btn_t g_win_close_hover;
 
 static void on_titlebar_drag(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -8968,6 +9743,14 @@ static void on_win_min_click(ui_widget_t *w, ui_event_t *e, void *arg)
         app_window_minimize();
 }
 
+static void on_win_max_click(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)e;
+        (void)arg;
+        app_window_toggle_maximize();
+}
+
 static void on_win_close_click(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w;
@@ -8982,7 +9765,7 @@ static void on_hover_in(ui_widget_t *w, ui_event_t *e, void *arg)
 
         (void)w;
         (void)arg;
-        st(b->btn, "background-color", b->hover);
+        set_paint(b->btn, b->hover);
 }
 
 static void on_hover_out(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -8991,31 +9774,33 @@ static void on_hover_out(ui_widget_t *w, ui_event_t *e, void *arg)
 
         (void)w;
         (void)arg;
-        st(b->btn, "background-color", b->base);
+        set_paint(b->btn, b->base);
 }
 
-static ui_widget_t *make_window_button(const char *text, const char *base,
-                                       const char *hover, hover_btn_t *hb)
+static ui_widget_t *make_window_button(app_icon_t kind, const char *base,
+                                       const char *hover, hover_btn_t *hb,
+                                       ui_widget_t **icon_out)
 {
-        ui_widget_t *btn = ui_create_widget(NULL);
-        ui_widget_t *label = make_text(text, "20px", "#111111", 0);
+        ui_widget_t *btn = theme_box("pp-row");
+        ui_widget_t *icon = make_icon(kind, 15, "fg-title");
 
-        st(btn, "width", "48px");
+        st(btn, "width", "43px");
         st(btn, "height", "100%");
         st(btn, "display", "flex");
         st(btn, "align-items", "center");
         st(btn, "justify-content", "center");
-        st(btn, "background-color", base);
+        set_paint(btn, base);
         st(btn, "flex-shrink", "0");
-        st(label, "pointer-events", "none");
-        st(label, "white-space", "nowrap");
-        ui_widget_append(btn, label);
+        ui_widget_append(btn, icon);
 
         hb->btn = btn;
         hb->base = base;
         hb->hover = hover;
         ui_widget_on(btn, "mouseover", on_hover_in, hb);
         ui_widget_on(btn, "mouseout", on_hover_out, hb);
+        if (icon_out) {
+                *icon_out = icon;
+        }
         return btn;
 }
 
@@ -9024,8 +9809,10 @@ void app_ui_init(void)
         ui_widget_t *frame;
         ui_widget_t *topbar;
         ui_widget_t *title_drag;
-        ui_widget_t *title_text;
+        ui_widget_t *mark;
         ui_widget_t *winbtns;
+        ui_widget_t *conn_chip;
+        ui_widget_t *max_btn;
         ui_widget_t *min_btn;
         ui_widget_t *close_btn;
         ui_widget_t *body;
@@ -9042,20 +9829,18 @@ void app_ui_init(void)
         path_join(g_preview_dir, MAX_PATH, g_exe_dir, L"preview");
         animtools_init(g_exe_dir, err, sizeof(err));
 
-        ui_widget_set_title(ui_root(), L"PC Assistant - 开发调试助手");
+        init_theme();
+        ui_widget_set_title(ui_root(), L"PlugPet 上位机");
         {
-                wchar_t ini[MAX_PATH + 32];
                 wchar_t buf[32];
-                int win_w = 1000;
-                int win_h = 700;
+                int win_w;
+                int win_h;
 
-                swprintf(ini, MAX_PATH + 32, L"%ls\\pcassistant.ini",
-                         g_exe_dir);
-                GetPrivateProfileStringW(L"window", L"width", L"1000", buf,
-                                         32, ini);
+                GetPrivateProfileStringW(L"window", L"width", L"1140", buf,
+                                         32, g_settings_path);
                 win_w = _wtoi(buf);
-                GetPrivateProfileStringW(L"window", L"height", L"700", buf,
-                                         32, ini);
+                GetPrivateProfileStringW(L"window", L"height", L"760", buf,
+                                         32, g_settings_path);
                 win_h = _wtoi(buf);
                 if (win_w < 920) win_w = 920;
                 if (win_w > 3000) win_w = 3000;
@@ -9070,58 +9855,75 @@ void app_ui_init(void)
         st(frame, "box-sizing", "border-box");
         st(frame, "display", "flex");
         st(frame, "flex-direction", "column");
-        st(frame, "background-color", "#ffffff");
-        st(frame, "border", "2px solid #111111");
+        set_paint(frame, "fill-workspace");
+        set_paint(frame, "edge-panel");
         st(frame, "position", "relative");
         ui_root_append(frame);
         g_frame = frame;
+        set_theme_root(frame);
 
-        topbar = ui_create_widget(NULL);
-        st(topbar, "height", "48px");
-        st(topbar, "box-sizing", "border-box");
-        st(topbar, "display", "flex");
-        st(topbar, "flex-direction", "row");
-        st(topbar, "align-items", "center");
+        topbar = theme_box("pp-row");
+        st(topbar, "height", "52px");
+        st(topbar, "width", "100%");
         st(topbar, "flex-shrink", "0");
-        st(topbar, "border-bottom", "2px solid #111111");
-        st(topbar, "background-color", "#ffffff");
+        set_paint(topbar, "bottom-divider");
+        set_paint(topbar, "fill-chrome");
         ui_widget_append(frame, topbar);
 
-        /* 标题靠左，最小化 / 关闭按钮靠右 */
-        st(topbar, "justify-content", "space-between");
-
-        title_drag = ui_create_widget(NULL);
+        title_drag = theme_box("pp-row");
+        ui_widget_add_class(title_drag, "pp-fill");
         st(title_drag, "height", "100%");
-        st(title_drag, "box-sizing", "border-box");
-        st(title_drag, "padding-left", "18px");
-        st(title_drag, "display", "flex");
-        st(title_drag, "align-items", "center");
-        st(title_drag, "flex-grow", "1");
-        st(title_drag, "min-width", "0");
+        st(title_drag, "padding-left", "16px");
         ui_widget_on(title_drag, "mousedown", on_titlebar_drag, NULL);
         ui_widget_append(topbar, title_drag);
 
-        title_text = make_text("PC Assistant  ·  开发调试助手", "16px",
-                               "#333333", 1);
-        st(title_text, "pointer-events", "none");
-        st(title_text, "white-space", "nowrap");
-        ui_widget_append(title_drag, title_text);
+        mark = theme_box("pp-row");
+        st(mark, "width", "28px");
+        st(mark, "height", "28px");
+        st(mark, "margin-right", "10px");
+        set_paint(mark, "fill-accent");
+        st(mark, "border-radius", "8px");
+        st(mark, "justify-content", "center");
+        st(mark, "pointer-events", "none");
+        ui_widget_append(mark, make_icon(ICON_PET, 23, "fg-white"));
+        ui_widget_append(title_drag, mark);
+        {
+                ui_widget_t *brand = make_text("PlugPet", "18px", "fg-title", 1);
 
-        winbtns = ui_create_widget(NULL);
-        st(winbtns, "display", "flex");
-        st(winbtns, "flex-direction", "row");
-        st(winbtns, "align-items", "center");
+                st(brand, "pointer-events", "none");
+                ui_widget_append(title_drag, brand);
+        }
+
+        ui_widget_append(topbar, make_theme_button());
+        conn_chip = theme_box("pp-row");
+        st(conn_chip, "height", "28px");
+        st(conn_chip, "margin-right", "14px");
+        st(conn_chip, "padding", "0px 10px");
+        st(conn_chip, "flex-shrink", "0");
+        set_paint(conn_chip, "fill-raised");
+        st(conn_chip, "border-radius", "8px");
+        ui_widget_on(conn_chip, "click", on_nav_click, (void *)(intptr_t)PAGE_MON);
+        g_connection_dot = theme_box("pp-status-dot");
+        st(g_connection_dot, "pointer-events", "none");
+        ui_widget_append(conn_chip, g_connection_dot);
+        g_connection_label = make_text("", "13px", "fg-muted", 1);
+        st(g_connection_label, "pointer-events", "none");
+        st(g_connection_label, "white-space", "nowrap");
+        ui_widget_append(conn_chip, g_connection_label);
+        ui_widget_append(topbar, conn_chip);
+
+        winbtns = theme_box("pp-row");
         st(winbtns, "height", "100%");
         st(winbtns, "flex-shrink", "0");
         ui_widget_append(topbar, winbtns);
-
-        min_btn = make_window_button("-", "#ffffff", "#f2f2f2",
-                                     &g_win_min_hover);
+        min_btn = make_window_button(ICON_MINIMIZE, "fill-chrome", "fill-hover", &g_win_min_hover, NULL);
         ui_widget_on(min_btn, "click", on_win_min_click, NULL);
         ui_widget_append(winbtns, min_btn);
-
-        close_btn = make_window_button("X", "#ffb3b3", "#ff9f9f",
-                                       &g_win_close_hover);
+        max_btn = make_window_button(ICON_MAXIMIZE, "fill-chrome", "fill-hover", &g_win_max_hover,
+                                     &g_win_max_icon);
+        ui_widget_on(max_btn, "click", on_win_max_click, NULL);
+        ui_widget_append(winbtns, max_btn);
+        close_btn = make_window_button(ICON_CLOSE, "fill-chrome", "fill-danger-hover", &g_win_close_hover, NULL);
         ui_widget_on(close_btn, "click", on_win_close_click, NULL);
         ui_widget_append(winbtns, close_btn);
 
@@ -9133,38 +9935,24 @@ void app_ui_init(void)
         st(body, "flex-direction", "row");
         ui_widget_append(frame, body);
 
-        sidebar = ui_create_widget(NULL);
-        st(sidebar, "width", "286px");
-        st(sidebar, "position", "relative");
-        st(sidebar, "box-sizing", "border-box");
-        st(sidebar, "padding", "26px 24px");
+        sidebar = theme_box("pp-column");
+        st(sidebar, "width", "196px");
+        st(sidebar, "padding", "20px 12px 16px 12px");
         st(sidebar, "flex-shrink", "0");
-        st(sidebar, "background-color", "#ffffff");
-        st(sidebar, "display", "flex");
-        st(sidebar, "flex-direction", "column");
+        set_paint(sidebar, "fill-sidebar");
         st(sidebar, "justify-content", "space-between");
         ui_widget_append(body, sidebar);
 
         {
-                ui_widget_t *navbox = ui_create_widget(NULL);
+                ui_widget_t *navbox = theme_box("pp-column");
+
                 st(navbox, "width", "100%");
-                st(navbox, "display", "flex");
-                st(navbox, "flex-direction", "column");
                 for (i = 0; i < NAV_COUNT; i++) {
-                        ui_widget_append(navbox,
-                                         make_nav_button(i, NAV_TEXT[i]));
+                        ui_widget_append(navbox, make_nav_button(i, NAV_TEXT[i]));
                 }
                 ui_widget_append(sidebar, navbox);
         }
-        {
-                ui_widget_t *editor_btn = make_sidebar_editor_button();
-                st(editor_btn, "position", "absolute");
-                st(editor_btn, "left", "24px");
-                st(editor_btn, "width", "238px");
-                st(editor_btn, "bottom", "20px");
-                st(editor_btn, "margin-top", "0px");
-                ui_widget_append(sidebar, editor_btn);
-        }
+        ui_widget_append(sidebar, make_sidebar_editor_button());
 
         content = ui_create_widget(NULL);
         st(content, "flex-grow", "1");
@@ -9174,7 +9962,7 @@ void app_ui_init(void)
         st(content, "box-sizing", "border-box");
         st(content, "display", "flex");
         st(content, "flex-direction", "column");
-        st(content, "background-color", "#ffffff");
+        set_paint(content, "fill-workspace");
         ui_widget_append(body, content);
 
         for (i = 0; i < NAV_COUNT; i++) {
@@ -9190,9 +9978,8 @@ void app_ui_init(void)
         build_ui_page(g_pages[PAGE_UI]);
         build_event_page(g_pages[PAGE_RES]);
         build_mon_page(g_pages[PAGE_MON]);
-        for (i = PAGE_TEST; i < NAV_COUNT; i++) {
-                build_placeholder_page(i, g_pages[i]);
-        }
+        build_check_page(g_pages[PAGE_TEST]);
+        update_connection_indicator();
 
         anim_page = g_pages[PAGE_ANIM];
         st(anim_page, "padding", "20px 32px");
@@ -9217,10 +10004,16 @@ void app_ui_init(void)
         st(tabs, "padding", "4px");
         st(tabs, "box-sizing", "border-box");
         st(tabs, "border-radius", "10px");
-        st(tabs, "background-color", "#eef2f7");
+        set_paint(tabs, "fill-raised");
         st(tabs, "box-shadow", "0 0 0 1px rgba(0,0,0,0.04)");
         ui_widget_append(tabs, make_tab_button(0, "动画预览"));
         ui_widget_append(tabs, make_tab_button(1, "动画制作"));
+        {
+                ui_widget_t *heading = make_text("动画助手", "24px", "fg-title", 1);
+
+                ui_widget_add_class(heading, "pp-fill");
+                ui_widget_append(tabs_wrap, heading);
+        }
         ui_widget_append(tabs_wrap, tabs);
         ui_widget_append(anim_page, tabs_wrap);
 
@@ -9264,6 +10057,7 @@ void app_editor_init(void)
         animtools_init(g_exe_dir, err, sizeof(err));
         espcfg_load(g_sdcard, err, sizeof(err));
 
+        init_theme();
         ui_widget_set_title(ui_root(), L"指令编辑器");
         ui_widget_resize(ui_root(), 1100, 800);
 
@@ -9273,16 +10067,17 @@ void app_editor_init(void)
         st(frame, "box-sizing", "border-box");
         st(frame, "display", "flex");
         st(frame, "flex-direction", "column");
-        st(frame, "background-color", "#ffffff");
-        st(frame, "border", "2px solid #111111");
+        set_paint(frame, "fill-surface");
+        set_paint(frame, "edge-window");
         st(frame, "position", "relative");
         ui_root_append(frame);
         g_frame = frame;
+        set_theme_root(frame);
         g_ed_win = frame;
         g_ed_window = NULL;
         g_ed_open = true;
         g_ed_step = ED_STEP_KIND;
-        g_ed_cmd[0] = ' ';
+        g_ed_cmd[0] = '\0';
         g_event_sel = 0;
         ed_defaults();
         ed_build_chrome();
@@ -9313,6 +10108,9 @@ void app_ui_destroy(void)
         mon_uninstall_key_hook();
         monrun_stop();
         moncfg_free(&g_moncfg);
+        if (g_workspace_bmp[0]) {
+                DeleteFileW(g_workspace_bmp);
+        }
         if (esp_link_is_open()) {
                 esp_link_send_line("ul:all");
         }

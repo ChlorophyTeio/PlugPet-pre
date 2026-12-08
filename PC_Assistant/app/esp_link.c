@@ -12,6 +12,7 @@ static HANDLE s_port = INVALID_HANDLE_VALUE;
 static wchar_t s_port_name[64];
 static char s_rx[4096];
 static int s_rx_len;
+static esp_touch_sample_t s_touch_sample;
 
 static void rx_clear(void)
 {
@@ -78,48 +79,111 @@ static void rx_push(const char *data, DWORD n)
         s_rx_len += (int)n;
 }
 
+const esp_touch_sample_t *esp_link_touch_latest(void)
+{
+        return &s_touch_sample;
+}
+
+static int receive_touch_reply(const char *line)
+{
+        esp_touch_sample_t sample = { 0 };
+        int used = 0;
+
+        if (strncmp(line, "bk:touch,", 9) != 0) {
+                return 0;
+        }
+        line += 9;
+        if (sscanf(line, "%d,%d,%d%n", &sample.press_pct,
+                   &sample.release_pct, &sample.direction, &used) != 3 ||
+            sample.release_pct < 0 || sample.press_pct > 100 ||
+            sample.press_pct <= sample.release_pct ||
+            (sample.direction != 1 && sample.direction != -1)) {
+                return 1;
+        }
+        line += used;
+        for (int i = 0; i < ESP_TOUCH_CHANNELS; ++i) {
+                esp_touch_channel_t *channel = &sample.channels[i];
+                unsigned raw, filtered, baseline;
+
+                if (sscanf(line, ",%d,%u,%u,%u,%d%n", &channel->gpio, &raw,
+                           &filtered, &baseline, &channel->pressed, &used) != 5 ||
+                    channel->gpio < 0 || channel->gpio > 48 ||
+                    (channel->pressed != 0 && channel->pressed != 1)) {
+                        return 1;
+                }
+                channel->raw = raw;
+                channel->filtered = filtered;
+                channel->baseline = baseline;
+                line += used;
+        }
+        if (*line == '\0') {
+                sample.received_ms = GetTickCount64();
+                s_touch_sample = sample;
+        }
+        return 1;
+}
+
+static int rx_take_line(char *buf, size_t cap)
+{
+        char *end = memchr(s_rx, '\n', s_rx_len);
+        if (!end) {
+                return 0;
+        }
+        size_t len = (size_t)(end - s_rx);
+        size_t copied = len < cap ? len : cap - 1;
+        memcpy(buf, s_rx, copied);
+        if (copied && buf[copied - 1] == '\r') {
+                --copied;
+        }
+        buf[copied] = '\0';
+        s_rx_len -= (int)(len + 1);
+        memmove(s_rx, end + 1, (size_t)s_rx_len);
+        return 1;
+}
+
 int esp_link_read_line(char *buf, size_t cap, int timeout_ms)
 {
         ULONGLONG start = GetTickCount64();
         char tmp[512];
+        int polled = 0;
 
         if (cap == 0) {
                 return 0;
         }
         buf[0] = '\0';
         for (;;) {
-                int i;
-                for (i = 0; i < s_rx_len; i++) {
-                        if (s_rx[i] == '\n') {
-                                int n = i;
-                                if (n > (int)cap - 1) {
-                                        n = (int)cap - 1;
-                                }
-                                memcpy(buf, s_rx, (size_t)n);
-                                buf[n] = '\0';
-                                if (n > 0 && buf[n - 1] == '\r') {
-                                        buf[n - 1] = '\0';
-                                }
-                                memmove(s_rx, s_rx + i + 1,
-                                        (size_t)(s_rx_len - i - 1));
-                                s_rx_len -= i + 1;
+                DWORD limit = sizeof(tmp);
+                DWORD n = 0;
+
+                if (rx_take_line(buf, cap)) {
+                        if (!receive_touch_reply(buf)) {
                                 return 1;
                         }
-                }
-                if (timeout_ms >= 0 &&
-                    (int)(GetTickCount64() - start) >= timeout_ms) {
-                        return 0;
+                        buf[0] = '\0';
+                        continue;
                 }
                 if (!esp_link_is_open()) {
                         return 0;
                 }
-                {
-                        DWORD n = 0;
-                        if (ReadFile(s_port, tmp, sizeof(tmp), &n, NULL) && n) {
-                                rx_push(tmp, n);
-                        } else {
-                                Sleep(5);
+                if (timeout_ms == 0) {
+                        COMSTAT status;
+                        DWORD errors;
+
+                        if (polled++ || !ClearCommError(s_port, &errors, &status) ||
+                            !status.cbInQue) {
+                                return 0;
                         }
+                        if (status.cbInQue < limit) {
+                                limit = status.cbInQue;
+                        }
+                } else if (timeout_ms > 0 &&
+                           GetTickCount64() - start >= (ULONGLONG)timeout_ms) {
+                        return 0;
+                }
+                if (ReadFile(s_port, tmp, limit, &n, NULL) && n) {
+                        rx_push(tmp, n);
+                } else if (timeout_ms != 0) {
+                        Sleep(5);
                 }
         }
 }
@@ -211,6 +275,7 @@ void esp_link_close(void)
         }
         s_port_name[0] = L'\0';
         rx_clear();
+        memset(&s_touch_sample, 0, sizeof(s_touch_sample));
 }
 
 int esp_link_handshake_ms(char *msg, size_t msg_cap, int total_ms)

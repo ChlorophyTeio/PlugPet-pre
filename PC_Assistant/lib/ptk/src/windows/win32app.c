@@ -15,6 +15,7 @@
 #ifdef PTK_WIN_DESKTOP
 #pragma comment(lib, "User32")
 #pragma comment(lib, "Gdi32")
+#include <errno.h>
 #include <windows.h>
 #include <yutil.h>
 #include <pandagl.h>

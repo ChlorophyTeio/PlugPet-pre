@@ -1,0 +1,14 @@
+# ESP32-WROOM-32 display and touch test. No image assets needed.
+[system]
+bg=10182B
+
+[ui:0]
+lab=PlugPet - WROOM-32
+
+[event]
+touchLD=[ml:c,1,label,(text=LEFT,x=0,y=106,w=240,align=center,font=28)]
+touchLU=[ml:k,1]
+touchMD=[ml:c,1,label,(text=MIDDLE,x=0,y=106,w=240,align=center,font=28)]
+touchMU=[ml:k,1]
+touchRD=[ml:c,1,label,(text=RIGHT,x=0,y=106,w=240,align=center,font=28)]
+touchRU=[ml:k,1]

@@ -102,7 +102,6 @@
 #include "driver/gpio.h"
 #include "driver/sdmmc_host.h"
 #include "driver/spi_master.h"
-#include "driver/touch_pad.h"
 #include "driver/uart.h"
 #include "driver/uart_vfs.h"
 
@@ -119,28 +118,16 @@
 
 #include "lvgl.h"
 
+#include "board_pins.h"
+#include "resource_flash.h"
+
 static const char *TAG = "sys";
-
-/* ======================= 硬件引脚（根目录 README.MD） ======================= */
-#define LCD_PIN_SCLK 12
-#define LCD_PIN_MOSI 11
-#define LCD_PIN_CS   10
-#define LCD_PIN_DC   9
-#define LCD_PIN_RST  8
-#define LCD_PIN_BL   3
-
-#define SD_PIN_CLK  15
-#define SD_PIN_CMD  16
-#define SD_PIN_D0   17
-#define SD_PIN_D1   18
-#define SD_PIN_D2   21
-#define SD_PIN_D3   14
 
 /* ============================ 屏幕参数 ============================ */
 #define LCD_HOST            SPI2_HOST
-#define LCD_PIXEL_CLOCK_HZ  (80 * 1000 * 1000)
 #define LCD_H_RES           240
 #define LCD_V_RES           240
+#define LCD_DRAW_PIXELS     (LCD_H_RES * LCD_DRAW_LINES)
 #define LCD_INVERT_COLOR    1
 #define LCD_RGB_ELEMENT_ORDER   LCD_RGB_ELEMENT_ORDER_RGB
 #define LCD_X_GAP           0
@@ -165,12 +152,19 @@ static const char *TAG = "sys";
 #define SYS_PATH_MAX          160
 #define SYS_LINE_MAX          256
 #define IMG_HEADER_SIZE       32
-#define IMG_MAX_DATA_SIZE     (4 * 1024 * 1024)
 #define SYS_CMD_QUEUE_LEN     16
 #define SYS_MAX_CACHED_FRAMES 64
 #define MIRROR_MODE_COUNT     4   /* bit0=x, bit1=y */
 #define SYS_MAX_ALWAYS        32  /* [always] 最多条目数 */
-#define SYS_ANIM_CACHE_MAX    (6u * 1024 * 1024)  /* 动画缓存 PSRAM 上限 */
+#if CONFIG_IDF_TARGET_ESP32
+#define IMG_MAX_DATA_SIZE     (32u * 1024)
+#define SYS_ANIM_CACHE_MAX    (48u * 1024)
+#define IMAGE_MEMORY_CAPS     (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
+#else
+#define IMG_MAX_DATA_SIZE     (4u * 1024 * 1024)
+#define SYS_ANIM_CACHE_MAX    (6u * 1024 * 1024)
+#define IMAGE_MEMORY_CAPS     (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+#endif
 
 /* 后台预加载分片：每次只做一小步，保证动画播放不被长时间阻塞 */
 #define ANIM_JOB_IO_CHUNK     2048   /* 每步从 SD 读取的字节数 */
@@ -209,10 +203,15 @@ enum {
 #define EVT_STAGE_SEQ        1
 #define EVT_STAGE_B_BACK     2
 
-/* 触摸：先按 GPIO4/5/6（TOUCH4/5/6）= 左/中/右，阈值可调 */
+/* 触摸阈值与采样 */
 #define TOUCH_POLL_MS        20
-#define TOUCH_ACTIVE_PCT     15    /* med - bench > bench*15% 判按下 */
-#define TOUCH_RELEASE_PCT    5     /* 低于 5% 判松开（滞回） */
+#if CONFIG_IDF_TARGET_ESP32
+#define TOUCH_ACTIVE_PCT      5
+#define TOUCH_RELEASE_PCT     2
+#else
+#define TOUCH_ACTIVE_PCT     15
+#define TOUCH_RELEASE_PCT     5
+#endif
 #define TOUCH_DEBOUNCE       4     /* 中值滤波后连续 4 次（约 80ms）确认 */
 #define TOUCH_MEDIAN         5     /* 5 点中值滤波，去掉单次尖峰噪声 */
 
@@ -423,7 +422,7 @@ typedef enum {
     SYS_CMD_PRELOAD,
     SYS_CMD_UNLOAD,
     SYS_CMD_RAM,
-    SYS_CMD_SD_BEGIN,       /* cn:sdr：准备热更新（清空 SD 卡） */
+    SYS_CMD_SD_BEGIN,       /* cn:sdr：准备资源热更新 */
     SYS_CMD_SD_END,         /* cn:sdd：结束热更新并重载配置 */
     SYS_CMD_SHOW_UI,        /* su:<idx>：显示描述型 UI */
     SYS_CMD_EF,             /* ef:<0|1>,rtc：开关 RTC 刷新 */
@@ -458,7 +457,9 @@ static esp_lcd_panel_handle_t s_lcd_panel;
 static SemaphoreHandle_t s_lcd_done_sem;
 static uint16_t *s_lcd_fb;          /* LVGL 输出缓冲（面板大端字节序） */
 
+#if BOARD_HAS_SDMMC
 static sdmmc_card_t *s_sd_card;
+#endif
 static bool s_sd_mounted;
 static SemaphoreHandle_t s_sd_mutex;
 
@@ -493,7 +494,9 @@ static volatile bool s_sd_updating;     /* 热更新模式：只接受 fw:/md:/c
 /* LVGL */
 static lv_disp_t *s_lv_disp;
 static lv_obj_t *s_anim_img;        /* 当前动画的 lv_img 控件 */
-static volatile bool s_ui_dirty;
+#if LCD_DRAW_LINES == LCD_V_RES
+static bool s_ui_dirty;
+#endif
 static esp_timer_handle_t s_lv_tick_timer;
 
 /* RTC（ef:1,rtc + cn:rtc,...）：每秒刷新 rtc=1 的描述型文本 */
@@ -524,7 +527,6 @@ static int s_rtc_label_count;
 
 /* 前向声明 */
 static bool sd_mount(void);
-static bool lcd_flush_frame(void);
 static void system_reload(void);
 static void anim_frame_path(const anim_cfg_t *a, int frame, char *out, size_t out_size);
 static void anim_cache_release(int idx);
@@ -750,7 +752,7 @@ static esp_err_t display_init(void)
         .miso_io_num = -1,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = LCD_H_RES * LCD_V_RES * sizeof(uint16_t),
+        .max_transfer_sz = LCD_DRAW_PIXELS * sizeof(uint16_t),
     };
     ESP_RETURN_ON_ERROR(spi_bus_initialize(LCD_HOST, &bus_cfg, SPI_DMA_CH_AUTO),
                         TAG, "LCD spi bus init failed");
@@ -798,13 +800,13 @@ static esp_err_t display_init(void)
     ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_lcd_panel, true),
                         TAG, "LCD display on failed");
 
-    s_lcd_fb = heap_caps_malloc(LCD_H_RES * LCD_V_RES * sizeof(uint16_t),
+    s_lcd_fb = heap_caps_malloc(LCD_DRAW_PIXELS * sizeof(uint16_t),
                                 MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
     if (s_lcd_fb == NULL) {
         ESP_LOGE(TAG, "frame buffer malloc failed");
         return ESP_ERR_NO_MEM;
     }
-    memset(s_lcd_fb, 0, LCD_H_RES * LCD_V_RES * sizeof(uint16_t));
+    memset(s_lcd_fb, 0, LCD_DRAW_PIXELS * sizeof(uint16_t));
 
     gpio_set_level(LCD_PIN_BL, 1);
     ESP_LOGI(TAG, "LCD ready: ST7789 %dx%d, SPI %d Hz",
@@ -812,10 +814,9 @@ static esp_err_t display_init(void)
     return ESP_OK;
 }
 
-static bool lcd_flush_frame(void)
+static bool lcd_draw(int x1, int y1, int x2, int y2, const void *pixels)
 {
-    esp_err_t err = esp_lcd_panel_draw_bitmap(s_lcd_panel, 0, 0,
-                                              LCD_H_RES, LCD_V_RES, s_lcd_fb);
+    esp_err_t err = esp_lcd_panel_draw_bitmap(s_lcd_panel, x1, y1, x2, y2, pixels);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "LCD draw failed: %s", esp_err_to_name(err));
         return false;
@@ -829,6 +830,7 @@ static bool lcd_flush_frame(void)
 
 /* ================================ SD 卡 ================================ */
 
+#if BOARD_HAS_SDMMC
 static esp_err_t sd_mount_once(uint32_t freq_khz)
 {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
@@ -855,28 +857,38 @@ static esp_err_t sd_mount_once(uint32_t freq_khz)
                                    &mount_cfg, &s_sd_card);
 }
 
+#endif
+
 static bool sd_mount_locked(void)
 {
     if (s_sd_mounted) {
         return true;
     }
 
+#if BOARD_HAS_SDMMC
     esp_err_t err = sd_mount_once(SD_SDIO_FREQ_KHZ);
     if (err != ESP_OK && SD_SDIO_FREQ_KHZ > 20000) {
         ESP_LOGW(TAG, "SD mount at %lu kHz failed (%s), retry at 20000 kHz",
                  (unsigned long)SD_SDIO_FREQ_KHZ, esp_err_to_name(err));
         err = sd_mount_once(20000);
     }
-    if (err != ESP_OK) {
-        ESP_LOGE(TAG, "SD mount failed (%s): card / FAT32 / SDIO wiring",
-                 esp_err_to_name(err));
-        return false;
+    if (err == ESP_OK) {
+        s_sd_mounted = true;
+        ESP_LOGI(TAG, "SD mounted at %s", SD_MOUNT_POINT);
+        sdmmc_card_print_info(stdout, s_sd_card);
+        return true;
     }
 
-    s_sd_mounted = true;
-    ESP_LOGI(TAG, "SD mounted at %s", SD_MOUNT_POINT);
-    sdmmc_card_print_info(stdout, s_sd_card);
-    return true;
+    ESP_LOGW(TAG, "SD unavailable (%s), trying internal Flash", esp_err_to_name(err));
+#endif
+    esp_err_t flash_err = resource_flash_mount(SD_MOUNT_POINT);
+    if (flash_err == ESP_OK) {
+        s_sd_mounted = true;
+        ESP_LOGI(TAG, "Internal Flash (petdata) mounted at %s", SD_MOUNT_POINT);
+        return true;
+    }
+    ESP_LOGE(TAG, "Internal Flash resource mount failed (%s)", esp_err_to_name(flash_err));
+    return false;
 }
 
 static bool sd_mount(void)
@@ -984,7 +996,7 @@ static bool espimg_load(const char *path, img_buf_t *buf)
 
     if (buf->cap < size) {
         free(buf->data);
-        buf->data = heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        buf->data = heap_caps_malloc(size, IMAGE_MEMORY_CAPS);
         if (buf->data == NULL) {
             buf->data = malloc(size);
         }
@@ -1088,7 +1100,7 @@ static bool img_prepare(img_buf_t *b, int w, int h, bool mirror_x, bool mirror_y
     }
 
     size_t bytes = (size_t)dw * dh * (size_t)bpp;
-    uint8_t *out = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    uint8_t *out = heap_caps_malloc(bytes, IMAGE_MEMORY_CAPS);
     if (out == NULL) {
         out = malloc(bytes);
     }
@@ -1129,9 +1141,13 @@ static bool img_prepare(img_buf_t *b, int w, int h, bool mirror_x, bool mirror_y
 static void ui_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area,
                         lv_color_t *color_p)
 {
+#if LCD_DRAW_LINES == LCD_V_RES
     (void)area;
     (void)color_p;
     s_ui_dirty = true;
+#else
+    lcd_draw(area->x1, area->y1, area->x2 + 1, area->y2 + 1, color_p);
+#endif
     lv_disp_flush_ready(drv);
 }
 
@@ -1141,15 +1157,21 @@ static void ui_tick_cb(void *arg)
     lv_tick_inc(5);
 }
 
+static void ui_flush_pending(void)
+{
+#if LCD_DRAW_LINES == LCD_V_RES
+    if (s_ui_dirty) {
+        lcd_draw(0, 0, LCD_H_RES, LCD_V_RES, s_lcd_fb);
+        s_ui_dirty = false;
+    }
+#endif
+}
+
 static void ui_refresh(void)
 {
-    if (s_lv_disp == NULL) {
-        return;
-    }
-    lv_timer_handler();
-    if (s_ui_dirty) {
-        lcd_flush_frame();
-        s_ui_dirty = false;
+    if (s_lv_disp != NULL) {
+        lv_timer_handler();
+        ui_flush_pending();
     }
 }
 
@@ -2352,10 +2374,7 @@ static void ui_show_index(int idx, bool lv_set, int lv)
     ui_refresh();
     lv_obj_invalidate(lv_scr_act());
     lv_refr_now(s_lv_disp);
-    if (s_ui_dirty) {
-        lcd_flush_frame();
-        s_ui_dirty = false;
-    }
+    ui_flush_pending();
 
     ESP_LOGI(TAG, "show ui[%d] '%s' (%d object(s), %s) lv=%d (%s animation)",
              idx, u->name[0] != '\0' ? u->name : (u->from_file ? u->dir : u->lab),
@@ -2367,6 +2386,7 @@ static void ui_show_index(int idx, bool lv_set, int lv)
                  (unsigned)lv_obj_get_index(s_anim_img));
     }
 
+#if LCD_DRAW_LINES == LCD_V_RES
     if (u->from_file) {
         lv_area_t a;
         lv_obj_get_coords(u->obj, &a);
@@ -2384,6 +2404,7 @@ static void ui_show_index(int idx, bool lv_set, int lv)
         ESP_LOGI(TAG, "ui check[%d]: (%d,%d)-(%d,%d), nonblack=%d sum=%08x",
                  idx, a.x1, a.y1, a.x2, a.y2, inside, (unsigned)sum);
     }
+#endif
     ui_log_mem("su");
 }
 
@@ -2571,7 +2592,7 @@ static void ui_init(void)
 #endif
 
     static lv_disp_draw_buf_t draw_buf;
-    lv_disp_draw_buf_init(&draw_buf, s_lcd_fb, NULL, LCD_H_RES * LCD_V_RES);
+    lv_disp_draw_buf_init(&draw_buf, s_lcd_fb, NULL, LCD_DRAW_PIXELS);
 
     static lv_disp_drv_t disp_drv;
     lv_disp_drv_init(&disp_drv);
@@ -2579,7 +2600,7 @@ static void ui_init(void)
     disp_drv.ver_res = LCD_V_RES;
     disp_drv.flush_cb = ui_flush_cb;
     disp_drv.draw_buf = &draw_buf;
-    disp_drv.full_refresh = 1;
+    disp_drv.full_refresh = LCD_DRAW_LINES == LCD_V_RES;
     s_lv_disp = lv_disp_drv_register(&disp_drv);
     if (s_lv_disp == NULL) {
         ESP_LOGE(TAG, "LVGL display register failed");
@@ -2606,6 +2627,7 @@ static void ui_init(void)
 /* 自检：统计每个 [ui:X] 覆盖区域内的非黑像素，确认标签实际渲染 */
 static void ui_debug_stats(void)
 {
+#if LCD_DRAW_LINES == LCD_V_RES
     if (s_lv_disp == NULL) {
         return;
     }
@@ -2633,6 +2655,7 @@ static void ui_debug_stats(void)
         ESP_LOGI(TAG, "ui check[%d]: '%s' (%d,%d)-(%d,%d), nonblack=%d",
                  i, u->lab, a.x1, a.y1, a.x2, a.y2, inside);
     }
+#endif
 }
 
 /* ============================ 配置解析 ============================ */
@@ -3353,7 +3376,7 @@ static bool anim_cache_build_mirror(anim_cache_t *c, int mode)
         img_buf_t *src = &c->base[i];
         img_buf_t *dst = &frames[i];
         size_t bytes = (size_t)src->w * src->h * (size_t)img_buf_bpp(src);
-        dst->data = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        dst->data = heap_caps_malloc(bytes, IMAGE_MEMORY_CAPS);
         if (dst->data == NULL) {
             dst->data = malloc(bytes);
         }
@@ -3499,7 +3522,7 @@ static void anim_job_mirror_step(void)
     const img_buf_t *src = &c->base[j->mirror_frame];
     img_buf_t *dst = &c->mirror[mode][j->mirror_frame];
     size_t bytes = (size_t)src->w * src->h * (size_t)img_buf_bpp(src);
-    dst->data = heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    dst->data = heap_caps_malloc(bytes, IMAGE_MEMORY_CAPS);
     if (dst->data == NULL) {
         dst->data = malloc(bytes);
     }
@@ -3632,7 +3655,7 @@ static bool anim_job_step(void)
         if (b->cap < j->pixel_bytes) {
             free(b->data);
             b->data = heap_caps_malloc(j->pixel_bytes,
-                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                                       IMAGE_MEMORY_CAPS);
             if (b->data == NULL) {
                 b->data = malloc(j->pixel_bytes);
             }
@@ -3685,7 +3708,7 @@ static bool anim_job_step(void)
         if (j->scale_out == NULL) {
             size_t bytes = (size_t)j->scale_w * j->scale_h * (size_t)j->bpp;
             j->scale_out = heap_caps_malloc(bytes,
-                                            MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+                                            IMAGE_MEMORY_CAPS);
             if (j->scale_out == NULL) {
                 j->scale_out = malloc(bytes);
             }
@@ -4135,8 +4158,8 @@ static void preload_always(void)
 /* PSRAM 占用统计；reply=true 时串口返回 "bk:ram,<百分比>" */
 static void report_ram(bool reply)
 {
-    size_t total = heap_caps_get_total_size(MALLOC_CAP_SPIRAM);
-    size_t freeb = heap_caps_get_free_size(MALLOC_CAP_SPIRAM);
+    size_t total = heap_caps_get_total_size(IMAGE_MEMORY_CAPS);
+    size_t freeb = heap_caps_get_free_size(IMAGE_MEMORY_CAPS);
     size_t used = total > freeb ? total - freeb : 0;
     int pct = 0;
     if (total > 0) {
@@ -4149,7 +4172,7 @@ static void report_ram(bool reply)
             loaded++;
         }
     }
-    ESP_LOGI(TAG, "PSRAM used %d%%: %u/%u KB (free %u KB), "
+    ESP_LOGI(TAG, "Image heap used %d%%: %u/%u KB (free %u KB), "
              "anim cache %u KB in %d anim(s)",
              pct, (unsigned)(used / 1024), (unsigned)(total / 1024),
              (unsigned)(freeb / 1024), (unsigned)(s_anim_cache_bytes / 1024),
@@ -4706,7 +4729,7 @@ static void sd_update_begin(void)
         return;
     }
     if (!sd_mount()) {
-        ESP_LOGE(TAG, "SD hot update: SD not mounted");
+        ESP_LOGE(TAG, "Resource update: storage not mounted");
         sd_reply("bk:err\n");
         return;
     }
@@ -4945,13 +4968,7 @@ static void render_task(void *arg)
                 last_retry = now;
                 system_reload();
             }
-            if (s_lv_disp != NULL) {
-                lv_timer_handler();
-                if (s_ui_dirty) {
-                    lcd_flush_frame();
-                    s_ui_dirty = false;
-                }
-            }
+            ui_refresh();
             vTaskDelay(pdMS_TO_TICKS(20));
             continue;
         }
@@ -4965,11 +4982,7 @@ static void render_task(void *arg)
         } else {
             ml_tick();
             anim_load_pump(ANIM_JOB_PUMP_IDLE_MS);
-            lv_timer_handler();
-            if (s_ui_dirty) {
-                lcd_flush_frame();
-                s_ui_dirty = false;
-            }
+            ui_refresh();
             vTaskDelay(pdMS_TO_TICKS(20));
         }
     }
@@ -5018,15 +5031,74 @@ static void queue_cmd(const sys_cmd_t *cmd)
 
 /* ============================== 触摸输入 ============================== */
 /*
- * 三个触摸 IO 暂定 GPIO4/5/6（TOUCH4/5/6）= 左/中/右按键。
+ * 左/中/右触摸引脚在 board_pins.h 中定义。
  * 用 legacy touch_pad 轮询 raw vs benchmark，滞回 + 去抖后向渲染任务投递
  * SYS_CMD_EVENT（U/D）；B/O 由 sa 的 back 在 event_on_back() 里推进。
  */
 static const touch_pad_t s_touch_pads[EVT_BTN_COUNT] = {
-    TOUCH_PAD_NUM4,
-    TOUCH_PAD_NUM5,
-    TOUCH_PAD_NUM6,
+    TOUCH_PAD_LEFT,
+    TOUCH_PAD_MIDDLE,
+    TOUCH_PAD_RIGHT,
 };
+
+static const int s_touch_gpios[EVT_BTN_COUNT] = {
+    TOUCH_GPIO_LEFT, TOUCH_GPIO_MIDDLE, TOUCH_GPIO_RIGHT,
+};
+
+typedef struct {
+    uint32_t raw;
+    uint32_t filtered;
+    uint32_t baseline;
+    bool pressed;
+} touch_sample_t;
+
+static portMUX_TYPE s_touch_lock = portMUX_INITIALIZER_UNLOCKED;
+static touch_sample_t s_touch_snapshot[EVT_BTN_COUNT];
+
+#if CONFIG_IDF_TARGET_ESP32
+#define TOUCH_DIRECTION (-1)
+#else
+#define TOUCH_DIRECTION 1
+#endif
+
+/* One reply for all three electrodes. Serialize outside the critical section. */
+static void touch_report(void)
+{
+    touch_sample_t snapshot[EVT_BTN_COUNT];
+    char reply[192];
+
+    portENTER_CRITICAL(&s_touch_lock);
+    memcpy(snapshot, s_touch_snapshot, sizeof(snapshot));
+    portEXIT_CRITICAL(&s_touch_lock);
+
+    int used = snprintf(reply, sizeof(reply), "bk:touch,%d,%d,%d",
+                        TOUCH_ACTIVE_PCT, TOUCH_RELEASE_PCT, TOUCH_DIRECTION);
+    for (int i = 0; i < EVT_BTN_COUNT; i++) {
+        const touch_sample_t *sample = &snapshot[i];
+        int n = snprintf(reply + used, sizeof(reply) - used, ",%d,%lu,%lu,%lu,%d",
+                         s_touch_gpios[i], (unsigned long)sample->raw,
+                         (unsigned long)sample->filtered,
+                         (unsigned long)sample->baseline, sample->pressed ? 1 : 0);
+        if (n < 0 || n >= (int)sizeof(reply) - used - 1) {
+            return;
+        }
+        used += n;
+    }
+    reply[used++] = '\n';
+    uart_write_bytes(UART_INPUT_PORT, reply, used);
+}
+
+static esp_err_t touch_read(touch_pad_t pad, uint32_t *value)
+{
+#if CONFIG_IDF_TARGET_ESP32
+    uint16_t raw = 0;
+    esp_err_t err = touch_pad_read(pad, &raw);
+    *value = raw;
+    return err;
+#else
+    return touch_pad_read_raw_data(pad, value);
+#endif
+}
 
 /* 5 点中值滤波：抑制单次采样尖峰，避免误判 UP */
 static uint32_t touch_median5(const uint32_t *src)
@@ -5055,6 +5127,7 @@ static void touch_task(void *arg)
     uint32_t hist[EVT_BTN_COUNT][TOUCH_MEDIAN];
     int db[EVT_BTN_COUNT] = {0};
     bool pressed[EVT_BTN_COUNT] = {false};
+    touch_sample_t samples[EVT_BTN_COUNT] = {0};
 
     vTaskDelay(pdMS_TO_TICKS(800));
     /* 基线用 5 次原始采样的中值，之后固定不再漂移；避免运行中
@@ -5063,15 +5136,16 @@ static void touch_task(void *arg)
         uint32_t s[TOUCH_MEDIAN];
         for (int j = 0; j < TOUCH_MEDIAN; j++) {
             s[j] = 0;
-            touch_pad_read_raw_data(s_touch_pads[i], &s[j]);
+            touch_read(s_touch_pads[i], &s[j]);
             vTaskDelay(pdMS_TO_TICKS(TOUCH_POLL_MS));
         }
         bench[i] = touch_median5(s);
+        samples[i] = (touch_sample_t) { s[TOUCH_MEDIAN - 1], bench[i], bench[i], false };
         for (int j = 0; j < TOUCH_MEDIAN; j++) {
             hist[i][j] = bench[i];
         }
         ESP_LOGI(TAG, "touch %s: GPIO%d baseline=%u", names[i],
-                 (int)s_touch_pads[i], (unsigned)bench[i]);
+                 s_touch_gpios[i], (unsigned)bench[i]);
     }
 
     while (true) {
@@ -5079,10 +5153,9 @@ static void touch_task(void *arg)
             uint32_t raw = 0;
             uint32_t med;
             uint32_t b = bench[i];
-            int32_t delta;
             int64_t pct;
 
-            if (touch_pad_read_raw_data(s_touch_pads[i], &raw) != ESP_OK) {
+            if (touch_read(s_touch_pads[i], &raw) != ESP_OK) {
                 continue;
             }
             for (int j = 1; j < TOUCH_MEDIAN; j++) {
@@ -5090,12 +5163,13 @@ static void touch_task(void *arg)
             }
             hist[i][TOUCH_MEDIAN - 1] = raw;
             med = touch_median5(hist[i]);
+            samples[i].raw = raw;
+            samples[i].filtered = med;
             if (b == 0) {
                 continue;
             }
-            delta = (int32_t)med - (int32_t)b;
-            pct = (int64_t)delta * 100;
-            if (pct > (int64_t)b * TOUCH_ACTIVE_PCT) {
+            pct = ((int64_t)med - b) * TOUCH_DIRECTION * 100;
+            if (pct >= (int64_t)b * TOUCH_ACTIVE_PCT) {
                 if (db[i] < TOUCH_DEBOUNCE) db[i]++;
             } else if (pct < (int64_t)b * TOUCH_RELEASE_PCT) {
                 if (db[i] > -TOUCH_DEBOUNCE) db[i]--;
@@ -5120,7 +5194,11 @@ static void touch_task(void *arg)
                                   .event_id = EVT_TOUCH_LU + i * 4 };
                 queue_cmd(&cmd);
             }
+            samples[i].pressed = pressed[i];
         }
+        portENTER_CRITICAL(&s_touch_lock);
+        memcpy(s_touch_snapshot, samples, sizeof(samples));
+        portEXIT_CRITICAL(&s_touch_lock);
         vTaskDelay(pdMS_TO_TICKS(TOUCH_POLL_MS));
     }
 }
@@ -5132,18 +5210,29 @@ static int touch_input_init(void)
         ESP_LOGW(TAG, "touch_pad_init failed: %s", esp_err_to_name(err));
         return -1;
     }
+#if CONFIG_IDF_TARGET_ESP32
+    ESP_RETURN_ON_ERROR(touch_pad_set_fsm_mode(TOUCH_FSM_MODE_TIMER), TAG,
+                        "touch timer mode failed");
+#endif
     for (int i = 0; i < EVT_BTN_COUNT; i++) {
+#if CONFIG_IDF_TARGET_ESP32
+        err = touch_pad_config(s_touch_pads[i], 0);
+#else
         err = touch_pad_config(s_touch_pads[i]);
+#endif
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "touch_pad_config(GPIO%d) failed: %s",
-                     (int)s_touch_pads[i], esp_err_to_name(err));
+                     s_touch_gpios[i], esp_err_to_name(err));
             return -1;
         }
     }
+#if !CONFIG_IDF_TARGET_ESP32
     touch_pad_set_fsm_mode(TOUCH_FSM_MODE_TIMER);
     touch_pad_fsm_start();
-    ESP_LOGI(TAG, "touch ready: L=GPIO4 M=GPIO5 R=GPIO6 (poll %dms, %d%%)",
-             TOUCH_POLL_MS, TOUCH_ACTIVE_PCT);
+#endif
+    ESP_LOGI(TAG, "touch ready: L=GPIO%d M=GPIO%d R=GPIO%d (poll %dms, down=%d%%, up<%d%%)",
+             TOUCH_GPIO_LEFT, TOUCH_GPIO_MIDDLE, TOUCH_GPIO_RIGHT,
+             TOUCH_POLL_MS, TOUCH_ACTIVE_PCT, TOUCH_RELEASE_PCT);
     xTaskCreate(touch_task, "sys_touch", 4096, NULL, 2, NULL);
     return 0;
 }
@@ -5157,7 +5246,7 @@ static void print_help(void)
     printf("   back=b -> reply \"sa:<idx> over\" after times\n");
     printf("pl:anim,<n> | pl:img,<n> | pl:ui,<n>       preload resource\n");
     printf("ul:anim,<n> | ul:img,<n> | ul:ui,<n> | ul:all   unload (incl. ml)\n");
-    printf("cn:ram -> bk:ram,<pct> | cn:esp -> bk:esp\n");
+    printf("cn:ram -> bk:ram,<pct> | cn:esp -> bk:esp | cn:touch -> touch readings\n");
     printf("cn:sdr -> bk:vsd (selective, keep files) | cn:sdd -> bk:sdv\n");
     printf("  fw:<relpath>,<size>[,crc32] (pc sends bytes) | md:<reldir>\n");
     printf("su:<idx>[,<lv>] show UI (lv 0=below anim / 1=above)\n");
@@ -5406,6 +5495,10 @@ static void handle_line(char *line)
             sys_cmd_t cmd = { .type = SYS_CMD_RAM };
             queue_cmd(&cmd);
             ESP_LOGI(TAG, "cmd: cn:ram");
+            return;
+        }
+        if (ascii_ieq(arg, "touch")) {
+            touch_report();
             return;
         }
         if (ascii_ieq(arg, "sdr")) {
@@ -6092,15 +6185,19 @@ void app_main(void)
 
     bool uart_ok = uart_input_init();
 
-    printf("\n\n===== ESP32-S3 desk pet config-driven system =====\n");
+    printf("\n\n===== " CONFIG_IDF_TARGET " PlugPet =====\n");
     printf("LCD  : ST7789 240x240 SCLK=%d MOSI=%d CS=%d DC=%d RST=%d BL=%d\n",
            LCD_PIN_SCLK, LCD_PIN_MOSI, LCD_PIN_CS, LCD_PIN_DC, LCD_PIN_RST, LCD_PIN_BL);
+#if BOARD_HAS_SDMMC
     printf("SD   : SDIO %d-bit CLK=%d CMD=%d D0=%d D1=%d D2=%d D3=%d @%d kHz\n",
            SD_SDIO_WIDTH, SD_PIN_CLK, SD_PIN_CMD, SD_PIN_D0, SD_PIN_D1,
            SD_PIN_D2, SD_PIN_D3, SD_SDIO_FREQ_KHZ);
+#else
+    printf("DATA : internal Flash\n");
+#endif
     printf("CFG  : " CFG_PATH " (read at boot; send sr to reload)\n");
     printf("CMD  : sa | sa:stop | sa:list | pl | ul | su | ml | ef | cn:ram/rtc | sr\n");
-    printf("       cn:sdr/sdd (SD hot update)\n");
+    printf("       cn:sdr/sdd (UART resource update: SD or internal Flash)\n");
     printf("==================================================\n\n");
 
     if (display_init() == ESP_OK) {
@@ -6111,9 +6208,9 @@ void app_main(void)
     }
 
     if (sd_mount()) {
-        ESP_LOGI(TAG, "SD init OK");
+        ESP_LOGI(TAG, "Resource storage ready");
     } else {
-        ESP_LOGW(TAG, "SD init FAILED (render task will retry)");
+        ESP_LOGW(TAG, "Resource storage unavailable (render task will retry)");
     }
 
     if (uart_ok) {

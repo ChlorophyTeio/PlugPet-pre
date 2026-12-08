@@ -14,6 +14,8 @@
 
 ---
 
+构建验证、已知问题和修改优先级见[项目检查](document/项目检查.md)。
+
 ## 插件化架构
 
 ```
@@ -76,12 +78,14 @@ M 的一个模式输出口只连接一个 R，一个 R 可被多个 M 连接；�
 
 ```
 PlugPet/
-├─ ESP_drive/                 ESP32-S3 固件（ESP-IDF 工程）
+├─ ESP_drive/                 ESP32-S3 固件（在 VS Code 中打开此目录）
+│  ├─ platformio.ini          PlatformIO 开发板、工具链与串口设置
+│  ├─ boards/plugpet_n16r8.json  N16R8 板型定义
+│  ├─ sdkconfig.defaults      Flash、PSRAM、LVGL 等 ESP-IDF 配置
+│  ├─ partitions.csv          Flash 分区表
 │  ├─ main/main.c             显示 / 配置 / 动画缓存 / LVGL / 串口 / 事件
+│  ├─ main/board_pins.h       屏幕、SD 卡和触摸引脚
 │  ├─ main/idf_component.yml  LVGL 依赖
-│  ├─ build.bat               编译（cmd.exe）
-│  ├─ flash.bat               烧录（默认 COM6）
-│  ├─ monitor.bat             串口监视
 │  └─ README.md               固件详细文档
 │
 ├─ PC_Monitor/                M/R 插件宿主（Win32 控制台）
@@ -108,7 +112,7 @@ PlugPet/
 │  ├─ img2esp.py              图片/帧序列 → .espimg
 │  ├─ gif2img.py              GIF → 逐帧 PNG
 │  ├─ sprite2img.py           精灵表切帧
-│  ├─ DL_SD.bat / .ps1        SD 卡选择性热更新（源目录 release\sdcard）
+│  ├─ DL_SD.bat / .ps1        串口同步资源到 TF 卡或 Flash（源目录 release\sdcard）
 │  └─ UI_scan.bat / .ps1      UI 界面内存扫描
 │
 ├─ assets/                    动画素材工程（GIF / 拆帧）
@@ -132,22 +136,34 @@ PlugPet/
 
 ### 1. 烧录固件
 
-ESP-IDF **v5.4.4**，target `esp32s3`。ESP-IDF 不支持 Git Bash，必须在
-`cmd.exe` 中执行：
+1. 在 VS Code 安装 **PlatformIO IDE** 扩展，用 **打开文件夹**打开 `ESP_drive/`。
+2. 在 PlatformIO 的 **Project Tasks → esp32s3_n16r8** 选择 **Build**。首次编译会下载 ESP-IDF、工具链和 LVGL。
+3. 用 USB 连接开发板，关闭占用 COM 口的上位机或串口工具，选择 **Upload** 烧录，再用 **Monitor** 查看日志（115200）。
 
-```bat
-cd ESP_drive
-build.bat            :: 首次会自动 set-target esp32s3
-flash.bat            :: 默认 COM6，可写 flash.bat COM7
-monitor.bat
+也可以在 `ESP_drive/` 的 PlatformIO 终端运行。把 `COM7` 替换成实际端口。
+
+```sh
+pio run
+pio device list
+pio run -t upload --upload-port COM7
+pio device monitor --port COM7
 ```
 
-`.bat` 内的 `IDF_PATH` / `IDF_TOOLS_PATH` / `IDF_PYTHON_ENV_PATH` 按本机
-安装位置修改（换机器时改这三个文件）。
+CH340N 板若无法自动进入下载模式，按住 **BOOT**，按一下 **RESET**，松开 **BOOT** 后再上传。原生 ESP-IDF 的编译方式和产物位置见 [固件文档](ESP_drive/README.md#编译--烧录--监视)。
 
-### 2. 准备 SD 卡
+临时使用普通 ESP32-WROOM-32 时，选 **esp32_wroom32**。该环境使用独立 pinout 和轻量资源，接线与测试见 [WROOM-32 说明](ESP_drive/README.md#临时使用-esp32-wroom-32)。
 
-把 `release/sdcard/` 的内容原样复制到 SD 卡根目录：
+### 2. 准备设备资源
+
+没有 TF 卡时，从 VS Code 用 **Upload** 烧录一次新固件和分区表。设备会挂载板载 Flash 中的 12 MiB 资源分区。重启并关闭串口监视后，在仓库根目录运行：
+
+```bat
+utils\DL_SD.bat COM7 -Full
+```
+
+把 `COM7` 换成 CH340N 的实际端口。首次同步约需 8 分钟，随后设备会重新加载配置。以后更新同一台设备可省略 `-Full`，切换介质或设备后再次使用 `-Full`。
+
+插有可挂载的 FAT32 TF 卡时，固件优先使用 TF 卡。可直接把 `release/sdcard/` 的内容复制到卡根目录：
 
 ```
 /config.txt
@@ -194,8 +210,8 @@ UartAssist 等占用时打印 `cannot open` 但继续运行。
 release\PC_Assistant.exe
 ```
 
-首次进入先点 **加载ESP32配置 → 加载配置**（或 **重置配置** 生成模板），
-之后六个功能页才可用。助手始终读写自身目录下的 `sdcard\`，改完再用
+首次进入先点 **工作区 → 加载配置**。也可以直接打开 **联调检查**查看
+所需文件和串口状态。助手读写程序目录下的 `sdcard\`，改完再用
 `DL_SD.bat` 同步到设备。
 
 ### 5. 从源码构建
@@ -299,12 +315,12 @@ GIF / 图片序列导出，可直接生成 `.espimg` 并写入 `config.txt`。
 
 | 页面 | 能力 |
 |---|---|
-| **加载ESP32配置** | 解析 `release/sdcard/config.txt`，统计动画/UI/图片/字体；或重置出基础模板 |
+| **工作区** | 加载 `release/sdcard/config.txt`，查看动画、界面与触摸事件的数量，打开工作目录 |
 | **动画助手** | 按 240×240 等比预览、悬停首帧、改间隔保存、删除动画；GIF / 图片序列导出 `.espimg` 并追加 `[anim:X]` |
-| **UI预览** | 用 GDI+ 渲染 `ui/*.txt` 的全部控件，重载 / 删除界面 |
-| **用户事件配置** | 13 个事件的 D/U/B/O 指令编辑，预览框按钮模拟真实触摸链路 |
-| **监控助手配置** | M/R 节点图形化连线、插件配置、直接运行插件、行为激活设置、ESP32 自动连接与 `ml` 真机测试 |
-| **全量测试** | 占位，后续接入串口回环 / UI 扫描 / SD 热更新 / PSRAM 测试 |
+| **UI 预览** | 用 GDI+ 渲染 `ui/*.txt` 的控件，重载或删除界面 |
+| **触摸事件** | 编辑 13 个事件的 D/U/B/O 指令，通过预览框按钮模拟触摸 |
+| **监控助手** | M/R 节点图形化连线、插件配置和运行、行为激活设置、ESP32 自动连接与 `ml` 真机测试 |
+| **联调检查** | 检查配置文件和资源引用，查看监控配置与当前串口连接 |
 
 此外侧栏底部有常驻 **指令编辑器**，可按协议生成 `sa` / `ml` / `su` /
 `pl` / `ul` / `cn` 等指令，复制或绑定到用户事件。
@@ -360,7 +376,7 @@ GIF / 图片序列导出，可直接生成 `.espimg` 并写入 `config.txt`。
 | 17 / 18 / 21 / 14 | D0 / D1 / D2 / D3 | SD 卡 SDIO 4-bit |
 | 4 / 5 / 6 | TOUCH1 / 2 / 3 | 电容触摸（左 / 中 / 右） |
 
-- 固件环境：ESP-IDF v5.4.4，240 MHz，factory 分区 0xFF0000
+- 固件环境：PlatformIO 使用 ESP-IDF v5.4.2，原生构建使用 v5.4.4。CPU 240 MHz，应用分区 4032 KiB，Flash 资源分区 12 MiB。
 - SDIO 使用 FAT32（不支持 exFAT），挂载失败不会自动格式化
 - 串口 UART0 115200 8N1；烧录时注意关闭占用 COM 口的串口助手
 
