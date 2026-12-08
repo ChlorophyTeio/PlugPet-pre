@@ -332,6 +332,27 @@ void animtools_sanitize_name(const wchar_t *src, char *out, size_t cap)
         }
 }
 
+static void find_project_dir(const wchar_t *exe_dir)
+{
+        wchar_t dir[MAX_PATH];
+        wchar_t script[MAX_PATH];
+        wchar_t *separator;
+
+        swprintf(dir, MAX_PATH, L"%ls", exe_dir);
+        do {
+                if (swprintf(script, MAX_PATH, L"%ls\\utils\\img2esp.py", dir) >= 0 &&
+                    GetFileAttributesW(script) != INVALID_FILE_ATTRIBUTES) {
+                        swprintf(g_repo, MAX_PATH, L"%ls", dir);
+                        return;
+                }
+                separator = wcsrchr(dir, L'\\');
+                if (separator) {
+                        *separator = L'\0';
+                }
+        } while (separator && wcslen(dir) > 2);
+        swprintf(g_repo, MAX_PATH, L"%ls", exe_dir);
+}
+
 bool animtools_init(const wchar_t *exe_dir, char *err, size_t cap)
 {
         wchar_t p[MAX_PATH];
@@ -339,14 +360,7 @@ bool animtools_init(const wchar_t *exe_dir, char *err, size_t cap)
         wcsncpy(g_exe_dir, exe_dir, MAX_PATH - 1);
         g_exe_dir[MAX_PATH - 1] = L'\0';
 
-        {
-                wchar_t full[MAX_PATH];
-                swprintf(g_repo, MAX_PATH, L"%ls\\..\\..", exe_dir);
-                if (GetFullPathNameW(g_repo, MAX_PATH, full, NULL) > 0) {
-                        wcsncpy(g_repo, full, MAX_PATH - 1);
-                        g_repo[MAX_PATH - 1] = L'\0';
-                }
-        }
+        find_project_dir(exe_dir);
         swprintf(g_python, MAX_PATH, L"%ls\\.venv\\Scripts\\python.exe",
                  g_repo);
         swprintf(g_gif2img, MAX_PATH, L"%ls\\utils\\gif2img.py", g_repo);

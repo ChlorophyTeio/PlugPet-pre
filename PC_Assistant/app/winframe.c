@@ -100,6 +100,9 @@ static LRESULT CALLBACK frame_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
                 int border = resize_border(hwnd);
                 bool left, right, top, bottom;
 
+                if (IsZoomed(hwnd)) {
+                        return HTCLIENT;
+                }
                 pt.x = GET_X_LPARAM(lparam);
                 pt.y = GET_Y_LPARAM(lparam);
                 GetWindowRect(hwnd, &rc);
@@ -137,12 +140,18 @@ static LRESULT CALLBACK frame_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
                 return TRUE;
         case WM_GETMINMAXINFO: {
                 MINMAXINFO *info = (MINMAXINFO *)lparam;
+                MONITORINFO monitor = { sizeof(monitor) };
                 UINT dpi = window_dpi(hwnd);
 
-                /* 布局最小尺寸：侧栏 286 + 页面 300 画布 + 230 列表 + 边距。
-                 * 小于这个尺寸时控件会被窗口裁掉，宁可限制缩放。 */
                 info->ptMinTrackSize.x = (LONG)MulDiv(920, dpi, 96);
                 info->ptMinTrackSize.y = (LONG)MulDiv(640, dpi, 96);
+                if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                                    &monitor)) {
+                        info->ptMaxPosition.x = monitor.rcWork.left - monitor.rcMonitor.left;
+                        info->ptMaxPosition.y = monitor.rcWork.top - monitor.rcMonitor.top;
+                        info->ptMaxSize.x = monitor.rcWork.right - monitor.rcWork.left;
+                        info->ptMaxSize.y = monitor.rcWork.bottom - monitor.rcWork.top;
+                }
                 return 0;
         }
         default:
@@ -225,6 +234,15 @@ void app_window_minimize(void)
 
         if (hwnd) {
                 PostMessageW(hwnd, WM_SYSCOMMAND, SC_MINIMIZE, 0);
+        }
+}
+
+void app_window_toggle_maximize(void)
+{
+        HWND hwnd = app_window_hwnd();
+
+        if (hwnd) {
+                ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
         }
 }
 
