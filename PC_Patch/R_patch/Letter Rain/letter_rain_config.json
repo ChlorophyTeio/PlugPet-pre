@@ -1,0 +1,8 @@
+{
+  "slot_count": 32,
+  "fall_min_ms": 1800,
+  "fall_max_ms": 3200,
+  "fall_distance": 320,
+  "margin_ms": 120,
+  "layer": 1
+}

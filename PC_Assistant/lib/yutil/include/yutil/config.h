@@ -1,0 +1,6 @@
+#ifndef YUTIL_INCLUDE_CONFIG_H
+#define YUTIL_INCLUDE_CONFIG_H
+
+#define YUTIL_STATIC_BUILD 1
+
+#endif

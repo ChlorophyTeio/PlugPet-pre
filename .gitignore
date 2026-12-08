@@ -1,0 +1,51 @@
+# =============================================================
+# ESP_desk — 根目录 .gitignore
+# 只提交源码 / 配置 / SD 素材；构建产物、依赖缓存、本机临时文件一律忽略。
+# =============================================================
+
+# ---------- 操作系统 ----------
+.DS_Store
+Thumbs.db
+desktop.ini
+*~
+
+# ---------- Python 虚拟环境 / 缓存 ----------
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+
+# ---------- ESP_drive（ESP-IDF 固件工程）----------
+# 编译产物，可用 build.bat 重新生成
+ESP_drive/build/
+# 组件管理器按 main/idf_component.yml + dependencies.lock 自动下载
+ESP_drive/managed_components/
+# 由 sdkconfig.defaults 生成
+ESP_drive/sdkconfig
+ESP_drive/sdkconfig.old
+assets/output
+
+# ---------- PC_Assistant（LCUI 开发助手）----------
+# CMake 构建目录与导出的 exe
+PC_Assistant/build/
+PC_Assistant/release/
+
+# ---------- PC_Monitor（M/R 插件宿主）----------
+PC_Monitor/main.exe
+PC_Monitor/obj/
+
+# ---------- PC_Patch（插件源码，编译产物）----------
+PC_Patch/**/obj/
+PC_Patch/**/*.dll
+
+
+# ---------- 本地调试 / 临时目录 ----------
+temp/
+CLAUDE.md
+
+# ---------- IDE 配置（含本机绝对路径）----------
+.vscode/
+
+# ---------- PC 侧本地状态 ----------
+# DL_SD 记录“设备上已传输文件”的清单，与具体 SD 卡绑定
+utils/.dl_sd_manifest.txt

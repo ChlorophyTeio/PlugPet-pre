@@ -1,0 +1,11 @@
+{
+  "typing_min_keys": 3,
+  "typing_window_ms": 5000,
+  "typing_prob": 88,
+  "game_prob": 95,
+  "watch_prob": 40,
+  "browse_prob": 75,
+  "browse_exe": "chrome.exe,msedge.exe,firefox.exe,iexplore.exe,brave.exe,opera.exe",
+  "watch_exe": "vlc.exe,potplayermini64.exe,potplayermini.exe,mpc-hc64.exe,mpv.exe",
+  "game_exe": ""
+}

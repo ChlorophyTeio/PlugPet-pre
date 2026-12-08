@@ -1,0 +1,26 @@
+﻿/*
+ * include/LCUI/widgets.h
+ *
+ * Copyright (c) 2023-2026, Liu Chao <hello@lcui.dev> All rights reserved.
+ *
+ * SPDX-License-Identifier: MIT
+ *
+ * This file is part of LCUI, distributed under the MIT License found
+ * in the LICENSE.TXT file in the root directory of this source tree.
+ */
+
+#include "widgets/text.h"
+#include "widgets/button.h"
+#include "widgets/anchor.h"
+#include "widgets/canvas.h"
+#include "widgets/progress.h"
+#include "widgets/scrollarea.h"
+#include "widgets/scrollbar.h"
+#include "widgets/select.h"
+#include "widgets/portal.h"
+#include "widgets/textinput.h"
+#include "widgets/textcaret.h"
+#include "widgets/label.h"
+#include "widgets/checkbox.h"
+#include "widgets/radio_group.h"
+#include "widgets/field.h"

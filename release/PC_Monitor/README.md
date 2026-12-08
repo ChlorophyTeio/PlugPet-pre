@@ -1,0 +1,82 @@
+# E_Mon — PC_Monitor 测试发布版
+
+每个插件独立一个目录，DLL 与 `<name>_config.json` 放在一起：
+
+```
+test/E_Mon/
+  main.exe
+  config.json                       分析周期/冷却/模式绑定
+  M_patch/
+    activity/
+      m_activity.dll                打字/浏览/游戏/观影概率
+      activity_config.json
+    watching/
+      m_watching.dll                全屏播放识别
+      watching_config.json
+  R_patch/
+    letter_rain/
+      letter_rain.dll               打字字母雨
+      letter_rain_config.json
+    coin_rain/
+      coin_rain.dll                 金币字母雨
+      coin_rain_config.json
+```
+
+宿主优先读取 **DLL 同目录** 的 `<name>_config.json`，其次才是 `main.exe`
+同目录（兼容旧结构）。
+
+## 运行
+
+```bat
+cd test\E_Mon
+main.exe                  :: 常驻；Ctrl+C 退出
+main.exe --plugin-selftest
+main.exe --demo HELLO     :: 真机联调：注入按键
+main.exe --demo-watch     :: 真机联调：强制全屏观影 → 金币雨
+```
+
+## 行为
+
+- 每 `analysis_interval_ms`（5s）所有 M 插件并行分析一次：
+  - `activity` 报告 typing / browsing / game / watching 的概率；
+  - `watching` 检查前台是否全屏，报告 watching 概率。
+- 宿主取概率最高（≥ 50）的模式，启用绑定 R，然后进入该 M 的
+  `cooldown_ms`（10s）冷却；冷却期间 R 继续执行。
+- 当前绑定：
+
+```json
+"bindings": {
+  "typing":   [ "letter_rain" ],
+  "watching": [ "coin_rain" ],
+  "browsing": [], "game": [], "always": []
+}
+```
+
+- 打字 → Letter Rain 掉落字母；
+- 全屏播放 → Coin Rain 掉落金色圆形白字金币，每颗 lv 随机 0/1；
+- 金币默认 `slot_count=16`、`spawn_interval_ms=500`；屏幕卡顿时继续调大
+  `spawn_interval_ms` 或调小 `slot_count`（都在 `coin_rain_config.json`）。
+- 冷却后若没有新的高概率行为，当前 R 被停用并清理屏幕。
+
+## 自检
+
+```bat
+main.exe --plugin-selftest
+```
+
+期望包含：
+
+```
+[plugins] M:activity ... / M:watching ... / R:letter_rain ... / R:coin_rain ...
+[analysis] winner M:activity mode=typing prob=91 -> switch cooldown=10000ms
+[analysis] no mode >= 50 (best -1), stop current R
+[analysis] winner M:watching mode=watching prob=60 -> switch cooldown=10000ms
+[plugin-selftest] M=2 R=2 bindings=2 captured=10 letter=1 coin=6 kill=3
+plugin-selftest: PASS
+```
+
+## 修改
+
+- 改 `config.json` 或插件目录内的 `*_config.json`：运行中 2 秒内自动重载；
+- 改插件源码：在仓库根目录运行 `build_release.bat` 重新装配；
+- 串口被 UartAssist 等占用时宿主打印 `cannot open` 并继续运行。

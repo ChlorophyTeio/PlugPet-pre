@@ -1,0 +1,21 @@
+# test\E_Ass — PC_Assistant 发布目录
+
+```
+E_Ass/
+  PC_Assistant.exe      由 PC_Assistant\build.bat 生成并复制
+  pcassistant.ini       上次文件选择目录（自动生成，可删除）
+  sdcard/               工具读写的工作副本（config.txt + anim/img/ui/fonts/sys）
+  preview/              运行时把 .espimg 转成的 BMP 预览缓存（可随时清空）
+```
+
+## 使用
+
+1. 双击 `PC_Assistant.exe`（工作目录即本目录）。
+2. 左侧 **加载ESP32配置** → **加载配置**（或 **重置配置** 生成基础模板）。
+3. **动画助手** 中预览、调整间隔、保存；或在 **动画制作** 里从 GIF/精灵图
+   导出新的 `.espimg` 并写入 `sdcard\config.txt`。
+4. **UI预览** 中预览 `sdcard\ui\*.txt`；**重置** 重读 config 并刷新，
+   **删除** 会移除 `[ui:X]` 段（描述文件无其它引用时一并删除）。
+5. 完成后把 `sdcard\` 内容同步到设备（仓库根目录 `utils\DL_SD.bat`，默认 COM6）。
+
+> 工具的“重置配置”会删除本目录的 `sdcard\` 并重建基础模板，请确认无重要文件。

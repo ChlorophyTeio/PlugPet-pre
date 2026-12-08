@@ -1,0 +1,56 @@
+{
+  "version": 3,
+  "analysis_interval_ms": 5000,
+  "min_probability": 50,
+  "monitors": [
+    {
+      "name": "activity",
+      "dll": "M_patch\\activity\\m_activity.dll",
+      "enabled": true,
+      "persist": false,
+      "cooldown_ms": 10000,
+      "config": {}
+    },
+    {
+      "name": "watching",
+      "dll": "M_patch\\watching\\m_watching.dll",
+      "enabled": true,
+      "persist": true,
+      "cooldown_ms": 10000,
+      "config": {}
+    }
+  ],
+  "executors": [
+    {
+      "name": "letter_rain",
+      "dll": "R_patch\\letter_rain\\letter_rain.dll",
+      "enabled": true,
+      "config": {}
+    },
+    {
+      "name": "coin_rain",
+      "dll": "R_patch\\coin_rain\\coin_rain.dll",
+      "enabled": true,
+      "config": {}
+    }
+  ],
+  "bindings": {
+    "typing": ["letter_rain"],
+    "browsing": [],
+    "game": [],
+    "watching": ["coin_rain"],
+    "always": []
+  },
+  "links": [
+    {"monitor": "activity", "mode": "typing", "exec": "letter_rain"},
+    {"monitor": "watching", "mode": "watching", "exec": "coin_rain"}
+  ],
+  "behaviors": {
+    "activity": [
+      { "type": "serial", "cmd": "sa:0,44,72,,0,," }
+    ],
+    "watching": [
+      { "type": "serial", "cmd": "sa:5,52,69,,0,," }
+    ]
+  }
+}

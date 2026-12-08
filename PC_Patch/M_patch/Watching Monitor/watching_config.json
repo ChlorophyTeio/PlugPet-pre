@@ -1,0 +1,7 @@
+{
+  "prob_player": 95,
+  "prob_browser": 80,
+  "prob_fullscreen": 60,
+  "watch_exe": "vlc.exe,potplayermini64.exe,potplayermini.exe,mpc-hc64.exe,mpc-hc.exe,mpv.exe",
+  "browser_exe": "chrome.exe,msedge.exe,firefox.exe,iexplore.exe,brave.exe,opera.exe"
+}

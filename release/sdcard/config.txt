@@ -1,0 +1,168 @@
+# ESP_desk system config (v2)
+# 规范见 document/功能指令表.xlsx
+# 上电时读取；修改后发送 sr 热重载，无需重新编译。
+# 热更新：utils\DL_SD.bat 只做选择性替换（.dl_sd_manifest.txt 记录），不清空 SD、无需拔卡。
+# 所有路径相对于 SD 卡根目录；# 或 ; 开头为注释。
+
+[system]
+bg=000000
+# 屏幕镜像：x / y / xy；留空则不镜像
+mirror=
+
+# ------------------------------------------------------------------
+# 用户事件 [event]（规范见 xlsx“用户事件”）
+#   三个触摸 IO 暂定 GPIO4/5/6 = 左/中/右按键。
+#   D=按下、U=抬起；每个事件是若干串口指令，用 [..],[..] 列出；
+#   示例里的 "pl,anim,5"、"su,1,1" 与 "pl:anim,5"、"su:1,1" 等价。
+#   B 必须等到“已抬起 + D/U 的 back 都完成”后才执行；只有 D 或只有 U
+#   带 back 时只等那一个；都没有则抬起即 B。
+#   O=B 完成后执行。按下期间只执行 D，不会执行 U/B/O。
+#   upSD：SD 热更新完成（cn:sdd 重载配置后）触发。
+# 每个事件最多 4 条动作。
+# ------------------------------------------------------------------
+
+[event]
+touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
+touchLU=
+touchLB=[sa:1,6,70,x,2,,,b],[pl:anim,2]
+touchLO=[sa:2,70,70,,2,,,b],[ul:n,anim,2]
+touchMD=[pl,anim,5]
+touchMU=[sa:5,70,70,,6,,,b],[ul:n,anim,5]
+touchMB=[pl:anim,2]
+touchMO=[sa:2,70,70,,,0],[ul:n,anim,2]
+touchRD=[sa:1,6,70,,2,,,b],[ul:all]
+touchRU=
+touchRB=[su,1,1]
+touchRO=[ul:n,ui,1]
+upSD=
+
+# ------------------------------------------------------------------
+# 常驻加载：[always] 的 lab 列出初始化后就加载、且不会被 ul 卸载的
+# 资源。格式 <class>:<num>，多项用逗号分隔；class = anim / img / ui
+# 常驻资源在画面切换、用户交互时无需读 SD，切换零停顿。
+# ------------------------------------------------------------------
+
+[always]
+# fly / look 常驻（对应 xlsx 示例）；anim:0(idle) 故意不常驻，
+# 便于测试 pl:anim,0 预加载 / ul:anim,0 卸载 / cn:ram 占用变化
+lab=anim:1
+
+# ------------------------------------------------------------------
+# 动画：[anim:X] 对应串口 sa:X
+# 帧文件：/sdcard/<dir>/<dir最后一级>_<n>.espimg（format=1：RGB565+alpha）
+# x/y 省略时居中；w/h 省略或为 0 时使用图片原始尺寸
+# t = 每帧毫秒；播放次数/停止/返回由 sa 指令控制
+# 帧尺寸/t 来自 anim_prj/Neco_Arc/<name>/w*h*t.txt
+# ------------------------------------------------------------------
+
+[anim:0]
+name=idle
+dir=anim/neco_idle
+frames=10
+w=144
+h=163
+t=100
+
+[anim:1]
+name=fly
+dir=anim/neco_fly
+frames=8
+w=214
+h=88
+t=30
+
+[anim:2]
+name=look
+dir=anim/neco_look
+frames=7
+w=95
+h=158
+t=110
+
+[anim:3]
+name=anger
+dir=anim/neco_anger
+frames=21
+w=193
+h=172
+t=61
+
+[anim:4]
+name=dance
+dir=anim/neco_dance
+frames=22
+w=152
+h=160
+t=100
+
+[anim:5]
+name=happy
+dir=anim/neco_happy
+frames=2
+w=115
+h=165
+t=100
+
+[anim:6]
+name=run
+dir=anim/neco_run
+frames=4
+w=130
+h=149
+t=30
+
+# ------------------------------------------------------------------
+# 静态图片（LVGL lv_img）：dir 可写 .espimg 文件，或写目录
+# 写目录时自动查找 /sdcard/<dir>/<name>.espimg
+# ------------------------------------------------------------------
+
+# [img:0]
+# name=logo
+# dir=images/logo.espimg
+# x=0
+# y=0
+# w=240
+# h=40
+
+# ------------------------------------------------------------------
+# UI 界面（不需要坐标/尺寸，描述型界面固定整屏 240x240）：
+#   dir=ui/<name>.txt 描述型界面，默认隐藏；su:X 或 su:X,<lv> 显示
+#   lv=0              默认图层：0 = 动图下面（默认），1 = 动图上面
+#   串口 su:<X>,<lv>  可临时覆盖本文件的 lv
+#   当前：0 clock / 1 sysinfo / 2 widgets / 3 text / 4 flow / 5 images / 6 shapes
+# ------------------------------------------------------------------
+
+[ui:0]
+name=clock
+dir=ui/clock.txt
+lv=1
+
+[ui:1]
+name=sysinfo
+dir=ui/sysinfo.txt
+lv=0
+
+[ui:2]
+name=widgets
+dir=ui/widgets.txt
+lv=1
+
+[ui:3]
+name=text
+dir=ui/text.txt
+lv=1
+
+[ui:4]
+name=flow
+dir=ui/flow.txt
+lv=1
+
+[ui:5]
+name=images
+dir=ui/images.txt
+lv=1
+
+[ui:6]
+name=shapes
+dir=ui/shapes.txt
+lv=1

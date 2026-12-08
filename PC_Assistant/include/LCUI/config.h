@@ -1,0 +1,7 @@
+#ifndef LCUI_INCLUDE_CONFIG_H
+#define LCUI_INCLUDE_CONFIG_H
+
+#define PACKAGE_VERSION "3.0.0-a"
+#define LCUI_STATIC_BUILD 1
+
+#endif

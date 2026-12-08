@@ -1,0 +1,42 @@
+{
+  "version": 3,
+  "analysis_interval_ms": 5000,
+  "min_probability": 50,
+  "monitors": [
+    {
+      "name": "activity",
+      "dll": "..\\PC_Patch\\M_patch\\Activity Monitor\\m_activity.dll",
+      "enabled": true,
+      "cooldown_ms": 10000,
+      "config": {}
+    },
+    {
+      "name": "watching",
+      "dll": "..\\PC_Patch\\M_patch\\Watching Monitor\\m_watching.dll",
+      "enabled": true,
+      "cooldown_ms": 10000,
+      "config": {}
+    }
+  ],
+  "executors": [
+    {
+      "name": "letter_rain",
+      "dll": "..\\PC_Patch\\R_patch\\Letter Rain\\letter_rain.dll",
+      "enabled": true,
+      "config": {}
+    },
+    {
+      "name": "coin_rain",
+      "dll": "..\\PC_Patch\\R_patch\\Coin Rain\\coin_rain.dll",
+      "enabled": true,
+      "config": {}
+    }
+  ],
+  "bindings": {
+    "typing": [ "letter_rain" ],
+    "browsing": [],
+    "game": [],
+    "watching": [ "coin_rain" ],
+    "always": []
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "slot_count": 16,
+  "spawn_interval_ms": 500,
+  "fall_min_ms": 2200,
+  "fall_max_ms": 3600,
+  "fall_distance": 320,
+  "size": 42,
+  "font": 24,
+  "margin_ms": 120
+}

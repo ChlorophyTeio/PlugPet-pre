@@ -1,0 +1,210 @@
+# PC_Monitor — ESP32 上位机（常驻 M/R 插件宿主）
+
+Win32 控制台程序：全局键盘监听 + 串口绑定 + **M/R 插件宿主**。
+常驻运行；插件由 `main.exe` 同目录的 `config.json` 加载，支持每个插件
+独立的 `<name>_config.json` 动态配置。
+
+- **M（监控型）**：每隔 `analysis_interval_ms`（默认 5s）在独立线程中
+  **并行**分析用户行为，报告 `typing` / `browsing` / `game` / `watching`
+  的概率；
+- **R（执行型）**：宿主取概率最高（≥ `min_probability`）的模式，启用
+  `bindings` 绑定的 R 插件；然后进入该 M 插件的 `cooldown_ms`（默认 10s）
+  冷却。冷却期间不分析、不切换，已启用的 R 继续执行。
+
+发布版位于 `../test/E_Mon/`，由根目录 `build_release.bat` 装配。
+
+## 结构
+
+```
+PC_Monitor/
+  main.cpp                 控制台/生命周期/自检入口
+  inc/                     def.h / plugin_host.h / serial.h
+  src/
+    keyboard.cpp           全局键盘钩子
+    plugin_host.cpp        M/R 加载、并行分析、冷却切换、配置热更新
+    serial_win.cpp         COM 扫描 + 握手 + 事件驱动发送队列
+  config.json              插件与模式绑定
+  main.exe
+```
+
+开发时各插件配置放在插件源码目录（与 DLL 同目录），例如
+`../PC_Patch/M_patch/Activity Monitor/activity_config.json`。
+
+## 分析/切换时序
+
+```
+t=0     启动，M 立即分析一次
+每 5s   M 插件并行 on_analyze -> 概率
+        最高者 >= 50 -> 启用其 bindings 的 R，进入赢家 cooldown_ms 冷却
+冷却中  R 继续 on_key/on_tick；不分析/不切换
+冷却后  新模式 -> 停旧 R、启用新 R
+        无行为 >= 50 -> 停掉当前 R（always 绑定除外）
+```
+
+## 构建 / 运行
+
+在 `PC_Monitor` 目录（cmd.exe）：
+
+```bat
+make                        :: 生成 main.exe
+main.exe                    :: 常驻运行，Ctrl+C 退出
+main.exe --selftest         :: 只测按键翻译
+main.exe --plugin-selftest  :: 并行分析/冷却/切换/金币雨 全链路自检
+main.exe --demo [WORD]      :: 真机联调：注入按键（M→R→串口）
+main.exe --demo-watch       :: 真机联调：强制全屏观影 → Coin Rain
+```
+
+发布版：
+
+```bat
+cd ..
+build_release.bat           :: 编译 4 个插件 + 宿主并复制到 test\E_Mon
+```
+
+## config.json
+
+```json
+{
+  "version": 3,
+  "analysis_interval_ms": 5000,
+  "min_probability": 50,
+  "monitors": [
+    { "name": "activity", "dll": "M_patch\\activity\\m_activity.dll",
+      "enabled": true, "cooldown_ms": 10000, "config": {} },
+    { "name": "watching", "dll": "M_patch\\watching\\m_watching.dll",
+      "enabled": true, "cooldown_ms": 10000, "config": {} }
+  ],
+  "executors": [
+    { "name": "letter_rain", "dll": "R_patch\\letter_rain\\letter_rain.dll",
+      "enabled": true, "config": {} },
+    { "name": "coin_rain", "dll": "R_patch\\coin_rain\\coin_rain.dll",
+      "enabled": true, "config": {} }
+  ],
+  "bindings": {
+    "typing":   [ "letter_rain" ],
+    "watching": [ "coin_rain" ],
+    "browsing": [], "game": [], "always": []
+  },
+  "links": [
+    { "monitor": "activity", "mode": "typing",   "exec": "letter_rain" },
+    { "monitor": "watching", "mode": "watching", "exec": "coin_rain" }
+  ],
+  "behaviors": {
+    "activity": [
+      { "type": "serial", "cmd": "cn:esp" },
+      { "type": "wait_serial", "match": "bk:esp", "timeout_ms": 2000 },
+      { "type": "delay", "ms": 100 }
+    ]
+  }
+}
+```
+
+- **`monitors[].persist`**（PC_Assistant 的“分析失败沿用”开关）：
+  - `true`：该 M 上次激活、本次分析失败，且没有其他 M 达到阈值时，
+    **继续启用它上次的 R**，并持续按分析周期检查其他 M。`behaviors`
+    不受影响，仍在该 M **模式激活时**执行。
+  - `false`（默认）：分析失败按原逻辑停掉 R。
+- **`links`**（PC_Assistant 写入）：按 `(monitor, mode) -> exec` 精确启用 R。
+  存在该字段时宿主优先使用它，而不是全局 `bindings`（`always` 仍生效）。
+  这样一个 M 只连一个 R、一个 R 可被多个 M 连接；旧配置没有 `links`
+  时继续用 `bindings`。
+- **`behaviors`**（PC_Assistant 写入）：M 触发其链接模式后，先按顺序执行：
+  - `serial`：发送 ESP32 串口指令（`cmd`）；
+  - `delay`：等待 `ms`；
+  - `wait_serial`：等待 ESP32 返回包含 `match` 的行（`timeout_ms` 超时后继续）；
+  - `log`：只写宿主日志。
+  全部执行完才启用链接的 R。`wait_serial` 会读取串口 RX（宿主新增
+  `esp32_serial_read_line`），匹配行会打印 `[esp] ...`。
+
+| 字段 | 说明 |
+|---|---|
+| `analysis_interval_ms` | M 分析周期（默认 5000，最小 1000） |
+| `min_probability` | 低于该概率不切换（默认 50） |
+| `monitors[].cooldown_ms` | 该 M 命中后的冷却（默认 10000） |
+| `name` | 日志名；R 的 `name` 是 `bindings` 的键 |
+| `dll` | 相对 `main.exe` 的 DLL 路径 |
+| `enabled` | false = 不加载 |
+| `config` | 内联配置；若存在 `<name>_config.json` 则后者优先 |
+| `persist` | `monitors[]` 可选：分析失败沿用（见下） |
+| `links` | 可选：`[{monitor,mode,exec}]`，按获胜 M+模式精确启用 R；存在时优先于 `bindings` |
+| `behaviors` | 可选：每个 M 的箭头行为（serial/delay/wait_serial/log），在启用 R 前顺序执行 |
+
+- 支持 UTF-8 BOM；标准 JSON，不支持注释。
+- 修改 `config.json` 或任一 `<name>_config.json`，2 秒内热重载。
+- 插件配置热更新调用 `reconfigure()`，不重建串口/插件。
+
+## 插件 ABI（v4）
+
+见 `../PC_Patch/include/plugin_api.h`。
+
+v4 在 `plugin_api` 末尾增加 `manifest`（`display_name` / `description` /
+`kind` / `inputs` / `outputs`），供 PC_Assistant 图形化配置读取端口并仿真；
+宿主本身不强制使用 manifest。
+
+宿主服务：`send_line` / `is_connected` / `now_ms` / `log` /
+`report_probability` / `set_mode`（旧接口）/ `get_foreground` /
+`is_fullscreen` / `get_idle_ms`。
+
+不同 M 的 `on_analyze` 并行（每个 M 一个分析线程/周期）；同一插件的
+`on_key`/`on_analyze`/`on_tick`/`reconfigure` 由宿主串行化。
+
+## 插件独立配置
+
+每个插件一个目录，配置与 DLL 放在一起：
+
+```
+M_patch/activity/activity_config.json
+M_patch/watching/watching_config.json
+R_patch/letter_rain/letter_rain_config.json
+R_patch/coin_rain/coin_rain_config.json
+```
+
+宿主优先读取 **DLL 同目录**的 `<name>_config.json`，找不到再读
+`main.exe` 同目录（兼容旧结构）。文件存在时覆盖 `config.json` 内联
+`config`；文件变化 2 秒内调用 `reconfigure()`；删除后保持最后配置。
+
+## 常驻资源占用
+
+实测（Windows 10，4 个插件，空闲 6 秒）：
+
+| 指标 | 数值 |
+|---|---|
+| CPU 时间 | ~0（分析周期 5s / R tick 100ms） |
+| 工作集 | ~4.7 MB |
+| 私有内存 | ~1.29 MB |
+| 线程 | 6（主/串口写/服务/控制台 drain + 分析线程临时创建） |
+
+低占用设计：
+
+- 串口写线程事件驱动，固定 96×192B 队列；
+- 服务线程按最近事件等待：R tick、下一次分析、2s 配置检查；
+- M 分析线程只在 5s 周期内短暂创建/销毁；
+- 插件固定数组，无运行期堆分配；线程优先级 `BELOW_NORMAL`。
+
+## 键盘输出规则
+
+| 输入 | 输出 |
+|---|---|
+| 字母 / 数字 / 符号 | 原样打印（同时交给 M/R 插件） |
+| 空格 | 一个空格 |
+| 回车 | 换行 |
+| 退格 / Tab / Esc | `[Backspace]` / `[Tab]` / `[Esc]` |
+| 方向键、Home、End、F1–F24 等 | `[Up]`、`[Home]`、`[F5]` 等 |
+| Ctrl / Alt / Win 组合键 | `[Ctrl+C]`、`[Alt+Tab]`、`[Win+R]` |
+| 单独按 Shift / Ctrl / Alt / Win | 不显示 |
+
+## 串口协议
+
+| 方向 | 报文 | 说明 |
+|---|---|---|
+| PC → ESP | `cn:esp\n` | 握手探测（每 250ms，最多 1.5s） |
+| ESP → PC | `bk:esp\n` | 绑定成功 |
+| PC → ESP | `ml:c,...\n` / `ml:k,<n>\n` | 由 R 插件生成 |
+
+## 已知限制
+
+- **中文输入法**：低级键盘钩子只看到物理按键，拼音字母会被当作打字；
+- **管理员窗口**：普通权限收不到管理员程序窗口的按键；
+- 全屏游戏若未配置 `game_exe`，可能被 Watching 的通用全屏概率 60 命中；
+  建议在 `activity_config.json` 配置游戏 exe（game_prob 95）；
+- 控制台会显示输入内容（包括密码），用完关闭。

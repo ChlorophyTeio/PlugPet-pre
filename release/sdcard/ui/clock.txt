@@ -1,0 +1,96 @@
+# clock.txt — 描述型 UI（config.txt: [ui:0] dir=ui/clock.txt）
+# 参考：img/clock_ui_test.png（420x420 等比缩放到 240x240）
+#
+# 语法
+#   - 每行 key=value；# 或 ; 开头的整行是注释；数值可用十进制或 0x 十六进制
+#   - 段名（不区分大小写）决定创建一个控件，按文件顺序从下到上叠放：
+#       [ui]      容器本身（固定整屏 240x240）
+#       [rect]    圆角矩形（lv_obj）
+#       [label]   文本（lv_label）
+#       [image]   静态图片（lv_img，src 指向 .espimg）
+#       [bar]     进度条（lv_bar）
+#       [arc]     圆弧（lv_arc）
+#       [line]    折线（lv_line）
+#       [button]  按钮（lv_btn，可带文字）
+#   - 通用键：x y w h radius bg bg_opa(0..255|transp) border border_w pad opa hidden
+#   - 文本：text=、font=14|16|20|24|28|32、color=RRGGBB、
+#           align=left|center|right、valign=top|center|bottom、
+#           long=wrap|dot|scroll|circular|clip
+#   - RTC：label 写 rtc=1 时，text 作为 strftime 格式，每秒刷新
+#          （%H 时 %M 分 %S 秒 %Y 年 %m 月 %d 日）
+#   - 图片：src=相对路径、zoom=100..（百分比）
+#   - bar：min= max= value=、bg=轨道色、ind=指示条色
+#   - arc：min= max= value=、bg=、ind=、width=线宽、start_angle= bg_end_angle=
+#   - line：points=x0,y0;x1,y1;...、color=、width=、rounded=0|1
+#   - button：text=、font=、color=、bg=、radius=
+#
+# 显示：上电/`sr` 不创建（按需加载）；`su:0` 显示（图层取 config 的 lv=，或
+#       `su:0,0` 动图下面 / `su:0,1` 动图上面）；`ef:1,rtc` 打开时钟刷新。
+
+[ui]
+bg=1E1E1E
+bg_opa=255
+radius=0
+
+# ---- 时:分:秒（黄） ----
+[rect]
+x=43
+y=40
+w=154
+h=43
+radius=12
+bg=F5E7A9
+
+[label]
+x=43
+y=40
+w=154
+h=43
+font=24
+color=111111
+align=center
+valign=center
+text=%H:%M:%S
+rtc=1
+
+# ---- 时-分（蓝） ----
+[rect]
+x=43
+y=98
+w=154
+h=43
+radius=12
+bg=ABD9F1
+
+[label]
+x=43
+y=98
+w=154
+h=43
+font=24
+color=111111
+align=center
+valign=center
+text=%H-%M
+rtc=1
+
+# ---- 年/月/日（粉） ----
+[rect]
+x=43
+y=153
+w=154
+h=43
+radius=12
+bg=F6C7C7
+
+[label]
+x=43
+y=153
+w=154
+h=43
+font=24
+color=111111
+align=center
+valign=center
+text=%Y/%m/%d
+rtc=1
