@@ -6,6 +6,9 @@
 
 #include <windows.h>
 
+#define APP_MIN_WINDOW_WIDTH 820
+#define APP_MIN_WINDOW_HEIGHT 560
+
 HWND app_window_hwnd(void);
 void app_window_merge_titlebar(void);
 void app_window_get_client_size(int *width, int *height);

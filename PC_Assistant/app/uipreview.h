@@ -24,6 +24,15 @@ bool uipreview_render(const wchar_t *desc_path, const wchar_t *lab,
                       const wchar_t *sdcard, int pixel_size,
                       const wchar_t *out_bmp, char *err, size_t cap);
 
+typedef struct uipreview_meter {
+        int index, min, max, value;
+} uipreview_meter_t;
+
+/* Override one meter in memory for live preview. */
+bool uipreview_render_meter(const wchar_t *desc_path, const wchar_t *sdcard,
+                            int pixel_size, const wchar_t *out_bmp,
+                            const uipreview_meter_t *meter, char *err, size_t cap);
+
 #ifdef __cplusplus
 }
 #endif

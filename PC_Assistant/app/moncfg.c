@@ -5,6 +5,7 @@
  * 写回时输出规范 JSON，内联 config 对象原文保留。
  */
 #include "moncfg.h"
+#include "config_io.h"
 
 #include <windows.h>
 
@@ -49,6 +50,12 @@ static int read_text_w(const wchar_t *path, char *out, size_t cap)
                 return 0;
         }
         n = fread(out, 1, cap - 1, f);
+        if ((n == cap - 1 && fgetc(f) != EOF) || ferror(f) ||
+            memchr(out, '\0', n)) {
+                fclose(f);
+                out[0] = '\0';
+                return 0;
+        }
         fclose(f);
         out[n] = '\0';
         if (n >= 3 && (unsigned char)out[0] == 0xEF &&
@@ -66,7 +73,9 @@ static void u8_to_w(const char *s, wchar_t *out, size_t cap)
         if (s == NULL) {
                 s = "";
         }
-        MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)cap);
+        if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, out, (int)cap)) {
+                out[0] = L'\0';
+        }
         out[cap - 1] = L'\0';
 }
 
@@ -87,20 +96,23 @@ static void make_plugin_path(const moncfg *cfg, const char *rel,
                              wchar_t *out, size_t cap)
 {
         wchar_t wrel[512];
+        wchar_t joined[1024];
+        const wchar_t *path = wrel;
+        DWORD len;
         size_t i;
 
+        out[0] = L'\0';
         u8_to_w(rel, wrel, 512);
+        if (!wrel[0]) return;
         for (i = 0; wrel[i] != L'\0'; i++) {
-                if (wrel[i] == L'/') {
-                        wrel[i] = L'\\';
-                }
+                if (wrel[i] == L'/') wrel[i] = L'\\';
         }
-        if (wrel[0] == L'\\' || (wrel[0] != L'\0' && wrel[1] == L':')) {
-                wcsncpy(out, wrel, cap - 1);
-                out[cap - 1] = L'\0';
-        } else {
-                wjoin(out, cap, cfg->dir, wrel);
+        if (wrel[0] != L'\\' && wrel[1] != L':') {
+                wjoin(joined, 1024, cfg->dir, wrel);
+                path = joined;
         }
+        len = GetFullPathNameW(path, (DWORD)cap, out, NULL);
+        if (len == 0 || len >= cap) out[0] = L'\0';
 }
 
 /* ==================== 轻量 JSON 扫描器 ==================== */
@@ -356,19 +368,63 @@ static const char *json_array_next(const char *item)
 
 typedef const plugin_api *(*plugin_get_api_fn)(void);
 
-static const plugin_api *plugin_api_of(const moncfg_plugin *p)
+static void plugin_close(moncfg_plugin *p)
 {
-        plugin_get_api_fn fn;
+        if (p && p->dll_handle) {
+                FreeLibrary((HMODULE)p->dll_handle);
+                p->dll_handle = NULL;
+        }
+}
 
-        if (p->dll_handle == NULL) {
+static const plugin_api *plugin_open(moncfg_plugin *p, char *error, size_t cap)
+{
+        HMODULE mod;
+        plugin_get_api_fn get_api;
+        const plugin_api *api;
+        const char *role;
+
+        if (!p->dll_path_w[0]) {
+                snprintf(error, cap, "%s", p->dll[0] ? "DLL 路径无效或过长" : "未配置 DLL");
                 return NULL;
         }
-        fn = (plugin_get_api_fn)GetProcAddress((HMODULE)p->dll_handle,
-                                               "plugin_get_api");
-        if (fn == NULL) {
+        mod = LoadLibraryExW(p->dll_path_w, NULL,
+                            LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR |
+                            LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+        if (!mod) {
+                DWORD code = GetLastError();
+                if (!file_exists_w(p->dll_path_w) &&
+                    (code == ERROR_MOD_NOT_FOUND || code == ERROR_FILE_NOT_FOUND ||
+                     code == ERROR_PATH_NOT_FOUND)) {
+                        snprintf(error, cap, "找不到插件 DLL（Win32 %lu）", (unsigned long)code);
+                } else if (code == ERROR_MOD_NOT_FOUND) {
+                        snprintf(error, cap, "缺少 DLL 依赖（Win32 126）。检查插件目录中的 libgcc_s_seh-1.dll 等运行库。");
+                } else if (code == ERROR_BAD_EXE_FORMAT) {
+                        snprintf(error, cap, "DLL 或依赖的架构/格式不兼容（Win32 193）。请与助手架构一致。");
+                } else {
+                        snprintf(error, cap, "DLL 加载失败（Win32 %lu）", (unsigned long)code);
+                }
                 return NULL;
         }
-        return fn();
+        p->dll_handle = mod;
+        get_api = (plugin_get_api_fn)GetProcAddress(mod, "plugin_get_api");
+        api = get_api ? get_api() : NULL;
+        if (!api) {
+                snprintf(error, cap, "%s", get_api ? "plugin_get_api 返回空接口" :
+                         "DLL 未导出 plugin_get_api");
+        } else if (api->api_version != PLUGIN_API_VERSION) {
+                snprintf(error, cap, "插件 ABI v%u，助手需要 v%u",
+                         (unsigned)api->api_version, (unsigned)PLUGIN_API_VERSION);
+        } else {
+                role = api->manifest ? api->manifest->kind : NULL;
+                if (!role || !role[0] ||
+                    (role[0] == p->kind && (role[1] == '\0' || role[1] == ' '))) {
+                        return api;
+                }
+                snprintf(error, cap, "插件 manifest 类型 %.24s 与配置类型 %c 不一致",
+                         role, p->kind);
+        }
+        plugin_close(p);
+        return NULL;
 }
 
 static void copy_port(moncfg_port *dst, const plugin_port_desc *src)
@@ -388,48 +444,20 @@ static void copy_port(moncfg_port *dst, const plugin_port_desc *src)
 
 static void load_plugin_metadata(moncfg_plugin *p)
 {
-        HMODULE mod;
-        const plugin_api *api;
+        const plugin_api *api = plugin_open(p, p->metadata_error,
+                                            sizeof(p->metadata_error));
 
-        p->metadata_ok = 0;
-        p->metadata_error[0] = '\0';
-        p->display_name[0] = '\0';
-        p->description[0] = '\0';
-        p->version[0] = '\0';
-        p->input_count = 0;
-        p->output_count = 0;
-
-        if (p->dll_path_w[0] == L'\0') {
-                snprintf(p->metadata_error, sizeof(p->metadata_error),
-                         "未配置 dll");
-                return;
-        }
-        mod = LoadLibraryW(p->dll_path_w);
-        if (mod == NULL) {
-                snprintf(p->metadata_error, sizeof(p->metadata_error),
-                         "LoadLibrary 失败 (error %lu)", (unsigned long)GetLastError());
-                return;
-        }
-        p->dll_handle = mod;
-        api = plugin_api_of(p);
-        if (api == NULL) {
-                snprintf(p->metadata_error, sizeof(p->metadata_error),
-                         "缺少导出 plugin_get_api");
-                return;
-        }
-        if (api->api_version != PLUGIN_API_VERSION) {
-                snprintf(p->metadata_error, sizeof(p->metadata_error),
-                         "ABI v%u，助手需要 v%u（请重新编译插件）",
-                         (unsigned)api->api_version,
-                         (unsigned)PLUGIN_API_VERSION);
-                return;
-        }
+        if (!api) return;
+        p->api_ready = 1;
+        p->tick_interval_ms = api->on_tick ? api->tick_interval_ms : 0;
+        p->can_reconfigure = api->reconfigure != NULL;
         if (api->version) {
                 strncpy(p->version, api->version, sizeof(p->version) - 1);
         }
         if (api->manifest == NULL) {
                 snprintf(p->metadata_error, sizeof(p->metadata_error),
-                         "插件未提供 manifest");
+                         "插件未提供 manifest，端口信息不可用");
+                plugin_close(p);
                 return;
         }
         {
@@ -444,19 +472,16 @@ static void load_plugin_metadata(moncfg_plugin *p)
                         strncpy(p->description, m->description,
                                 sizeof(p->description) - 1);
                 }
-                if (m->kind && (m->kind[0] == 'M' || m->kind[0] == 'R')) {
-                        p->kind = m->kind[0];
-                }
-                for (i = 0; i < m->input_count && p->input_count < MONCFG_MAX_PORTS;
+                for (i = 0; m->inputs && i < m->input_count && i < MONCFG_MAX_PORTS;
                      i++) {
-                        if (m->inputs && m->inputs[i].id) {
+                        if (m->inputs[i].id) {
                                 copy_port(&p->inputs[p->input_count++],
                                           &m->inputs[i]);
                         }
                 }
-                for (i = 0; i < m->output_count && p->output_count < MONCFG_MAX_PORTS;
+                for (i = 0; m->outputs && i < m->output_count && i < MONCFG_MAX_PORTS;
                      i++) {
-                        if (m->outputs && m->outputs[i].id) {
+                        if (m->outputs[i].id) {
                                 copy_port(&p->outputs[p->output_count++],
                                           &m->outputs[i]);
                         }
@@ -466,7 +491,7 @@ static void load_plugin_metadata(moncfg_plugin *p)
                 strncpy(p->display_name, p->name,
                         sizeof(p->display_name) - 1);
         }
-        p->metadata_ok = 1;
+        plugin_close(p);
 }
 
 static void load_effective_config(moncfg *cfg, moncfg_plugin *p)
@@ -481,6 +506,7 @@ static void load_effective_config(moncfg *cfg, moncfg_plugin *p)
         if (slash) {
                 *slash = L'\0';
         }
+        p->config_error[0] = '\0';
         p->config_path[0] = '\0';
         p->config_path_w[0] = L'\0';
 
@@ -494,12 +520,17 @@ static void load_effective_config(moncfg *cfg, moncfg_plugin *p)
                 name_cfg[160 - 16] = L'\0';
                 wcscat(name_cfg, L"_config.json");
                 wjoin(path, 512, dir, name_cfg);
-                if (!file_exists_w(path)) {
+                if (!dir[0] || !file_exists_w(path)) {
                         wjoin(path, 512, cfg->dir, name_cfg);
                 }
         }
         if (file_exists_w(path)) {
-                read_text_w(path, p->config_json, sizeof(p->config_json));
+                if (!read_text_w(path, p->config_json, sizeof(p->config_json)) ||
+                    !*skip_ws(p->config_json)) {
+                        snprintf(p->config_error, sizeof(p->config_error),
+                                 "独立配置读取失败、为空或超过 %u 字节",
+                                 (unsigned)sizeof(p->config_json) - 1);
+                }
                 wcsncpy(p->config_path_w, path, 512);
                 w_to_u8(path, p->config_path, sizeof(p->config_path));
                 for (i = 0; p->config_path[i] != '\0'; i++) {
@@ -513,6 +544,43 @@ static void load_effective_config(moncfg *cfg, moncfg_plugin *p)
         } else {
                 strcpy(p->config_json, "{}");
         }
+}
+
+static void plugin_deactivate(moncfg_plugin *p, const plugin_api *api)
+{
+        if (api->disable) api->disable();
+        if (api->shutdown) api->shutdown();
+        plugin_close(p);
+}
+
+static const plugin_api *plugin_activate(moncfg *cfg, moncfg_plugin *p,
+                                        const plugin_host_api *host,
+                                        char *error, size_t cap)
+{
+        const plugin_api *api;
+        int rc;
+
+        load_effective_config(cfg, p);
+        if (p->config_error[0]) {
+                snprintf(error, cap, "%s", p->config_error);
+                return NULL;
+        }
+        api = plugin_open(p, error, cap);
+        if (!api) return NULL;
+        rc = api->init ? api->init(host, p->config_json) : 0;
+        if (rc != 0) {
+                snprintf(error, cap, "init 返回 %d", rc);
+                if (api->shutdown) api->shutdown();
+                plugin_close(p);
+                return NULL;
+        }
+        rc = api->enable ? api->enable() : 0;
+        if (rc != 0) {
+                snprintf(error, cap, "enable 返回 %d", rc);
+                plugin_deactivate(p, api);
+                return NULL;
+        }
+        return api;
 }
 
 /* ==================== 绑定 ==================== */
@@ -1089,16 +1157,10 @@ void moncfg_free(moncfg *cfg)
         int i;
 
         for (i = 0; i < cfg->monitor_count; i++) {
-                if (cfg->monitors[i].dll_handle) {
-                        FreeLibrary((HMODULE)cfg->monitors[i].dll_handle);
-                        cfg->monitors[i].dll_handle = NULL;
-                }
+                plugin_close(&cfg->monitors[i]);
         }
         for (i = 0; i < cfg->executor_count; i++) {
-                if (cfg->executors[i].dll_handle) {
-                        FreeLibrary((HMODULE)cfg->executors[i].dll_handle);
-                        cfg->executors[i].dll_handle = NULL;
-                }
+                plugin_close(&cfg->executors[i]);
         }
 }
 
@@ -1180,6 +1242,7 @@ static void write_action(FILE *f, const moncfg_action *a, int last)
 int moncfg_save(moncfg *cfg)
 {
         FILE *f;
+        wchar_t temp[MAX_PATH];
         int i;
         char modes[MONCFG_MAX_BINDINGS][MONCFG_MODE_MAX];
         int mode_count = 0;
@@ -1187,7 +1250,7 @@ int moncfg_save(moncfg *cfg)
 
         moncfg_rebuild_bindings(cfg);
         ensure_binding_ports(cfg);
-        f = _wfopen(cfg->config_path, L"wb");
+        f = config_open_temp(cfg->config_path, temp);
         if (f == NULL) {
                 return 0;
         }
@@ -1323,15 +1386,12 @@ int moncfg_save(moncfg *cfg)
                 fputs("\n  }", f);
         }
         fputs("\n}\n", f);
-        fclose(f);
-        return 1;
+        return config_replace(f, temp, cfg->config_path);
 }
 
 /* ==================== 仿真 ==================== */
 
 #define SIM_MAX_PROBS 32
-#define SIM_MAX_LINES 512
-#define SIM_MAX_LEN 256
 
 typedef struct sim_prob {
         char mode[MONCFG_MODE_MAX];
@@ -1340,8 +1400,9 @@ typedef struct sim_prob {
 
 typedef struct sim_ctx {
         uint64_t now;
-        int connected;
+        uint32_t idle_ms;
         int fullscreen;
+        char kind;
         plugin_foreground fg;
         sim_prob probs[SIM_MAX_PROBS];
         int prob_count;
@@ -1353,33 +1414,37 @@ typedef struct sim_ctx {
 
 static void sim_append(sim_ctx *s, const char *fmt, ...)
 {
+        static const char truncated[] = "[警告] 仿真日志已达到容量上限\n";
+        size_t space = s->cap - s->used;
         va_list ap;
         int n;
 
-        if (s->used + 1 >= s->cap) {
-                return;
-        }
+        if (space <= sizeof(truncated)) return;
+        space -= sizeof(truncated) - 1;
         va_start(ap, fmt);
-        n = vsnprintf(s->out + s->used, s->cap - s->used, fmt, ap);
+        n = vsnprintf(s->out + s->used, space, fmt, ap);
         va_end(ap);
-        if (n > 0) {
+        if (n < 0 || (size_t)n >= space) {
+                memcpy(s->out + s->used, truncated, sizeof(truncated));
+                s->used = s->cap - 1;
+        } else {
                 s->used += (size_t)n;
-                if (s->used >= s->cap) {
-                        s->used = s->cap - 1;
-                        s->out[s->used] = '\0';
-                }
         }
 }
 
 static int sim_send_line(void *ctx, const char *line)
 {
         sim_ctx *s = (sim_ctx *)ctx;
-        if (s == NULL) {
-                return 0;
-        }
+
+        if (!line || !*line) return 0;
         s->line_count++;
-        sim_append(s, "  [串口] %s\n", line ? line : "");
+        sim_append(s, "[串口] %s\n", line);
         return 1;
+}
+
+static const char *plugin_log_tag(int level)
+{
+        return level == 2 ? "[错误]" : level == 1 ? "[警告]" : "[插件]";
 }
 
 static int sim_is_connected(void *ctx)
@@ -1397,33 +1462,7 @@ static uint64_t sim_now_ms(void *ctx)
 static void sim_log(void *ctx, int level, const char *message)
 {
         sim_ctx *s = (sim_ctx *)ctx;
-        static const char *levels[] = {"info", "warn", "error"};
-        const char *lv = (level >= 0 && level <= 2) ? levels[level] : "info";
-        (void)lv;
-        sim_append(s, "  [插件] %s\n", message ? message : "");
-}
-
-static int sim_set_mode(void *ctx, const char *mode)
-{
-        sim_ctx *s = (sim_ctx *)ctx;
-        int i;
-
-        if (s == NULL || mode == NULL || mode[0] == '\0') {
-                return 0;
-        }
-        for (i = 0; i < s->prob_count; i++) {
-                if (strcmp(s->probs[i].mode, mode) == 0) {
-                        s->probs[i].prob = 100;
-                        return 1;
-                }
-        }
-        if (s->prob_count < SIM_MAX_PROBS) {
-                strncpy(s->probs[s->prob_count].mode, mode,
-                        sizeof(s->probs[s->prob_count].mode) - 1);
-                s->probs[s->prob_count].prob = 100;
-                s->prob_count++;
-        }
-        return 1;
+        sim_append(s, "%s %s\n", plugin_log_tag(level), message ? message : "");
 }
 
 static int sim_get_foreground(void *ctx, plugin_foreground *out)
@@ -1438,8 +1477,8 @@ static int sim_get_foreground(void *ctx, plugin_foreground *out)
 
 static uint32_t sim_get_idle_ms(void *ctx)
 {
-        (void)ctx;
-        return 0;
+        sim_ctx *s = (sim_ctx *)ctx;
+        return s->idle_ms;
 }
 
 static int sim_report_probability(void *ctx, const char *mode, int prob)
@@ -1447,14 +1486,14 @@ static int sim_report_probability(void *ctx, const char *mode, int prob)
         sim_ctx *s = (sim_ctx *)ctx;
         int i;
 
-        if (s == NULL || mode == NULL || mode[0] == '\0') {
+        if (s->kind != 'M' || !mode || !*mode) {
                 return 0;
         }
         if (prob < 0) prob = 0;
         if (prob > 100) prob = 100;
         for (i = 0; i < s->prob_count; i++) {
-                if (strcmp(s->probs[i].mode, mode) == 0) {
-                        s->probs[i].prob = prob;
+                if (_stricmp(s->probs[i].mode, mode) == 0) {
+                        if (prob > s->probs[i].prob) s->probs[i].prob = prob;
                         return 1;
                 }
         }
@@ -1465,6 +1504,11 @@ static int sim_report_probability(void *ctx, const char *mode, int prob)
                 s->prob_count++;
         }
         return 1;
+}
+
+static int sim_set_mode(void *ctx, const char *mode)
+{
+        return sim_report_probability(ctx, mode, 100);
 }
 
 static int sim_is_fullscreen(void *ctx)
@@ -1489,420 +1533,181 @@ static void sim_make_host(plugin_host_api *host, sim_ctx *s)
         host->is_fullscreen = sim_is_fullscreen;
 }
 
-static const plugin_api *sim_init_plugin(moncfg_plugin *p,
-                                         const plugin_host_api *host,
-                                         sim_ctx *s, const char *role)
+const char *moncfg_scene_name(moncfg_scene scene)
 {
-        const plugin_api *api = plugin_api_of(p);
-        int rc;
+        static const char *names[] = {"打字", "全屏观影", "浏览网页", "空闲 30 秒"};
+        return scene >= 0 && scene < MONCFG_SCENE_COUNT ? names[scene] : "未知";
+}
 
-        if (api == NULL) {
-                sim_append(s, "[错误] %s %s 无法读取插件接口\n", role, p->name);
-                return NULL;
-        }
-        if (api->api_version != PLUGIN_API_VERSION) {
-                sim_append(s, "[错误] %s %s ABI 版本 %u != %u\n", role, p->name,
-                           (unsigned)api->api_version,
-                           (unsigned)PLUGIN_API_VERSION);
-                return NULL;
-        }
-        rc = api->init ? api->init(host, p->config_json) : 0;
-        if (rc != 0) {
-                sim_append(s, "[错误] %s %s init 返回 %d\n", role, p->name, rc);
-                if (api->shutdown) {
-                        api->shutdown();
+static void sim_set_scene(sim_ctx *s, moncfg_scene scene)
+{
+        const int watching = scene == MONCFG_SCENE_WATCHING;
+        const int idle = scene == MONCFG_SCENE_IDLE;
+        const char *exe = watching ? "vlc.exe" : idle ? "explorer.exe" : "chrome.exe";
+        const char *title = watching ? "Simulated Player" : idle ? "Desktop" : "Simulated Browser";
+
+        s->now = 60000;
+        s->fullscreen = watching;
+        s->idle_ms = idle ? 30000 : 0;
+        snprintf(s->fg.exe, sizeof(s->fg.exe), "%s", exe);
+        snprintf(s->fg.title, sizeof(s->fg.title), "%s", title);
+}
+
+static void sim_drive_callbacks(sim_ctx *s, const plugin_api *api,
+                                 moncfg_scene scene)
+{
+        static const char *keys[] = {"h", "e", "l", "l", "o"};
+        uint32_t step = api->on_tick ? api->tick_interval_ms : 0;
+        uint32_t last_key = 0;
+        int key_count = scene == MONCFG_SCENE_TYPING && api->on_key ? 5 : 0;
+        int key_index = 0;
+        unsigned ticks = 0;
+        uint64_t elapsed = 0;
+        uint64_t next_tick = step ? step : UINT64_MAX;
+        const uint64_t start = s->now;
+        const uint32_t initial_idle = s->idle_ms;
+        const uint64_t duration = 2500;
+
+        while (elapsed <= duration) {
+                uint64_t next_key = key_index < key_count ?
+                        (uint64_t)key_index * 80 : UINT64_MAX;
+                elapsed = next_tick < next_key ? next_tick : next_key;
+                if (elapsed > duration) break;
+                s->now = start + elapsed;
+                s->idle_ms = initial_idle + (uint32_t)elapsed - last_key;
+                if (elapsed == next_key) {
+                        plugin_key_event ev = {0};
+                        ev.text = keys[key_index++];
+                        ev.text_len = 1;
+                        ev.vk = (uint32_t)toupper((unsigned char)ev.text[0]);
+                        last_key = (uint32_t)elapsed;
+                        s->idle_ms = 0;
+                        api->on_key(&ev);
                 }
-                return NULL;
-        }
-        if (api->enable) {
-                rc = api->enable();
-                if (rc != 0) {
-                        sim_append(s, "[错误] %s %s enable 返回 %d\n", role,
-                                   p->name, rc);
-                        if (api->disable) {
-                                api->disable();
-                        }
-                        if (api->shutdown) {
-                                api->shutdown();
-                        }
-                        return NULL;
-                }
-        }
-        sim_append(s, "[加载] %s %s v%s\n", role, p->name,
-                   p->version[0] ? p->version : "?");
-        return api;
-}
-
-static void sim_shutdown_plugin(const plugin_api *api, const char *role,
-                                moncfg_plugin *p, sim_ctx *s)
-{
-        if (api == NULL) {
-                return;
-        }
-        if (api->disable) {
-                api->disable();
-        }
-        if (api->shutdown) {
-                api->shutdown();
-        }
-        sim_append(s, "[卸载] %s %s\n", role, p->name);
-}
-
-static void sim_key(sim_ctx *s, const plugin_api *api, const char *text)
-{
-        plugin_key_event ev;
-
-        memset(&ev, 0, sizeof(ev));
-        ev.vk = (uint32_t)(unsigned char)text[0];
-        ev.text = text;
-        ev.text_len = 1;
-        if (api->on_key) {
-                api->on_key(&ev);
-        }
-        s->now += 80;
-}
-
-static int plugin_accepts_mode(const moncfg_plugin *p, const char *mode)
-{
-        int i;
-
-        for (i = 0; i < p->input_count; i++) {
-                if (strcmp(p->inputs[i].id, mode) == 0) {
-                        return 1;
+                if (elapsed == next_tick) {
+                        next_tick += step;
+                        api->on_tick(s->now);
+                        ticks++;
                 }
         }
-        return 0;
+        s->now = start + duration;
+        s->idle_ms = initial_idle + (uint32_t)duration - last_key;
+        sim_append(s, "[模拟] %d 次按键 · %u 次 tick（周期 %u ms）\n",
+                   key_count, ticks, (unsigned)step);
+        if (s->kind == 'M' && api->on_analyze) api->on_analyze(s->now);
 }
 
-static int plugin_outputs_mode(const moncfg_plugin *p, const char *mode)
-{
-        int i;
-
-        for (i = 0; i < p->output_count; i++) {
-                if (strcmp(p->outputs[i].id, mode) == 0) {
-                        return 1;
-                }
-        }
-        return 0;
-}
-
-static int is_letter_rain(const moncfg_plugin *p)
-{
-        return strstr(p->name, "letter") != NULL ||
-               plugin_accepts_mode(p, "typing");
-}
-
-static int is_coin_rain(const moncfg_plugin *p)
-{
-        return strstr(p->name, "coin") != NULL;
-}
-
-static void sim_run_executor(moncfg_plugin *p, const plugin_host_api *host,
-                             sim_ctx *s)
-{
-        const plugin_api *api = sim_init_plugin(p, host, s, "R");
-        int i;
-
-        if (api == NULL) {
-                return;
-        }
-        if (is_letter_rain(p)) {
-                static const char *keys[] = {"H", "E", "L", "L", "O"};
-                sim_append(s, "[模拟] %s：注入 5 次打字\n", p->name);
-                for (i = 0; i < 5; i++) {
-                        sim_key(s, api, keys[i]);
-                        if (api->on_tick) {
-                                api->on_tick(s->now);
-                        }
-                }
-                for (i = 0; i < 8; i++) {
-                        s->now += 200;
-                        if (api->on_tick) {
-                                api->on_tick(s->now);
-                        }
-                }
-        } else if (is_coin_rain(p)) {
-                sim_append(s, "[模拟] %s：推进 2.5s（100ms tick）\n", p->name);
-                for (i = 0; i < 25; i++) {
-                        s->now += 100;
-                        if (api->on_tick) {
-                                api->on_tick(s->now);
-                        }
-                }
-        } else {
-                uint32_t step = p->kind == 'R' ? 100 : 500;
-                sim_append(s, "[模拟] %s：推进 10 个 tick\n", p->name);
-                for (i = 0; i < 10; i++) {
-                        s->now += step;
-                        if (api->on_tick) {
-                                api->on_tick(s->now);
-                        }
-                }
-        }
-        sim_shutdown_plugin(api, "R", p, s);
-}
-
-static void sim_set_scene(sim_ctx *s, int scenario)
-{
-        memset(&s->fg, 0, sizeof(s->fg));
-        s->fullscreen = 0;
-        if (scenario == 1) {
-                strncpy(s->fg.exe, "vlc.exe", sizeof(s->fg.exe) - 1);
-                strncpy(s->fg.title, "Simulated Player",
-                        sizeof(s->fg.title) - 1);
-                s->fullscreen = 1;
-        } else {
-                strncpy(s->fg.exe, "chrome.exe", sizeof(s->fg.exe) - 1);
-                strncpy(s->fg.title, "Simulated Browser",
-                        sizeof(s->fg.title) - 1);
-        }
-}
-
-int moncfg_simulate(moncfg *cfg, int scenario, char *out, size_t out_cap)
+static int sim_run_plugin(moncfg *cfg, moncfg_plugin *p, sim_ctx *s,
+                           moncfg_scene scene)
 {
         plugin_host_api host;
-        sim_ctx s;
-        const plugin_api *m_api[MONCFG_MAX_MONITORS];
-        int m_count = 0;
-        int i;
-        int best = -1;
-        const char *best_mode = NULL;
-        int best_prob = 0;
-        char enabled_names[MONCFG_MAX_EXECUTORS][MONCFG_NAME_MAX];
-        int enabled_count = 0;
+        const plugin_api *api;
+        char error[MONCFG_DESC_MAX];
 
-        if (out == NULL || out_cap == 0) {
+        sim_set_scene(s, scene);
+        s->kind = p->kind;
+        s->prob_count = 0;
+        sim_make_host(&host, s);
+        sim_append(s, "[加载] %c %s\n", p->kind, p->name);
+        api = plugin_activate(cfg, p, &host, error, sizeof(error));
+        if (!api) {
+                sim_append(s, "[错误] %s：%s\n", p->name, error);
                 return 0;
         }
-        out[0] = '\0';
-        memset(&s, 0, sizeof(s));
-        memset(m_api, 0, sizeof(m_api));
-        s.out = out;
-        s.cap = out_cap;
-        s.now = 1000;
-        s.connected = 1;
-        sim_make_host(&host, &s);
-        sim_set_scene(&s, scenario);
-
-        sim_append(&s, "[仿真] 场景：%s（内置模拟前台窗口）\n",
-                   scenario == 0 ? "打字" :
-                   scenario == 1 ? "全屏观影" : "浏览器浏览");
-
-        /* 1) 所有 M 并行分析（这里顺序调用，结果一致）。 */
-        for (i = 0; i < cfg->monitor_count; i++) {
-                moncfg_plugin *p = &cfg->monitors[i];
-                const plugin_api *api;
-                if (!p->enabled) {
-                        sim_append(&s, "[跳过] M %s（enabled=false）\n", p->name);
-                        continue;
-                }
-                api = sim_init_plugin(p, &host, &s, "M");
-                if (api == NULL) {
-                        continue;
-                }
-                m_api[m_count++] = api;
-                if (scenario == 0 && api->on_key) {
-                        int k;
-                        for (k = 0; k < 5; k++) {
-                                sim_key(&s, api, "a");
-                        }
-                }
-                if (api->on_analyze) {
-                        api->on_analyze(s.now);
+        sim_append(s, "[插件] ABI v%u · 配置 %s\n", (unsigned)api->api_version,
+                   p->config_path[0] ? p->config_path : "config.json 内联");
+        sim_drive_callbacks(s, api, scene);
+        if (p->kind == 'M') {
+                if (!s->prob_count) sim_append(s, "[分析] 没有概率报告\n");
+                for (int i = 0; i < s->prob_count; i++) {
+                        sim_prob *prob = &s->probs[i];
+                        sim_append(s, "[分析] %s = %d%%（门槛 %d%%，%s）\n",
+                                   prob->mode, prob->prob, cfg->min_probability,
+                                   prob->prob >= cfg->min_probability ? "达到" : "未达到");
                 }
         }
-        if (s.prob_count == 0) {
-                sim_append(&s, "[分析] 没有 M 插件报告概率\n");
-        }
-        for (i = 0; i < s.prob_count; i++) {
-                sim_append(&s, "[概率] %s(%s) = %d\n", s.probs[i].mode,
-                           moncfg_mode_label(s.probs[i].mode),
-                           s.probs[i].prob);
-                if (s.probs[i].prob > best_prob) {
-                        best_prob = s.probs[i].prob;
-                        best = i;
-                }
-        }
-        if (best >= 0 && best_prob >= cfg->min_probability) {
-                best_mode = s.probs[best].mode;
-                sim_append(&s, "[决策] 最高模式 %s = %d（阈值 %d）\n",
-                           best_mode, best_prob, cfg->min_probability);
-        } else {
-                sim_append(&s, "[决策] 无模式达到阈值 %d，不启用 R\n",
-                           cfg->min_probability);
-        }
-
-        /* 2) 按绑定启用 R。always 绑定也会被启用。 */
-        if (best_mode != NULL) {
-                for (i = 0; i < cfg->binding_count; i++) {
-                        if (strcmp(cfg->bindings[i].mode, best_mode) != 0) {
-                                continue;
-                        }
-                        if (enabled_count < MONCFG_MAX_EXECUTORS) {
-                                strncpy(enabled_names[enabled_count++],
-                                        cfg->bindings[i].exec,
-                                        MONCFG_NAME_MAX - 1);
-                        }
-                }
-        }
-        for (i = 0; i < cfg->binding_count; i++) {
-                if (strcmp(cfg->bindings[i].mode, "always") != 0) {
-                        continue;
-                }
-                if (enabled_count < MONCFG_MAX_EXECUTORS) {
-                        strncpy(enabled_names[enabled_count++],
-                                cfg->bindings[i].exec, MONCFG_NAME_MAX - 1);
-                }
-        }
-
-        if (enabled_count == 0) {
-                sim_append(&s, "[绑定] 没有需要启用的 R 插件\n");
-        }
-        for (i = 0; i < enabled_count; i++) {
-                int k;
-                int dup = 0;
-                moncfg_plugin *p;
-                for (k = 0; k < i; k++) {
-                        if (strcmp(enabled_names[k], enabled_names[i]) == 0) {
-                                dup = 1;
-                                break;
-                        }
-                }
-                if (dup) {
-                        continue;
-                }
-                p = moncfg_find_executor(cfg, enabled_names[i]);
-                if (p == NULL) {
-                        sim_append(&s, "[警告] bindings 引用了不存在的 R：%s\n",
-                                   enabled_names[i]);
-                        continue;
-                }
-                sim_append(&s, "[绑定] %s -> %s\n",
-                           best_mode ? best_mode : "always", p->name);
-                sim_run_executor(p, &host, &s);
-        }
-
-        /* 3) 关闭 M。 */
-        for (i = 0; i < m_count; i++) {
-                if (m_api[i]) {
-                        if (m_api[i]->disable) {
-                                m_api[i]->disable();
-                        }
-                        if (m_api[i]->shutdown) {
-                                m_api[i]->shutdown();
-                        }
-                }
-        }
-        sim_append(&s, "[完成] 共捕获 %d 条串口指令\n", s.line_count);
+        plugin_deactivate(p, api);
+        sim_append(s, "[卸载] %c %s\n", p->kind, p->name);
         return 1;
 }
 
-int moncfg_simulate_plugin(moncfg *cfg, char kind, const char *name, char *out,
-                           size_t out_cap)
+int moncfg_simulate(moncfg *cfg, char kind, const char *name,
+                    moncfg_scene scene, char *out, size_t out_cap)
 {
-        plugin_host_api host;
-        sim_ctx s;
-        moncfg_plugin *p;
-        int i;
+        sim_ctx s = {0};
+        sim_prob best = {0};
+        int ok = 1;
 
-        if (out == NULL || out_cap == 0) {
-                return 0;
-        }
+        if (!out || !out_cap) return 0;
         out[0] = '\0';
-        p = kind == 'M' ? moncfg_find_monitor(cfg, name)
-                        : moncfg_find_executor(cfg, name);
-        if (p == NULL) {
-                snprintf(out, out_cap, "未找到插件：%c %s", kind, name);
-                return 0;
-        }
-        memset(&s, 0, sizeof(s));
         s.out = out;
         s.cap = out_cap;
-        s.now = 1000;
-        s.connected = 1;
-        sim_make_host(&host, &s);
-        memset(&s.fg, 0, sizeof(s.fg));
-        sim_append(&s, "[仿真] 单插件 %c %s（%s）\n", kind, p->name,
-                   p->display_name);
+        if (!cfg || scene < 0 || scene >= MONCFG_SCENE_COUNT) {
+                sim_append(&s, "[错误] 场景或配置无效\n");
+                return 0;
+        }
+        sim_append(&s, "[仿真] %s · 2500 ms 虚拟时间，串口输出仅记录\n",
+                   moncfg_scene_name(scene));
 
-        if (kind == 'M') {
-                const plugin_api *api;
-                int typing = plugin_outputs_mode(p, "typing");
-                int watching = plugin_outputs_mode(p, "watching");
-
-                if (typing) {
-                        strncpy(s.fg.exe, "chrome.exe", sizeof(s.fg.exe) - 1);
-                        strncpy(s.fg.title, "Simulated Browser",
-                                sizeof(s.fg.title) - 1);
-                        s.fullscreen = 0;
-                } else if (watching) {
-                        strncpy(s.fg.exe, "vlc.exe", sizeof(s.fg.exe) - 1);
-                        strncpy(s.fg.title, "Simulated Player",
-                                sizeof(s.fg.title) - 1);
-                        s.fullscreen = 1;
-                } else {
-                        strncpy(s.fg.exe, "chrome.exe", sizeof(s.fg.exe) - 1);
-                        strncpy(s.fg.title, "Simulated Browser",
-                                sizeof(s.fg.title) - 1);
-                }
-                api = sim_init_plugin(p, &host, &s, "M");
-                if (api == NULL) {
+        if (monrun_active()) {
+                sim_append(&s, "[错误] 请先停止实时插件运行\n");
+                return 0;
+        }
+        if (kind) {
+                moncfg_plugin *p = name && kind == 'M' ? moncfg_find_monitor(cfg, name)
+                                   : name && kind == 'R' ? moncfg_find_executor(cfg, name)
+                                   : NULL;
+                if (!p) {
+                        sim_append(&s, "[错误] 未找到插件 %c %s\n", kind, name ? name : "");
                         return 0;
                 }
-                if (typing && api->on_key) {
-                        int k;
-                        sim_append(&s, "[模拟] 注入 5 次打字\n");
-                        for (k = 0; k < 5; k++) {
-                                sim_key(&s, api, "a");
-                        }
+                ok = sim_run_plugin(cfg, p, &s, scene);
+                for (int i = 0; i < s.prob_count; i++) {
+                        if (s.probs[i].prob > best.prob) best = s.probs[i];
                 }
-                if (api->on_analyze) {
-                        api->on_analyze(s.now);
-                }
-                if (s.prob_count == 0) {
-                        sim_append(&s, "[分析] 该插件没有报告概率\n");
-                }
-                for (i = 0; i < s.prob_count; i++) {
-                        sim_append(&s, "[概率] %s(%s) = %d\n",
-                                   s.probs[i].mode,
-                                   moncfg_mode_label(s.probs[i].mode),
-                                   s.probs[i].prob);
-                }
-                for (i = 0; i < s.prob_count; i++) {
-                        int b;
-                        int any = 0;
-                        if (s.probs[i].prob < cfg->min_probability) {
+        } else {
+                for (int i = 0; i < cfg->monitor_count; i++) {
+                        moncfg_plugin *p = &cfg->monitors[i];
+                        if (!p->enabled) continue;
+                        if (!sim_run_plugin(cfg, p, &s, scene)) {
+                                ok = 0;
                                 continue;
                         }
-                        for (b = 0; b < cfg->binding_count; b++) {
-                                if (strcmp(cfg->bindings[b].mode,
-                                           s.probs[i].mode) != 0) {
-                                        continue;
-                                }
-                                if (!any) {
-                                        sim_append(&s, "[绑定] %s -> ",
-                                                   s.probs[i].mode);
-                                        any = 1;
-                                } else {
-                                        sim_append(&s, ", ");
-                                }
-                                sim_append(&s, "%s", cfg->bindings[b].exec);
-                        }
-                        if (any) {
-                                sim_append(&s, "\n");
+                        for (int j = 0; j < s.prob_count; j++) {
+                                if (s.probs[j].prob > best.prob) best = s.probs[j];
                         }
                 }
-                sim_shutdown_plugin(api, "M", p, &s);
-        } else {
-                sim_run_executor(p, &host, &s);
         }
-        sim_append(&s, "[完成] 共捕获 %d 条串口指令\n", s.line_count);
-        return 1;
+        if (kind == 0 || (kind == 'M' && ok)) {
+                const int matched = best.mode[0] && best.prob >= cfg->min_probability;
+
+                if (matched) {
+                        sim_append(&s, "[决策] 最高命中 %s (%d%%)\n", best.mode, best.prob);
+                } else {
+                        sim_append(&s, "[决策] 没有模式达到门槛\n");
+                }
+                if (kind == 0 || matched) {
+                        for (int i = 0; i < cfg->executor_count; i++) {
+                                moncfg_plugin *p = &cfg->executors[i];
+                                int bound = matched && moncfg_has_binding(cfg, best.mode, p->name);
+                                if (!bound && (kind != 0 ||
+                                    !moncfg_has_binding(cfg, "always", p->name))) continue;
+                                sim_append(&s, "[绑定] %s → %s%s\n",
+                                           bound ? best.mode : "always", p->name,
+                                           p->enabled ? "" : "（停用）");
+                                if (kind == 0 && p->enabled &&
+                                    !sim_run_plugin(cfg, p, &s, scene)) ok = 0;
+                        }
+                }
+        }
+        sim_append(&s, "[%s] 共捕获 %d 条串口输出\n", ok ? "完成" : "错误",
+                   s.line_count);
+        return ok;
 }
 
 /* ==================== 实时运行（节点“>”按钮，不是仿真） ==================== */
 
-#define RT_LOG_MAX 8192
+#define RT_LOG_MAX (32 * 1024)
 #define RT_MAX_PROBS 16
 
 typedef struct rt_prob {
@@ -1917,6 +1722,7 @@ static char s_rt_kind;
 static plugin_host_api s_rt_host;
 static uint64_t s_rt_start;
 static uint64_t s_rt_next_analyze;
+static uint64_t s_rt_m_next_tick;
 static rt_prob s_rt_probs[RT_MAX_PROBS];
 static int s_rt_prob_count;
 static int s_rt_triggered;
@@ -1934,45 +1740,54 @@ static char s_rt_log[RT_LOG_MAX];
 static size_t s_rt_log_len;
 static int s_rt_dummy_ctx;
 
-static void rt_emit(const char *s)
-{
-        size_t n;
-
-        if (s == NULL) {
-                return;
-        }
-        n = strlen(s);
-        if (n == 0) {
-                return;
-        }
-        if (s_rt_log_len + n + 1 >= sizeof(s_rt_log)) {
-                size_t keep = sizeof(s_rt_log) / 2;
-                if (s_rt_log_len > keep) {
-                        memmove(s_rt_log, s_rt_log + s_rt_log_len - keep,
-                                keep);
-                        s_rt_log_len = keep;
-                } else {
-                        s_rt_log_len = 0;
-                }
-        }
-        if (s_rt_log_len + n >= sizeof(s_rt_log)) {
-                n = sizeof(s_rt_log) - s_rt_log_len - 1;
-        }
-        memcpy(s_rt_log + s_rt_log_len, s, n);
-        s_rt_log_len += n;
-        s_rt_log[s_rt_log_len] = '\0';
-}
-
 static void rt_logf(const char *fmt, ...)
 {
-        char buf[512];
-        va_list ap;
+        char message[1408], line[1450];
+        SYSTEMTIME time;
+        va_list args;
 
-        va_start(ap, fmt);
-        vsnprintf(buf, sizeof(buf), fmt, ap);
-        va_end(ap);
-        rt_emit(buf);
-        rt_emit("\n");
+        va_start(args, fmt);
+        int length = vsnprintf(message, sizeof(message), fmt, args);
+        va_end(args);
+        if (length < 0) return;
+
+        /* Keep complete UTF-8 characters when the formatted message is too long. */
+        if ((size_t)length >= sizeof(message)) {
+                size_t end = sizeof(message) - 5;
+                while (end && ((unsigned char)message[end] & 0xc0) == 0x80) end--;
+                memcpy(message + end, "...", 4);
+        }
+
+        /* Terminal escape sequences and embedded line breaks must not leak into
+         * the log view. Each call contributes exactly one record. */
+        char *out = message;
+        for (const unsigned char *in = (const unsigned char *)message; *in; in++) {
+                if (*in == 0x1b && in[1] == '[') {
+                        in += 2;
+                        while (*in && !(*in >= 0x40 && *in <= 0x7e)) in++;
+                        if (!*in) break;
+                } else if (*in == '\t' || *in == '\n' || *in == '\r') {
+                        *out++ = ' ';
+                } else if (*in >= 0x20 && *in != 0x7f) {
+                        *out++ = (char)*in;
+                }
+        }
+        *out = '\0';
+        GetLocalTime(&time);
+        int count = snprintf(line, sizeof(line), "%02u:%02u:%02u.%03u %s\n",
+                             time.wHour, time.wMinute, time.wSecond,
+                             time.wMilliseconds, message);
+        if (count <= 0 || count >= (int)sizeof(line)) return;
+
+        size_t bytes = (size_t)count;
+        if (s_rt_log_len + bytes >= sizeof(s_rt_log)) {
+                char *next = strchr(s_rt_log + sizeof(s_rt_log) / 4, '\n');
+                size_t drop = next ? (size_t)(next + 1 - s_rt_log) : s_rt_log_len;
+                s_rt_log_len -= drop;
+                memmove(s_rt_log, s_rt_log + drop, s_rt_log_len);
+        }
+        memcpy(s_rt_log + s_rt_log_len, line, bytes + 1);
+        s_rt_log_len += bytes;
 }
 
 static int rt_send_line(void *ctx, const char *line)
@@ -2007,8 +1822,7 @@ static uint64_t rt_now_ms(void *ctx)
 static void rt_host_log(void *ctx, int level, const char *message)
 {
         (void)ctx;
-        (void)level;
-        rt_logf("[插件] %s", message ? message : "");
+        rt_logf("%s %s", plugin_log_tag(level), message ? message : "");
 }
 
 static int rt_report_probability(void *ctx, const char *mode, int prob)
@@ -2144,6 +1958,7 @@ static void rt_enable_r(void)
 {
         moncfg_plugin *p;
         const plugin_api *api;
+        char error[MONCFG_DESC_MAX];
 
         if (s_rt_r_enabled) {
                 return;
@@ -2158,20 +1973,14 @@ static void rt_enable_r(void)
                 rt_logf("[错误] 找不到 R：%s", s_rt_plugin->link_exec);
                 return;
         }
-        api = plugin_api_of(p);
-        if (api == NULL) {
-                rt_logf("[错误] 无法读取 R %s 的接口", p->name);
+        if (CompareStringOrdinal(p->dll_path_w, -1, s_rt_plugin->dll_path_w, -1, TRUE) ==
+            CSTR_EQUAL && p->dll_path_w[0]) {
+                rt_logf("[错误] M 与 R 使用同一个 DLL，无法同时启用");
                 return;
         }
-        if (api->init && api->init(&s_rt_host, p->config_json) != 0) {
-                rt_logf("[错误] R %s init 失败", p->name);
-                if (api->shutdown) api->shutdown();
-                return;
-        }
-        if (api->enable && api->enable() != 0) {
-                rt_logf("[错误] R %s enable 失败", p->name);
-                if (api->disable) api->disable();
-                if (api->shutdown) api->shutdown();
+        api = plugin_activate(s_rt_cfg, p, &s_rt_host, error, sizeof(error));
+        if (!api) {
+                rt_logf("[错误] R %s：%s", p->name, error);
                 return;
         }
         s_rt_r_plugin = p;
@@ -2183,12 +1992,12 @@ static void rt_enable_r(void)
 
 static void rt_poll_serial(void)
 {
-        char line[256];
+        char line[1024];
 
         if (!esp_link_is_open()) {
                 return;
         }
-        while (esp_link_read_line(line, sizeof(line), 1)) {
+        for (int i = 0; i < 32 && esp_link_read_line(line, sizeof(line), 0); i++) {
                 rt_logf("[ESP] %s", line);
                 if (s_rt_action_waiting == 2 && s_rt_wait_match[0] &&
                     strstr(line, s_rt_wait_match) != NULL) {
@@ -2314,12 +2123,10 @@ const char *monrun_log(void)
 void monrun_stop(void)
 {
         if (s_rt_r_enabled && s_rt_r_api) {
-                if (s_rt_r_api->disable) s_rt_r_api->disable();
-                if (s_rt_r_api->shutdown) s_rt_r_api->shutdown();
+                plugin_deactivate(s_rt_r_plugin, s_rt_r_api);
         }
-        if (s_rt_api && s_rt_api != s_rt_r_api) {
-                if (s_rt_api->disable) s_rt_api->disable();
-                if (s_rt_api->shutdown) s_rt_api->shutdown();
+        if (s_rt_api && s_rt_plugin != s_rt_r_plugin) {
+                plugin_deactivate(s_rt_plugin, s_rt_api);
         }
         s_rt_cfg = NULL;
         s_rt_plugin = NULL;
@@ -2341,12 +2148,13 @@ int monrun_start(moncfg *cfg, char kind, const char *name, char *msg,
 {
         moncfg_plugin *p;
         const plugin_api *api;
+        char error[MONCFG_DESC_MAX];
 
         if (msg && msg_cap) msg[0] = '\0';
         monrun_stop();
         s_rt_log_len = 0;
         s_rt_log[0] = '\0';
-        if (cfg == NULL || name == NULL) {
+        if (cfg == NULL || name == NULL || (kind != 'M' && kind != 'R')) {
                 if (msg) snprintf(msg, msg_cap, "参数错误");
                 return 0;
         }
@@ -2357,43 +2165,20 @@ int monrun_start(moncfg *cfg, char kind, const char *name, char *msg,
                 if (msg) snprintf(msg, msg_cap, "找不到插件");
                 return 0;
         }
-        api = plugin_api_of(p);
-        if (api == NULL || api->api_version != PLUGIN_API_VERSION) {
-                rt_logf("[错误] %s 的插件接口不可用（需要 ABI v%u）", p->name,
-                        (unsigned)PLUGIN_API_VERSION);
-                if (msg) snprintf(msg, msg_cap, "插件接口不可用");
+        s_rt_kind = kind;
+        rt_make_host();
+        api = plugin_activate(cfg, p, &s_rt_host, error, sizeof(error));
+        if (!api) {
+                rt_logf("[错误] %s：%s", p->name, error);
+                if (msg) snprintf(msg, msg_cap, "%s", error);
                 return 0;
         }
         s_rt_cfg = cfg;
-        s_rt_kind = kind;
         s_rt_plugin = p;
         s_rt_api = api;
         s_rt_start = GetTickCount64();
         s_rt_next_analyze = s_rt_start;
-        s_rt_triggered = 0;
-        s_rt_prob_count = 0;
-        s_rt_action_running = 0;
-        s_rt_action_waiting = 0;
-        s_rt_action_index = 0;
-        s_rt_r_enabled = 0;
-        s_rt_r_api = NULL;
-        s_rt_r_plugin = NULL;
-        rt_make_host();
-        if (api->init && api->init(&s_rt_host, p->config_json) != 0) {
-                rt_logf("[错误] %s init 失败", p->name);
-                if (api->shutdown) api->shutdown();
-                s_rt_api = NULL;
-                if (msg) snprintf(msg, msg_cap, "init 失败");
-                return 0;
-        }
-        if (api->enable && api->enable() != 0) {
-                rt_logf("[错误] %s enable 失败", p->name);
-                if (api->disable) api->disable();
-                if (api->shutdown) api->shutdown();
-                s_rt_api = NULL;
-                if (msg) snprintf(msg, msg_cap, "enable 失败");
-                return 0;
-        }
+        s_rt_m_next_tick = s_rt_start;
         if (kind == 'R') {
                 s_rt_r_plugin = p;
                 s_rt_r_api = api;
@@ -2428,21 +2213,20 @@ void monrun_on_key(uint32_t vk, const char *text, int text_len)
             s_rt_r_api->on_key) {
                 s_rt_r_api->on_key(&ev);
         }
-        if (text_len > 0 && text != NULL) {
-                if (text[0] == '\n') {
-                        rt_logf("[按键] Enter");
-                } else if (text[0] == '\b') {
-                        rt_logf("[按键] Backspace");
-                } else {
-                        rt_logf("[按键] %c", text[0]);
-                }
+
+}
+
+static void rt_tick(const plugin_api *api, uint64_t now, uint64_t *next)
+{
+        if (api->on_tick && api->tick_interval_ms && now >= *next) {
+                api->on_tick(now);
+                *next = now + api->tick_interval_ms;
         }
 }
 
 void monrun_poll(void)
 {
         uint64_t now;
-        uint32_t step;
 
         if (s_rt_api == NULL) {
                 return;
@@ -2458,12 +2242,6 @@ void monrun_poll(void)
         if (s_rt_action_running) {
                 rt_process_actions(now);
         }
-        if (s_rt_r_enabled && s_rt_r_api && now >= s_rt_r_next_tick) {
-                if (s_rt_r_api->on_tick) {
-                        s_rt_r_api->on_tick(now);
-                }
-                step = s_rt_r_api->tick_interval_ms;
-                if (step < 20) step = 20;
-                s_rt_r_next_tick = now + step;
-        }
+        if (s_rt_kind == 'M') rt_tick(s_rt_api, now, &s_rt_m_next_tick);
+        if (s_rt_r_enabled && s_rt_r_api) rt_tick(s_rt_r_api, now, &s_rt_r_next_tick);
 }

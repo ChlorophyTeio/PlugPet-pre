@@ -6,6 +6,7 @@
 #include <shellapi.h>
 
 #include <limits.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -24,8 +25,6 @@
 #include "winframe.h"
 
 #define NAV_COUNT 6
-#define MAKE_PREVIEW_SIZE 264
-#define MAKE_PREVIEW_CSS_SIZE "264px"
 #define MAX_FRAMES ANIMTOOLS_MAX_FRAMES
 
 enum {
@@ -104,8 +103,17 @@ static bool g_ready;
 static int g_active_page;
 static ui_widget_t *g_pages[NAV_COUNT];
 static ui_widget_t *g_frame;
+static ui_widget_t *g_sidebar;
+static ui_widget_t *g_resource_panels[3];
+static ui_widget_t *g_workspace_hero;
+static ui_widget_t *g_workspace_stats[3];
+static ui_widget_t *g_mon_head;
+static ui_widget_t *g_mon_toolbar;
+static int g_layout_width, g_layout_height;
+static int g_ui_preview_pixels;
 static ui_widget_t *g_theme_label;
 static ui_widget_t *g_theme_icon;
+static ui_widget_t *g_ed_theme_label, *g_ed_theme_icon;
 static bool g_dark_theme;
 static wchar_t g_settings_path[MAX_PATH + 32];
 static nav_item_t g_nav[NAV_COUNT];
@@ -123,7 +131,7 @@ static bool g_load_attempted;
 static ui_widget_t *g_win_max_icon;
 static bool g_win_maximized;
 
-static action_btn_t g_actions[48];
+static action_btn_t g_actions[64];
 static int g_action_count;
 
 /* 常驻开关（页面只建一次，如连接ESP32）与 Inspector 开关分开池子。 */
@@ -148,15 +156,16 @@ static ui_widget_t *g_anim_status;
 static ui_widget_t *g_anim_play_btn;
 static ui_widget_t *g_anim_play_label;
 static ui_widget_t *g_anim_items[ESPCFG_MAX_ANIMS];
-static ui_widget_t *g_anim_item_radios[ESPCFG_MAX_ANIMS];
-static ui_widget_t *g_anim_item_dots[ESPCFG_MAX_ANIMS];
 static ui_widget_t *g_anim_item_labels[ESPCFG_MAX_ANIMS];
 static ui_widget_t *g_anim_list_empty;
-static ui_widget_t *g_tooltip;
-static ui_widget_t *g_tooltip_img;
-static ui_widget_t *g_tooltip_label;
-static bool g_tooltip_visible;
-static int g_tooltip_owner = -1;
+typedef struct anim_thumbnail {
+        wchar_t source[MAX_PATH], bitmap[MAX_PATH];
+        FILETIME modified;
+} anim_thumbnail_t;
+static anim_thumbnail_t g_anim_thumbnails[ESPCFG_MAX_ANIMS];
+static ui_widget_t *g_anim_thumb_widgets[ESPCFG_MAX_ANIMS];
+static ui_widget_t *g_anim_frame_value;
+
 static int g_sel_arr = -1;
 static int g_sel_index = -1;
 static wchar_t g_anim_bmps[MAX_FRAMES][MAX_PATH];
@@ -165,7 +174,7 @@ static int g_anim_bmp_count;
 /* 动画制作 */
 static ui_widget_t *g_make_canvas;
 static ui_widget_t *g_make_name_input;
-static ui_widget_t *g_make_size_input;
+static ui_widget_t *g_make_size_value;
 static ui_widget_t *g_make_interval_input;
 static ui_widget_t *g_make_frames_value;
 static ui_widget_t *g_make_status;
@@ -186,7 +195,6 @@ static uint64_t g_play_last;
 static bool g_playing;
 static int g_play_img_w;
 static int g_play_img_h;
-static int g_play_box = 300;
 /* 点击播放时把整组预览图强制解码并持有引用，播放期间只切换图像；
  * 停止/切换动画/切换页面时释放。开发助手不做内存限制。 */
 static ui_image_t *g_hold_images[MAX_FRAMES];
@@ -197,11 +205,24 @@ static unsigned g_bmp_seq;
 /* UI 预览 */
 static ui_widget_t *g_ui_canvas;
 static ui_widget_t *g_ui_name_value;
+static ui_widget_t *g_ui_layer_label;
+static ui_widget_t *g_meter_panel;
+static ui_widget_t *g_meter_label;
+static ui_widget_t *g_meter_toggle_label;
+static ui_widget_t *g_meter_status;
+static wchar_t g_ui_bitmap[MAX_PATH];
+static uipreview_meter_t g_meter_preview;
+static bool g_meter_preview_valid;
+static bool g_meter_reveal_pending;
+static int g_ui_canvas_side = 300;
+static ui_widget_t *g_meter_inputs[3];
+static ui_meter_t g_meters[ESPCFG_MAX_METERS];
+static int g_meter_count;
+static int g_meter_index;
+static bool g_meter_open;
 static ui_widget_t *g_ui_file_value;
 static ui_widget_t *g_ui_status;
 static ui_widget_t *g_ui_items[ESPCFG_MAX_UIS];
-static ui_widget_t *g_ui_item_radios[ESPCFG_MAX_UIS];
-static ui_widget_t *g_ui_item_dots[ESPCFG_MAX_UIS];
 static ui_widget_t *g_ui_item_labels[ESPCFG_MAX_UIS];
 static int g_ui_sel = -1;
 static int g_ui_sel_index = -1;
@@ -281,24 +302,27 @@ enum {
         ED_K_MISC,
 };
 
-enum {
-        ED_STEP_KIND = 0,
-        ED_STEP_PARAMS,
-        ED_STEP_RESULT,
-};
+#define ED_CANVAS_SIDE 220
+#define ED_MAX_FIELDS 24
 
-static ptk_window_t *g_ed_window;
-static WNDPROC g_ed_old_proc;
-static ui_widget_t *g_ed_root;
-static ui_widget_t *g_ed_backdrop;
 static ui_widget_t *g_ed_win;
 static ui_widget_t *g_ed_body;
+static ui_widget_t *g_ed_tabs[6];
 static ui_widget_t *g_ed_status;
-static ui_widget_t *g_ed_back_btn;
+static ui_widget_t *g_ed_output;
+static ui_widget_t *g_ed_output_caption;
+static bool g_ed_initialized;
+static ui_widget_t *g_ed_event_panel;
+static ui_widget_t *g_ed_event_label;
+static ui_widget_t *g_ed_play_label;
+static bool g_ed_event_picker_open;
+static int g_ed_target = -1;
 static bool g_ed_open;
 static bool g_editor_standalone;
-static int g_ed_step = ED_STEP_KIND;
+static bool g_ed_command_dirty;
+static bool g_ed_sa_advanced, g_ed_ml_advanced;
 static int g_ed_kind = ED_K_SA;
+static int g_ed_position[2][2];
 static char g_ed_cmd[512];
 static ui_widget_t *g_ed_canvas;
 static ui_widget_t *g_ed_res;
@@ -307,23 +331,15 @@ static bool g_ed_drag;
 static float g_ed_drag_dx;
 static float g_ed_drag_dy;
 static ui_widget_t *g_ed_res_text;
-static float g_ed_win_left = 70;
-static float g_ed_win_top = 40;
-static int g_ed_win_x = 320;
-static int g_ed_win_y = 160;
 static bool g_ed_rebuild_pending;
-static bool g_ed_win_drag;
-static float g_ed_win_dx, g_ed_win_dy;
-static POINT g_ed_drag_cursor;
-static int g_ed_drag_x, g_ed_drag_y;
 
 /* sa 参数 */
 static int g_ed_sa_anim;
 static int g_ed_x, g_ed_y;
 static int g_ed_mirror;
-static char g_ed_times[16] = "0";
-static char g_ed_stop[16] = "";
-static char g_ed_clean[16] = "";
+static int g_ed_times;
+static int g_ed_finish_mode;
+static int g_ed_finish_frame;
 static int g_ed_back;
 static unsigned g_ed_bmp_seq;
 
@@ -345,30 +361,19 @@ static int g_ed_ml_ak;              /* 0 none / 1 move / 2 ms */
 static int g_ed_ml_ak_ms = 1500;
 static wchar_t g_ed_sa_bmp[MAX_PATH];
 
-/* 参数输入框（重建时重新绑定） */
-static ui_widget_t *g_ed_in_x;
-static ui_widget_t *g_ed_in_y;
-static ui_widget_t *g_ed_in_times;
-static ui_widget_t *g_ed_in_stop;
-static ui_widget_t *g_ed_in_clean;
-static ui_widget_t *g_ed_in_num;
-static ui_widget_t *g_ed_in_text;
-static ui_widget_t *g_ed_in_color;
-static ui_widget_t *g_ed_in_bg;
-static ui_widget_t *g_ed_in_src;
-static ui_widget_t *g_ed_in_points;
-static ui_widget_t *g_ed_in_w;
-static ui_widget_t *g_ed_in_h;
-static ui_widget_t *g_ed_in_font;
-static ui_widget_t *g_ed_in_radius;
-static ui_widget_t *g_ed_in_dx;
-static ui_widget_t *g_ed_in_dy;
-static ui_widget_t *g_ed_in_ms;
-static ui_widget_t *g_ed_in_delay;
-static ui_widget_t *g_ed_in_repeat;
-static ui_widget_t *g_ed_in_akms;
+typedef struct ed_field {
+        ui_widget_t *input;
+        const char *label;
+        int *number;
+        int min, max;
+        char *text;
+        size_t capacity;
+} ed_field;
+
+static ed_field g_ed_fields[ED_MAX_FIELDS];
+static int g_ed_field_count;
+static ui_widget_t *g_ed_in_x, *g_ed_in_y;
 static ui_widget_t *g_ed_in_rtc;
-static ui_widget_t *g_ed_in_ev;
 
 /* 编辑器播放预览 */
 static bool g_ed_playing;
@@ -388,7 +393,7 @@ static int g_ed_res_class;          /* 0 anim / 1 img / 2 ui */
 static int g_ed_res_num;
 static int g_ed_ul_mode;            /* 0 pl / 1 ul / 2 ul:all / 3 ul:n */
 static int g_ed_cn_kind;            /* 0 esp 1 ram 2 sdr 3 sdd 4 rtc */
-static char g_ed_rtc[64] = "2026,11,30,10,09,00";
+static char g_ed_rtc[64];
 static int g_ed_misc_kind;
 static int g_ed_ev_num;
 
@@ -456,14 +461,30 @@ static mon_node_ui g_mon_nodes[MON_UI_MAX_NODES];
 static int g_mon_node_count;
 static mon_wire_ui g_mon_wires[MON_UI_MAX_WIRES];
 static int g_mon_wire_count;
-static char g_mon_sim_text[4096];
+static char g_mon_sim_text[16 * 1024];
+static bool g_mon_scene_picker;
 static ui_widget_t *g_mon_sim_popup;
-static ui_widget_t *g_mon_sim_text_widget;
+enum { MON_LOG_VIEW_MAX = 32768, MON_LOG_ROWS_MAX = 80 };
+enum { MON_LOG_ALL, MON_LOG_SERIAL, MON_LOG_PLUGIN, MON_LOG_ISSUES };
+static char g_mon_log_snapshot[MON_LOG_VIEW_MAX];
+static char g_mon_log_copy[MON_LOG_VIEW_MAX];
+static ui_widget_t *g_mon_log_title;
+static ui_widget_t *g_mon_log_follow_label;
+static ui_widget_t *g_mon_log_info;
+static ui_widget_t *g_mon_log_close_label;
+static ui_widget_t *g_mon_log_filters[4];
+static bool g_mon_log_open;
+static bool g_mon_log_runtime;
+static bool g_mon_log_follow = true;
+static bool g_mon_log_scroll_pending;
+static int g_mon_log_filter;
 static ui_widget_t *g_mon_conn_label;
 static ui_widget_t *g_mon_conn_status;
 static toggle_btn_t *g_mon_conn_toggle;
 static ui_widget_t *g_mon_port_input;
 static char g_mon_manual_port[64];
+static char g_mon_interval_draft[64], g_mon_probability_draft[64];
+static bool g_mon_settings_draft;
 static int g_mon_auto_tried;
 static char g_mon_wire_sel[MONCFG_NAME_MAX];
 static char g_mon_act_edit[MONCFG_NAME_MAX];
@@ -492,6 +513,8 @@ static uint64_t g_mon_touch_probe;
 static void mon_touch_frame(void);
 static void mon_update_conn_ui(void);
 static void mon_runtime_frame(void);
+static void meter_preview_frame(void);
+static void mon_log_refresh(bool force);
 static void mon_uninstall_key_hook(void);
 
 /* Inspector 每次刷新都会重建按钮，使用独立的小池子，避免耗尽全局 g_actions。 */
@@ -501,6 +524,7 @@ static int g_mon_action_count;
 
 static void mon_refresh_inspector(void);
 static void mon_update_wire_geometry(void);
+static float g_mon_pan_x, g_mon_pan_y;
 static int mon_replay_serial(const char *log);
 
 /* ---------------- 小工具 ---------------- */
@@ -562,6 +586,60 @@ static ui_widget_t *make_icon(app_icon_t kind, int size, const char *color)
         return icon;
 }
 
+typedef struct scroll_box {
+        ui_widget_t *view;
+        ui_widget_t *content;
+        float offset;
+} scroll_box_t;
+
+static scroll_box_t g_mon_log_scroll;
+static scroll_box_t g_anim_list_scroll;
+static scroll_box_t g_ui_list_scroll;
+static scroll_box_t g_editor_scroll;
+
+static void scroll_box_move(scroll_box_t *box, bool bottom)
+{
+        ui_widget_reflow(box->view);
+        ui_widget_reflow(box->content);
+        float max = box->content->border_box.height - box->view->content_box.height;
+        if (max < 0) max = 0;
+        if (bottom || box->offset > max) box->offset = max;
+        if (box->offset < 0) box->offset = 0;
+        char position[32];
+        snprintf(position, sizeof(position), "%.0fpx", -box->offset);
+        st(box->content, "top", position);
+}
+
+static void on_scroll_box_wheel(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)arg;
+        scroll_box_t *box = e->data;
+        if (!box || !e->wheel.delta_y) return;
+        box->offset -= e->wheel.delta_y / 3.0f;
+        scroll_box_move(box, false);
+        e->cancel_bubble = true;
+}
+
+static ui_widget_t *make_scroll_box(ui_widget_t *parent, scroll_box_t *box)
+{
+        box->view = theme_box("pp-column");
+        st(box->view, "overflow", "hidden");
+        st(box->view, "flex-grow", "1");
+        st(box->view, "flex-basis", "0");
+        st(box->view, "min-height", "0");
+        st(box->view, "width", "100%");
+        box->content = theme_box("pp-column");
+        st(box->content, "position", "relative");
+        st(box->content, "top", "0px");
+        st(box->content, "width", "100%");
+        st(box->content, "flex-shrink", "0");
+        box->offset = 0;
+        ui_widget_append(box->view, box->content);
+        ui_widget_append(parent, box->view);
+        return box->content;
+}
+
 static void make_wrap(ui_widget_t *w)
 {
         ui_text_set_multiline(w, true);
@@ -608,8 +686,10 @@ static void apply_theme(bool dark)
         if (g_ed_win && g_ed_win != g_frame) {
                 set_theme_root(g_ed_win);
         }
-        ui_text_set_content(g_theme_label, theme_action_text());
-        app_icon_set(g_theme_icon, g_dark_theme ? ICON_SUN : ICON_MOON);
+        if (g_theme_label) ui_text_set_content(g_theme_label, theme_action_text());
+        if (g_theme_icon) app_icon_set(g_theme_icon, dark ? ICON_SUN : ICON_MOON);
+        if (g_ed_theme_label) ui_text_set_content(g_ed_theme_label, theme_action_text());
+        if (g_ed_theme_icon) app_icon_set(g_ed_theme_icon, dark ? ICON_SUN : ICON_MOON);
 }
 
 static bool read_dark_theme(void)
@@ -648,21 +728,23 @@ static void on_theme_key(ui_widget_t *w, ui_event_t *e, void *arg)
         }
 }
 
-static ui_widget_t *make_theme_button(void)
+static ui_widget_t *make_theme_button(ui_widget_t **label_out, ui_widget_t **icon_out)
 {
         ui_widget_t *button = theme_box("pp-row");
         ui_widget_add_class(button, "pp-theme-button");
         button->tab_index = 0;
-        g_theme_label = make_text(theme_action_text(), "13px", "fg-body", 1);
-        st(g_theme_label, "pointer-events", "none");
-        st(g_theme_label, "white-space", "nowrap");
-        g_theme_icon = make_icon(g_dark_theme ? ICON_SUN : ICON_MOON, 16,
+        ui_widget_t *label = make_text(theme_action_text(), "13px", "fg-body", 1);
+        st(label, "pointer-events", "none");
+        st(label, "white-space", "nowrap");
+        ui_widget_t *icon = make_icon(g_dark_theme ? ICON_SUN : ICON_MOON, 16,
                                  "fg-accent");
-        st(g_theme_icon, "margin-right", "6px");
-        ui_widget_append(button, g_theme_icon);
-        ui_widget_append(button, g_theme_label);
+        st(icon, "margin-right", "6px");
+        ui_widget_append(button, icon);
+        ui_widget_append(button, label);
         ui_widget_on(button, "click", on_toggle_theme, NULL);
         ui_widget_on(button, "keyup", on_theme_key, NULL);
+        *label_out = label;
+        *icon_out = icon;
         return button;
 }
 
@@ -724,10 +806,9 @@ static void set_canvas_blank(ui_widget_t *w)
         }
 }
 
-/* 预览按设备 240x240 屏等比缩放：130x149 的图在 300px 预览框里显示为
- * 162x186，而不是拉伸铺满。box 是预览框边长（CSS px）。 */
+/* Scale images in the device's 240 × 240 coordinate space. */
 static void set_canvas_image_240(ui_widget_t *w, const wchar_t *path,
-                                 int img_w, int img_h, int box)
+                                 int img_w, int img_h)
 {
         char css[64];
 
@@ -739,9 +820,8 @@ static void set_canvas_image_240(ui_widget_t *w, const wchar_t *path,
                 st(w, "background-size", "contain");
                 return;
         }
-        snprintf(css, sizeof(css), "%.0fpx %.0fpx",
-                 (double)box * img_w / 240.0,
-                 (double)box * img_h / 240.0);
+        snprintf(css, sizeof(css), "%.3f%% %.3f%%",
+                 img_w * 100.0 / 240.0, img_h * 100.0 / 240.0);
         st(w, "background-size", css);
 }
 
@@ -802,6 +882,26 @@ static int read_int_input(ui_widget_t *w, int def)
                 return def;
         }
         return (int)v;
+}
+
+static bool parse_int_range(const wchar_t *text, int min, int max, int *value)
+{
+        wchar_t *end;
+        long number = wcstol(text, &end, 10);
+        if (end == text) return false;
+        while (iswspace(*end)) end++;
+        if (*end || number < min || number > max) return false;
+        *value = (int)number;
+        return true;
+}
+
+static bool read_int_range(ui_widget_t *widget, int min, int max, int *value)
+{
+        wchar_t text[64];
+        size_t n = ui_textinput_get_text_w(widget, 0, 63, text);
+        if (n == 0 || n >= 63) return false;
+        text[n] = L'\0';
+        return parse_int_range(text, min, max, value);
 }
 
 static void set_int_input(ui_widget_t *w, int value)
@@ -1181,6 +1281,7 @@ static void apply_all_nav(void)
 
 static void show_page(int page);
 static void refresh_checks(void);
+static void refresh_event_list(void);
 static void update_connection_indicator(void);
 static void show_anim_tab(int tab);
 static int mon_reload(void);
@@ -1226,27 +1327,7 @@ static void on_event_editor_open(ui_widget_t *w, ui_event_t *e, void *arg);
 
 static void on_sidebar_editor_click(ui_widget_t *w, ui_event_t *e, void *arg)
 {
-        wchar_t exe[MAX_PATH];
-        wchar_t cmd[MAX_PATH + 32];
-        STARTUPINFOW si;
-        PROCESS_INFORMATION pi;
-
-        (void)w;
-        (void)e;
-        (void)arg;
-        if (!g_ready) {
-                return;
-        }
-        GetModuleFileNameW(NULL, exe, MAX_PATH);
-        swprintf(cmd, MAX_PATH + 32, L"\"%ls\" --editor", exe);
-        memset(&si, 0, sizeof(si));
-        si.cb = sizeof(si);
-        memset(&pi, 0, sizeof(pi));
-        if (CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, g_exe_dir,
-                           &si, &pi)) {
-                CloseHandle(pi.hProcess);
-                CloseHandle(pi.hThread);
-        }
+        if (g_ready) on_event_editor_open(w, e, arg);
 }
 
 static void on_sidebar_editor_over(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -1349,14 +1430,13 @@ static void release_preview_images(void)
 /* 点击播放时一次性把所有帧解码进 LCUI 图像缓存并持有引用；
  * 播放期间只切换 background-image，不再触发磁盘加载。 */
 static void hold_preview_images(wchar_t (*bmps)[MAX_PATH], int count,
-                                int w, int h, int box)
+                                int w, int h)
 {
         int i;
 
         release_preview_images();
         g_play_img_w = w;
         g_play_img_h = h;
-        g_play_box = box;
         if (count > MAX_FRAMES) {
                 count = MAX_FRAMES;
         }
@@ -1395,6 +1475,15 @@ static void hold_preview_images(wchar_t (*bmps)[MAX_PATH], int count,
         }
 }
 
+static void update_anim_frame_number(void)
+{
+        if (g_play_canvas == g_preview_canvas && g_anim_frame_value && g_play_count > 0) {
+                char text[32];
+                snprintf(text, sizeof(text), "%02d / %02d", g_play_frame + 1, g_play_count);
+                ui_text_set_content(g_anim_frame_value, text);
+        }
+}
+
 static void stop_playback(void)
 {
         g_playing = false;
@@ -1423,51 +1512,50 @@ static void anim_preview_size(const anim_info_t *a, int *w, int *h)
 static void event_frame_tick(uint64_t timestamp);
 static void ed_frame_tick(uint64_t timestamp);
 static void mon_poll_drag(void);
+static void mon_clamp_graph_pan(void);
 
 static int g_win_saved_w;
 static int g_win_saved_h;
 
-static void mon_save_window_size(void)
+static void save_window_size(bool immediate)
 {
+        static int pending_width, pending_height;
+        static uint64_t last_resize;
         HWND hwnd = app_window_hwnd();
-        RECT rc;
-        float scale;
-        int win_w;
-        int win_h;
+        int width, height;
+
+        if (g_editor_standalone || !hwnd || IsZoomed(hwnd) || IsIconic(hwnd)) return;
+        app_window_get_client_size(&width, &height);
+        if (width <= 0 || height <= 0) return;
+        uint64_t now = GetTickCount64();
+        if (width != pending_width || height != pending_height) {
+                pending_width = width;
+                pending_height = height;
+                last_resize = now;
+        }
+        if (!immediate && now - last_resize < 300) return;
+        if (width == g_win_saved_w && height == g_win_saved_h) return;
+        g_win_saved_w = width;
+        g_win_saved_h = height;
+
         wchar_t num[32];
-
-        if (hwnd == NULL || IsZoomed(hwnd) || IsIconic(hwnd) ||
-            !GetClientRect(hwnd, &rc) || rc.right <= 0 || rc.bottom <= 0) {
-                return;
-        }
-        scale = ui_get_actual_scale();
-        if (scale <= 0) {
-                scale = 1.0f;
-        }
-        win_w = (int)(rc.right / scale + 0.5f);
-        win_h = (int)(rc.bottom / scale + 0.5f);
-        if (win_w < 920) win_w = 920;
-        if (win_w > 3000) win_w = 3000;
-        if (win_h < 640) win_h = 640;
-        if (win_h > 2000) win_h = 2000;
-        if (win_w == g_win_saved_w && win_h == g_win_saved_h) {
-                return;
-        }
-        g_win_saved_w = win_w;
-        g_win_saved_h = win_h;
-
-        swprintf(num, 32, L"%d", win_w);
+        swprintf(num, 32, L"%d", width);
         WritePrivateProfileStringW(L"window", L"width", num, g_settings_path);
-        swprintf(num, 32, L"%d", win_h);
+        swprintf(num, 32, L"%d", height);
         WritePrivateProfileStringW(L"window", L"height", num, g_settings_path);
 }
+
+static void responsive_layout_frame(void);
+static void editor_scroll_frame(void);
 
 static void on_frame(uint64_t timestamp, void *data)
 {
         (void)data;
         sync_theme_on_activate();
+        responsive_layout_frame();
         event_frame_tick(timestamp);
         ed_frame_tick(timestamp);
+        editor_scroll_frame();
         mon_poll_drag();
         static uint64_t last_serial_check;
         if (timestamp - last_serial_check >= 1000) {
@@ -1478,6 +1566,7 @@ static void on_frame(uint64_t timestamp, void *data)
         }
         mon_runtime_frame();
         mon_touch_frame();
+        meter_preview_frame();
         if (g_win_max_icon) {
                 bool maximized = IsZoomed(app_window_hwnd()) != 0;
 
@@ -1486,7 +1575,7 @@ static void on_frame(uint64_t timestamp, void *data)
                         app_icon_set(g_win_max_icon, maximized ? ICON_RESTORE : ICON_MAXIMIZE);
                 }
         }
-        mon_save_window_size();
+        save_window_size(false);
         if (!g_playing || g_play_count <= 0 || g_play_canvas == NULL ||
             g_play_bmps == NULL) {
                 return;
@@ -1498,33 +1587,33 @@ static void on_frame(uint64_t timestamp, void *data)
         if (timestamp - g_play_last < (uint64_t)g_play_interval) {
                 return;
         }
-        g_play_last = timestamp;
-        g_play_frame = (g_play_frame + 1) % g_play_count;
+        uint64_t steps = (timestamp - g_play_last) / (uint64_t)g_play_interval;
+        g_play_last += steps * (uint64_t)g_play_interval;
+        g_play_frame = (g_play_frame + (int)(steps % g_play_count)) % g_play_count;
         set_canvas_image_240(g_play_canvas, g_play_bmps[g_play_frame],
-                             g_play_img_w, g_play_img_h, g_play_box);
+                             g_play_img_w, g_play_img_h);
+        update_anim_frame_number();
 }
 
 static void start_playback(ui_widget_t *canvas,
                            wchar_t (*bmps)[MAX_PATH], int count, int interval,
-                           int img_w, int img_h, int box, ui_widget_t *label)
+                           int img_w, int img_h, ui_widget_t *label)
 {
         if (count <= 0) {
                 return;
         }
-        if (interval < 10) {
-                interval = 10;
-        } else if (interval > 10000) {
-                interval = 10000;
-        }
+        if (interval < 5) interval = 5;
+        if (interval > 60000) interval = 60000;
         g_play_canvas = canvas;
         g_play_bmps = bmps;
         g_play_count = count;
         g_play_interval = interval;
         g_play_frame = 0;
         g_play_last = 0;
-        hold_preview_images(bmps, count, img_w, img_h, box);
+        hold_preview_images(bmps, count, img_w, img_h);
         g_playing = true;
-        set_canvas_image_240(canvas, bmps[0], img_w, img_h, box);
+        set_canvas_image_240(canvas, bmps[0], img_w, img_h);
+        update_anim_frame_number();
         if (g_anim_play_label) {
                 ui_text_set_content(g_anim_play_label, "播放");
         }
@@ -1564,16 +1653,50 @@ static void apply_radio_style(ui_widget_t *radio, ui_widget_t *dot,
         ui_widget_request_reflow(label);
 }
 
+static void apply_resource_row(ui_widget_t *row, ui_widget_t *label,
+                               bool selected, bool hovered)
+{
+        if (!row) return;
+        set_paint(row, selected ? "fill-secondary" : hovered ? "fill-hover" : "fill-clear");
+        set_paint(label, selected ? "fg-accent" : "fg-body");
+}
+
 static void apply_anim_item_style(int i, int hovered)
 {
         const anim_info_t *a = espcfg_anim(i);
-        bool active = a != NULL && a->index == g_sel_index;
+        apply_resource_row(g_anim_items[i], g_anim_item_labels[i],
+                           a && a->index == g_sel_index, hovered);
+}
 
-        if (g_anim_items[i] == NULL) {
+static void update_anim_thumbnail(int index, const anim_info_t *anim)
+{
+        anim_thumbnail_t *thumb = &g_anim_thumbnails[index];
+        wchar_t path[MAX_PATH], bitmap[MAX_PATH];
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (!espcfg_frame_path(anim, 0, path, MAX_PATH) ||
+            !GetFileAttributesExW(path, GetFileExInfoStandard, &info)) {
+                st(g_anim_thumb_widgets[index], "background-image", "none");
+                if (thumb->bitmap[0]) DeleteFileW(thumb->bitmap);
+                thumb->bitmap[0] = L'\0';
+                thumb->source[0] = L'\0';
                 return;
         }
-        apply_radio_style(g_anim_item_radios[i], g_anim_item_dots[i],
-                          g_anim_item_labels[i], active, hovered);
+        if (wcscmp(thumb->source, path) == 0 &&
+            CompareFileTime(&thumb->modified, &info.ftLastWriteTime) == 0) return;
+        if (thumb->bitmap[0]) DeleteFileW(thumb->bitmap);
+        thumb->bitmap[0] = L'\0';
+        thumb->source[0] = L'\0';
+        char error[128];
+        int length = swprintf(bitmap, MAX_PATH, L"%ls\\thumb%u.bmp", g_preview_dir, ++g_bmp_seq);
+        if (length <= 0 || length >= MAX_PATH ||
+            !animtools_esp_to_bmp(path, bitmap, error, sizeof(error))) {
+                st(g_anim_thumb_widgets[index], "background-image", "none");
+                return;
+        }
+        wcscpy(thumb->source, path);
+        wcscpy(thumb->bitmap, bitmap);
+        thumb->modified = info.ftLastWriteTime;
+        set_bg_image(g_anim_thumb_widgets[index], bitmap);
 }
 
 static void refresh_anim_list(void)
@@ -1590,7 +1713,8 @@ static void refresh_anim_list(void)
                 char buf[128];
                 const anim_info_t *a = espcfg_anim(i);
 
-                snprintf(buf, sizeof(buf), "动画%d  %s", a->index, a->name);
+                snprintf(buf, sizeof(buf), "%02d  %s", a->index, a->name[0] ? a->name : "未命名");
+                update_anim_thumbnail(i, a);
                 ui_text_set_content(g_anim_item_labels[i], buf);
                 st(g_anim_items[i], "display", "flex");
                 apply_anim_item_style(i, 0);
@@ -1598,7 +1722,8 @@ static void refresh_anim_list(void)
         if (g_anim_list_empty) {
                 st(g_anim_list_empty, "display", count == 0 ? "block" : "none");
         }
-        if (g_sel_index >= 0 && espcfg_find_anim(g_sel_index) < 0) {
+        g_sel_arr = espcfg_find_anim(g_sel_index);
+        if (g_sel_index >= 0 && g_sel_arr < 0) {
                 g_sel_index = -1;
                 g_sel_arr = -1;
                 if (g_anim_label_value) {
@@ -1609,59 +1734,61 @@ static void refresh_anim_list(void)
                         set_canvas_blank(g_preview_canvas);
                 }
         }
+        if (g_anim_list_scroll.view) scroll_box_move(&g_anim_list_scroll, false);
+}
+
+static bool add_anim_preview_frame(const anim_info_t *anim, int frame)
+{
+        wchar_t esp[MAX_PATH], bmp[MAX_PATH];
+        char error[512];
+        if (!espcfg_frame_path(anim, frame, esp, MAX_PATH) ||
+            swprintf(bmp, MAX_PATH, L"%ls\\a%u_%d.bmp", g_preview_dir,
+                     ++g_bmp_seq, frame) < 0) {
+                ui_text_set_content(g_anim_status, "无法构造动画帧路径。");
+                return false;
+        }
+        if (!animtools_esp_to_bmp(esp, bmp, error, sizeof(error))) {
+                ui_text_set_content(g_anim_status, error);
+                return false;
+        }
+        wcscpy(g_anim_bmps[frame], bmp);
+        g_anim_bmp_count++;
+        return true;
+}
+
+static void clear_anim_frames(void)
+{
+        stop_playback();
+        for (int i = 0; i < g_anim_bmp_count; i++) {
+                DeleteFileW(g_anim_bmps[i]);
+        }
+        g_anim_bmp_count = 0;
+        if (g_anim_frame_value) ui_text_set_content(g_anim_frame_value, "");
 }
 
 static void select_anim(int arr)
 {
         const anim_info_t *a = espcfg_anim(arr);
-        char buf[64];
-        char err[512];
-        int k;
-        int made = 0;
-        int aw = 0, ah = 0;
+        char text[128];
+        int width, height;
 
-        if (a == NULL) {
-                return;
-        }
-        stop_playback();
+        if (!a) return;
+        clear_anim_frames();
         g_sel_arr = arr;
         g_sel_index = a->index;
-        ui_text_set_content(g_anim_label_value, a->name);
-        snprintf(buf, sizeof(buf), "%d x %d", a->w, a->h);
-        ui_text_set_content(g_anim_size_value, buf);
+        ui_text_set_content(g_anim_label_value, a->name[0] ? a->name : "未命名");
+        anim_preview_size(a, &width, &height);
+        snprintf(text, sizeof(text), "%d × %d · %d 帧", width, height, a->frames);
+        ui_text_set_content(g_anim_size_value, text);
         set_int_input(g_anim_interval_input, a->t);
         ui_text_set_content(g_anim_status, "");
-
-        g_anim_bmp_count = 0;
-        for (k = 0; k < a->frames && k < MAX_FRAMES; k++) {
-                wchar_t esp[MAX_PATH];
-                wchar_t bmp[MAX_PATH];
-
-                if (!espcfg_frame_path(a, k, esp, MAX_PATH)) {
-                        break;
-                }
-                swprintf(bmp, MAX_PATH, L"%ls\\a%u_%d.bmp", g_preview_dir,
-                         ++g_bmp_seq, k);
-                if (!animtools_esp_to_bmp(esp, bmp, err, sizeof(err))) {
-                        ui_text_set_content(g_anim_status, err);
-                        break;
-                }
-                wcsncpy(g_anim_bmps[k], bmp, MAX_PATH - 1);
-                g_anim_bmps[k][MAX_PATH - 1] = L'\0';
-                made++;
-        }
-        g_anim_bmp_count = made;
-        if (made > 0) {
-                anim_preview_size(a, &aw, &ah);
-                set_canvas_image_240(g_preview_canvas, g_anim_bmps[0],
-                                     aw, ah, 300);
-                g_play_canvas = g_preview_canvas;
-                g_play_bmps = g_anim_bmps;
-                g_play_count = made;
-                g_play_interval = a->t;
+        if (a->frames <= 0) {
+                set_canvas_blank(g_preview_canvas);
+                ui_text_set_content(g_anim_status, "配置没有可播放的动画帧。");
+        } else if (add_anim_preview_frame(a, 0)) {
+                set_canvas_image_240(g_preview_canvas, g_anim_bmps[0], width, height);
         } else {
                 set_canvas_blank(g_preview_canvas);
-                ui_text_set_content(g_anim_status, "未能读取动画帧。");
         }
         refresh_anim_list();
 }
@@ -1675,149 +1802,16 @@ static void on_anim_item_click(ui_widget_t *w, ui_event_t *e, void *arg)
         select_anim(arr);
 }
 
-/* 预览框跟随鼠标：优先放在鼠标右侧；窗口右边缘放不下时放左侧。
- * 鼠标在窗口上半区时放到下方，下半区时放到上方，避免遮挡鼠标和被边框裁切。 */
-static void position_tooltip(void)
-{
-        const float tw = 210.0f;
-        const float th = 240.0f;
-        const float gap = 14.0f;
-        POINT pt;
-        HWND hwnd = app_window_hwnd();
-        float scale = ui_get_actual_scale();
-        int win_w = 1000;
-        int win_h = 700;
-        float mx, my, tx, ty;
-        char buf[32];
-
-        if (g_tooltip == NULL || hwnd == NULL) {
-                return;
-        }
-        if (!GetCursorPos(&pt)) {
-                return;
-        }
-        ScreenToClient(hwnd, &pt);
-        if (scale <= 0.01f) {
-                scale = 1.0f;
-        }
-        mx = (float)pt.x / scale;
-        my = (float)pt.y / scale;
-        app_window_get_client_size(&win_w, &win_h);
-        if (win_w <= 0 || win_h <= 0) {
-                win_w = 1000;
-                win_h = 700;
-        }
-
-        /* 上半区 -> 鼠标下方；下半区 -> 鼠标上方 */
-        if (my < (float)win_h / 2.0f) {
-                ty = my + gap;
-        } else {
-                ty = my - th - gap;
-        }
-        if (ty < 6.0f) {
-                ty = 6.0f;
-        }
-        if (ty + th > (float)win_h - 6.0f) {
-                ty = (float)win_h - th - 6.0f;
-        }
-        if (ty < 0.0f) {
-                ty = 0.0f;
-        }
-
-        /* 优先右侧，放不下改左侧 */
-        tx = mx + gap;
-        if (tx + tw > (float)win_w - 6.0f) {
-                tx = mx - tw - gap;
-        }
-        if (tx < 6.0f) {
-                tx = 6.0f;
-        }
-        if (tx + tw > (float)win_w) {
-                tx = (float)win_w - tw;
-        }
-
-        snprintf(buf, sizeof(buf), "%.0fpx", tx);
-        st(g_tooltip, "left", buf);
-        snprintf(buf, sizeof(buf), "%.0fpx", ty);
-        st(g_tooltip, "top", buf);
-}
-
-static void show_tooltip(int arr)
-{
-        const anim_info_t *a = espcfg_anim(arr);
-        wchar_t esp[MAX_PATH];
-        wchar_t bmp[MAX_PATH];
-        char err[512];
-        char buf[128];
-        int iw, ih;
-
-        if (a == NULL || g_tooltip == NULL) {
-                return;
-        }
-        if (!espcfg_frame_path(a, 0, esp, MAX_PATH)) {
-                return;
-        }
-        swprintf(bmp, MAX_PATH, L"%ls\\h%u.bmp", g_preview_dir, ++g_bmp_seq);
-        if (!animtools_esp_to_bmp(esp, bmp, err, sizeof(err))) {
-                return;
-        }
-        iw = a->w;
-        ih = a->h;
-        if (iw <= 0 || ih <= 0) {
-                animtools_esp_size(esp, &iw, &ih);
-        }
-        set_canvas_image_240(g_tooltip_img, bmp, iw, ih, 170);
-        snprintf(buf, sizeof(buf), "动画%d\n%s", a->index, a->name);
-        ui_text_set_content(g_tooltip_label, buf);
-        position_tooltip();
-        st(g_tooltip, "display", "flex");
-        g_tooltip_visible = true;
-        g_tooltip_owner = arr;
-}
-
-static void hide_tooltip(void)
-{
-        if (g_tooltip) {
-                st(g_tooltip, "display", "none");
-        }
-        g_tooltip_visible = false;
-        g_tooltip_owner = -1;
-}
-
 static void on_anim_item_over(ui_widget_t *w, ui_event_t *e, void *arg)
 {
-        int arr = (int)(intptr_t)e->data;
-
-        (void)w;
-        (void)arg;
-        if (arr >= 0 && arr < espcfg_anim_count()) {
-                apply_anim_item_style(arr, 1);
-                show_tooltip(arr);
-        }
-}
-
-static void on_anim_item_move(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        (void)w;
-        (void)e;
-        (void)arg;
-        if (g_tooltip_visible) {
-                position_tooltip();
-        }
+        (void)w; (void)arg;
+        apply_anim_item_style((int)(intptr_t)e->data, 1);
 }
 
 static void on_anim_item_out(ui_widget_t *w, ui_event_t *e, void *arg)
 {
-        int arr = (int)(intptr_t)e->data;
-
-        (void)w;
-        (void)arg;
-        apply_anim_item_style(arr, 0);
-        /* LCUI 在切换同层部件时先发新项的 mouseover，再发旧项的 mouseout；
-         * 只在移出的正是当前预览的所有者时才隐藏，避免把新预览一起关掉。 */
-        if (g_tooltip_owner == arr) {
-                hide_tooltip();
-        }
+        (void)w; (void)arg;
+        apply_anim_item_style((int)(intptr_t)e->data, 0);
 }
 
 static void on_anim_play(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -1837,13 +1831,20 @@ static void on_anim_play(ui_widget_t *w, ui_event_t *e, void *arg)
                 stop_playback();
                 return;
         }
-        interval = read_int_input(g_anim_interval_input, 100);
-        a = espcfg_anim(g_sel_arr);
-        if (a != NULL) {
-                anim_preview_size(a, &aw, &ah);
+        if (!read_int_range(g_anim_interval_input, 5, 60000, &interval)) {
+                ui_text_set_content(g_anim_status, "请输入 5–60000 ms 的整数。");
+                return;
         }
+        a = espcfg_anim(espcfg_find_anim(g_sel_index));
+        if (!a) return;
+        ui_text_set_content(g_anim_status, a->frames > MAX_FRAMES ?
+                            "预览前 128 帧，设备仍使用完整动画。" : "");
+        for (int k = g_anim_bmp_count; k < a->frames && k < MAX_FRAMES; k++) {
+                if (!add_anim_preview_frame(a, k)) return;
+        }
+        anim_preview_size(a, &aw, &ah);
         start_playback(g_preview_canvas, g_anim_bmps, g_anim_bmp_count,
-                       interval, aw, ah, 300, g_anim_play_label);
+                       interval, aw, ah, g_anim_play_label);
 }
 
 static void on_anim_save(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -1858,15 +1859,13 @@ static void on_anim_save(ui_widget_t *w, ui_event_t *e, void *arg)
                 ui_text_set_content(g_anim_status, "请先选择动画。");
                 return;
         }
-        t = read_int_input(g_anim_interval_input, 100);
-        if (t < 10) {
-                t = 10;
-        } else if (t > 10000) {
-                t = 10000;
+        if (!read_int_range(g_anim_interval_input, 5, 60000, &t)) {
+                ui_text_set_content(g_anim_status, "请输入 5–60000 ms 的整数。");
+                return;
         }
-        espcfg_save_interval(g_sel_index, t, msg, sizeof(msg));
+        bool saved = espcfg_save_interval(g_sel_index, t, msg, sizeof(msg));
         ui_text_set_content(g_anim_status, msg);
-        if (g_play_canvas == g_preview_canvas) {
+        if (saved && g_play_canvas == g_preview_canvas) {
                 g_play_interval = t;
         }
 }
@@ -1884,14 +1883,18 @@ static void on_anim_delete(ui_widget_t *w, ui_event_t *e, void *arg)
                 return;
         }
         swprintf(text, 256,
-                 L"确定删除 [anim:%d] 的文件夹和 config.txt 配置项吗？",
+                 L"从配置移除 [anim:%d]？动画帧会保留。\n请更新引用该编号的触摸事件。",
                  g_sel_index);
-        if (MessageBoxW(app_window_hwnd(), text, L"删除动画",
+        if (MessageBoxW(app_window_hwnd(), text, L"移除动画",
                         MB_YESNO | MB_ICONWARNING) != IDYES) {
                 return;
         }
-        stop_playback();
-        espcfg_delete_anim(g_sel_index, msg, sizeof(msg));
+        if (!espcfg_delete_anim(g_sel_index, msg, sizeof(msg))) {
+                ui_text_set_content(g_anim_status, msg);
+                return;
+        }
+        clear_anim_frames();
+        snprintf(msg, sizeof(msg), "已从配置移除 [anim:%d]，原始帧已保留。", g_sel_index);
         g_sel_index = -1;
         g_sel_arr = -1;
         ui_text_set_content(g_anim_label_value, "-");
@@ -1901,86 +1904,64 @@ static void on_anim_delete(ui_widget_t *w, ui_event_t *e, void *arg)
         refresh_anim_list();
 }
 
-/* ---------------- 动画制作 ---------------- */
-
-static void on_make_select_gif(ui_widget_t *w, ui_event_t *e, void *arg)
+static void on_anim_more(ui_widget_t *w, ui_event_t *event, void *arg)
 {
-        char err[1024];
-        char buf[64];
-        anim_build_t b;
-
-        (void)w;
-        (void)e;
-        (void)arg;
-        memset(&b, 0, sizeof(b));
-        if (!animtools_select_gif(&b, err, sizeof(err))) {
-                ui_text_set_content(g_make_status, err);
+        if (g_sel_index < 0) {
+                ui_text_set_content(g_anim_status, "请先选择动画。");
                 return;
         }
-        g_build = b;
-        g_build_valid = true;
-        ui_textinput_set_text(g_make_name_input, b.name);
-        snprintf(buf, sizeof(buf), "%dx%d", b.w, b.h);
-        ui_textinput_set_text(g_make_size_input, buf);
-        set_int_input(g_make_interval_input, b.t);
-        snprintf(buf, sizeof(buf), "%d", b.frames);
-        ui_text_set_content(g_make_frames_value, buf);
-        stop_playback();
-        g_make_bmp_count = animtools_build_bmps(
-            &g_build, g_make_bmps, MAX_FRAMES, err, sizeof(err));
-        if (g_make_bmp_count > 0) {
-                set_canvas_image_240(g_make_canvas, g_make_bmps[0],
-                                     b.w, b.h, MAKE_PREVIEW_SIZE);
-                g_play_canvas = g_make_canvas;
-                g_play_bmps = g_make_bmps;
-                g_play_count = g_make_bmp_count;
-                g_play_interval = b.t;
-        } else {
-                set_canvas_blank(g_make_canvas);
+        HMENU menu = CreatePopupMenu();
+        if (!menu) return;
+        AppendMenuW(menu, MF_STRING, 1, L"从配置移除");
+        POINT position;
+        if (GetCursorPos(&position) &&
+            TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
+                           position.x, position.y, 0, app_window_hwnd(), NULL) == 1) {
+                on_anim_delete(w, event, arg);
         }
-        snprintf(buf, sizeof(buf), "已选择 GIF：%d 帧 %dx%d t=%d ms。",
-                 b.frames, b.w, b.h, b.t);
-        ui_text_set_content(g_make_status, buf);
+        DestroyMenu(menu);
 }
 
-static void on_make_select_sprite(ui_widget_t *w, ui_event_t *e, void *arg)
+/* ---------------- 动画制作 ---------------- */
+
+static void on_make_import_asset(ui_widget_t *w, ui_event_t *e, void *arg)
 {
+        bool gif = (intptr_t)e->data != 0;
         char err[1024];
-        char buf[64];
-        int t;
-        anim_build_t b;
+        char buf[128];
+        anim_build_t b = {0};
+        wchar_t previews[MAX_FRAMES][MAX_PATH];
 
         (void)w;
-        (void)e;
         (void)arg;
-        t = read_int_input(g_make_interval_input, 100);
-        memset(&b, 0, sizeof(b));
-        if (!animtools_select_sprite(&b, t, err, sizeof(err))) {
+        bool imported = gif ? animtools_select_gif(&b, err, sizeof(err)) :
+                animtools_select_sprite(&b, read_int_input(g_make_interval_input, 100),
+                                        err, sizeof(err));
+        if (!imported) {
+                if (err[0]) ui_text_set_content(g_make_status, err);
+                return;
+        }
+        int count = animtools_build_bmps(&b, previews, MAX_FRAMES, err, sizeof(err));
+        if (count != b.frames) {
+                animtools_discard_build(&b);
                 ui_text_set_content(g_make_status, err);
                 return;
         }
+
+        stop_playback();
+        set_canvas_image_240(g_make_canvas, previews[0], b.w, b.h);
+        if (g_build_valid) animtools_discard_build(&g_build);
         g_build = b;
         g_build_valid = true;
+        g_make_bmp_count = count;
+        memcpy(g_make_bmps, previews, (size_t)count * sizeof(previews[0]));
         ui_textinput_set_text(g_make_name_input, b.name);
         snprintf(buf, sizeof(buf), "%dx%d", b.w, b.h);
-        ui_textinput_set_text(g_make_size_input, buf);
+        ui_text_set_content(g_make_size_value, buf);
         set_int_input(g_make_interval_input, b.t);
         snprintf(buf, sizeof(buf), "%d", b.frames);
         ui_text_set_content(g_make_frames_value, buf);
-        stop_playback();
-        g_make_bmp_count = animtools_build_bmps(
-            &g_build, g_make_bmps, MAX_FRAMES, err, sizeof(err));
-        if (g_make_bmp_count > 0) {
-                set_canvas_image_240(g_make_canvas, g_make_bmps[0],
-                                     b.w, b.h, MAKE_PREVIEW_SIZE);
-                g_play_canvas = g_make_canvas;
-                g_play_bmps = g_make_bmps;
-                g_play_count = g_make_bmp_count;
-                g_play_interval = b.t;
-        } else {
-                set_canvas_blank(g_make_canvas);
-        }
-        snprintf(buf, sizeof(buf), "已选择精灵：%d 帧 %dx%d t=%d ms。",
+        snprintf(buf, sizeof(buf), "已导入 %d 帧 · %d × %d · %d ms/帧。",
                  b.frames, b.w, b.h, b.t);
         ui_text_set_content(g_make_status, buf);
 }
@@ -1991,17 +1972,20 @@ static void on_make_play(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)e;
         (void)arg;
         if (!g_build_valid || g_make_bmp_count <= 0) {
-                ui_text_set_content(g_make_status, "请先选择 GIF 或精灵资源。");
+                ui_text_set_content(g_make_status, "请先导入 GIF 或图片。");
                 return;
         }
         if (g_playing && g_play_canvas == g_make_canvas) {
                 stop_playback();
                 return;
         }
-        start_playback(g_make_canvas, g_make_bmps, g_make_bmp_count,
-                       read_int_input(g_make_interval_input, g_build.t),
-                       g_build.w, g_build.h, MAKE_PREVIEW_SIZE,
-                       g_make_play_label);
+        int interval;
+        if (!read_int_range(g_make_interval_input, 5, 60000, &interval)) {
+                ui_text_set_content(g_make_status, "请输入 5–60000 ms 的整数。");
+                return;
+        }
+        start_playback(g_make_canvas, g_make_bmps, g_make_bmp_count, interval,
+                       g_build.w, g_build.h, g_make_play_label);
 }
 
 static void on_make_clear(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -2010,11 +1994,12 @@ static void on_make_clear(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)e;
         (void)arg;
         stop_playback();
+        set_canvas_blank(g_make_canvas);
+        if (g_build_valid) animtools_discard_build(&g_build);
         g_build_valid = false;
         g_make_bmp_count = 0;
-        set_canvas_blank(g_make_canvas);
         ui_textinput_set_text(g_make_name_input, "");
-        ui_textinput_set_text(g_make_size_input, "");
+        ui_text_set_content(g_make_size_value, "—");
         set_int_input(g_make_interval_input, 100);
         ui_text_set_content(g_make_frames_value, "0");
         ui_text_set_content(g_make_status, "已清除当前选择。");
@@ -2034,7 +2019,7 @@ static void on_make_export(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)e;
         (void)arg;
         if (!g_build_valid) {
-                ui_text_set_content(g_make_status, "请先选择 GIF 或精灵资源。");
+                ui_text_set_content(g_make_status, "请先导入 GIF 或图片。");
                 return;
         }
         read_input_u8(g_make_name_input, raw, sizeof(raw));
@@ -2047,7 +2032,10 @@ static void on_make_export(ui_widget_t *w, ui_event_t *e, void *arg)
                 animtools_sanitize_name(wraw, name, sizeof(name));
         }
         MultiByteToWideChar(CP_UTF8, 0, name, -1, wname, 64);
-        t = read_int_input(g_make_interval_input, g_build.t);
+        if (!read_int_range(g_make_interval_input, 5, 60000, &t)) {
+                ui_text_set_content(g_make_status, "请输入 5–60000 ms 的整数。");
+                return;
+        }
         if (!animtools_export(&g_build, g_sdcard, wname, msg, sizeof(msg))) {
                 ui_text_set_content(g_make_status, msg);
                 return;
@@ -2055,6 +2043,7 @@ static void on_make_export(ui_widget_t *w, ui_event_t *e, void *arg)
         index = espcfg_add_anim(name, g_build.frames, g_build.w, g_build.h, t,
                                 msg, sizeof(msg));
         if (index < 0) {
+                animtools_discard_export(g_sdcard, wname);
                 ui_text_set_content(g_make_status, msg);
                 return;
         }
@@ -2074,21 +2063,34 @@ static void on_make_export(ui_widget_t *w, ui_event_t *e, void *arg)
 static void apply_ui_item_style(int i, int hovered)
 {
         const ui_info_t *u = espcfg_ui(i);
-        bool active = u != NULL && u->index == g_ui_sel_index;
+        apply_resource_row(g_ui_items[i], g_ui_item_labels[i],
+                           u && u->index == g_ui_sel_index, hovered);
+}
 
-        if (g_ui_items[i] == NULL) {
-                return;
+static void set_meter_open(bool open)
+{
+        g_meter_open = open;
+        g_meter_preview_valid = false;
+        g_meter_reveal_pending = open;
+        if (g_meter_panel) st(g_meter_panel, "display", open ? "flex" : "none");
+        if (g_meter_toggle_label) {
+                ui_text_set_content(g_meter_toggle_label, open ? "收起仪表" : "仪表设置");
         }
-        apply_radio_style(g_ui_item_radios[i], g_ui_item_dots[i],
-                          g_ui_item_labels[i], active, hovered);
+        if (g_ui_list_scroll.view) scroll_box_move(&g_ui_list_scroll, false);
 }
 
 static void ui_clear_preview(void)
 {
+        set_meter_open(false);
         g_ui_sel = -1;
         g_ui_sel_index = -1;
+        if (g_ui_layer_label) ui_text_set_content(g_ui_layer_label, "切换图层");
         if (g_ui_canvas) {
                 set_canvas_blank(g_ui_canvas);
+        }
+        if (g_ui_bitmap[0]) {
+                DeleteFileW(g_ui_bitmap);
+                g_ui_bitmap[0] = L'\0';
         }
         if (g_ui_name_value) {
                 ui_text_set_content(g_ui_name_value, "-");
@@ -2127,40 +2129,41 @@ static void refresh_ui_list(void)
                         g_ui_sel = arr;
                 }
         }
+        if (g_ui_list_scroll.view) scroll_box_move(&g_ui_list_scroll, false);
 }
 
-static void render_ui(int arr)
+static bool render_ui_preview(int arr, const uipreview_meter_t *meter)
 {
         const ui_info_t *u = espcfg_ui(arr);
         wchar_t bmp[MAX_PATH];
         wchar_t desc[MAX_PATH];
         wchar_t wlab[128];
         char err[1024];
-        char buf[256];
-        float scale;
         int pixel;
 
         if (u == NULL || g_ui_canvas == NULL) {
-                return;
+                return false;
         }
-        scale = ui_get_actual_scale();
-        if (scale <= 0.01f) {
-                scale = 1.0f;
-        }
-        pixel = (int)(300.0f * scale + 0.5f);
+        ui_text_set_content(g_ui_name_value, u->name[0] ? u->name : "未命名");
+        ui_text_set_content(g_ui_file_value, u->dir[0] ? u->dir : "文本界面");
+        ui_text_set_content(g_ui_layer_label, u->lv ? "图层 · 动画上方" : "图层 · 动画下方");
+        pixel = MulDiv(g_ui_canvas_side, app_window_dpi(), 96);
         swprintf(bmp, MAX_PATH, L"%ls\\u%u.bmp", g_preview_dir, ++g_ui_seq);
         err[0] = '\0';
         if (u->dir[0] != '\0') {
                 if (!espcfg_ui_file_path(u, desc, MAX_PATH)) {
                         set_canvas_blank(g_ui_canvas);
                         ui_text_set_content(g_ui_status, "无法解析描述文件路径。");
-                        return;
+                        return false;
                 }
-                if (!uipreview_render(desc, NULL, espcfg_sdcard(), pixel, bmp,
-                                      err, sizeof(err))) {
-                        set_canvas_blank(g_ui_canvas);
-                        ui_text_set_content(g_ui_status, err);
-                        return;
+                bool ok = meter ?
+                    uipreview_render_meter(desc, espcfg_sdcard(), pixel, bmp, meter,
+                                           err, sizeof(err)) :
+                    uipreview_render(desc, NULL, espcfg_sdcard(), pixel, bmp, err, sizeof(err));
+                if (!ok) {
+                        if (!meter) set_canvas_blank(g_ui_canvas);
+                        ui_text_set_content(meter ? g_meter_status : g_ui_status, err);
+                        return false;
                 }
         } else if (u->lab[0] != '\0') {
                 MultiByteToWideChar(CP_UTF8, 0, u->lab, -1, wlab, 128);
@@ -2168,20 +2171,24 @@ static void render_ui(int arr)
                                       err, sizeof(err))) {
                         set_canvas_blank(g_ui_canvas);
                         ui_text_set_content(g_ui_status, err);
-                        return;
+                        return false;
                 }
         } else {
                 set_canvas_blank(g_ui_canvas);
                 ui_text_set_content(g_ui_status, "该 UI 没有 dir= 或 lab=。");
-                return;
+                return false;
         }
-        set_canvas_image_240(g_ui_canvas, bmp, 240, 240, 300);
-        ui_text_set_content(g_ui_name_value, u->name[0] ? u->name : "-");
-        ui_text_set_content(g_ui_file_value,
-                            u->dir[0] ? u->dir : "(legacy lab)");
-        snprintf(buf, sizeof(buf), "已预览 [ui:%d] %s。", u->index,
-                 u->name[0] ? u->name : "未命名");
-        ui_text_set_content(g_ui_status, buf);
+        set_canvas_image_240(g_ui_canvas, bmp, 240, 240);
+        if (g_ui_bitmap[0]) DeleteFileW(g_ui_bitmap);
+        wcscpy(g_ui_bitmap, bmp);
+        g_ui_preview_pixels = pixel;
+        if (!meter) ui_text_set_content(g_ui_status, "");
+        return true;
+}
+
+static bool render_ui(int arr)
+{
+        return render_ui_preview(arr, NULL);
 }
 
 static void select_ui(int arr)
@@ -2192,6 +2199,7 @@ static void select_ui(int arr)
         if (u == NULL) {
                 return;
         }
+        set_meter_open(false);
         g_ui_sel = arr;
         g_ui_sel_index = u->index;
         for (i = 0; i < ESPCFG_MAX_UIS; i++) {
@@ -2247,8 +2255,8 @@ static void on_ui_reset(ui_widget_t *w, ui_event_t *e, void *arg)
         } else {
                 ui_clear_preview();
         }
-        ui_text_set_content(g_ui_status,
-                            "已重载：重新读取 config.txt 并刷新预览。");
+        refresh_anim_list();
+        refresh_event_list();
 }
 
 static void on_ui_delete(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -2265,9 +2273,9 @@ static void on_ui_delete(ui_widget_t *w, ui_event_t *e, void *arg)
                 ui_text_set_content(g_ui_status, "请先在右侧选择一个 UI。");
                 return;
         }
-        swprintf(text, 512, L"确定删除 [ui:%d] 及其描述文件吗？",
+        swprintf(text, 512, L"从配置移除 [ui:%d]？描述文件会保留。\n请更新引用该编号的触摸事件。",
                  g_ui_sel_index);
-        if (MessageBoxW(app_window_hwnd(), text, L"删除 UI",
+        if (MessageBoxW(app_window_hwnd(), text, L"移除界面",
                         MB_YESNO | MB_ICONWARNING) != IDYES) {
                 return;
         }
@@ -2275,6 +2283,7 @@ static void on_ui_delete(ui_widget_t *w, ui_event_t *e, void *arg)
                 ui_text_set_content(g_ui_status, msg);
                 return;
         }
+        snprintf(msg, sizeof(msg), "已从配置移除 [ui:%d]，描述文件已保留。", g_ui_sel_index);
         g_ui_sel = -1;
         g_ui_sel_index = -1;
         refresh_ui_list();
@@ -2291,6 +2300,215 @@ static void on_ui_delete(ui_widget_t *w, ui_event_t *e, void *arg)
                 ui_clear_preview();
         }
         ui_text_set_content(g_ui_status, msg);
+}
+
+static void on_ui_layer(ui_widget_t *w, ui_event_t *event, void *arg)
+{
+        (void)w;
+        (void)event;
+        (void)arg;
+        int index = g_ui_sel_index;
+        const ui_info_t *ui = espcfg_ui(espcfg_find_ui(index));
+        char error[512];
+        if (!ui) {
+                ui_text_set_content(g_ui_status, "请先选择界面。");
+                return;
+        }
+        if (!espcfg_save_ui_layer(index, !ui->lv, error, sizeof(error))) {
+                ui_text_set_content(g_ui_status, error);
+                return;
+        }
+        select_ui(espcfg_find_ui(index));
+}
+
+static void refresh_meter_inputs(void)
+{
+        const ui_meter_t *meter = &g_meters[g_meter_index];
+        char label[128];
+        snprintf(label, sizeof(label), "%s %d/%d",
+                 meter->arc ? "圆弧" : "进度条", g_meter_index + 1, g_meter_count);
+        ui_text_set_content(g_meter_label, label);
+        set_int_input(g_meter_inputs[0], meter->min);
+        set_int_input(g_meter_inputs[1], meter->max);
+        set_int_input(g_meter_inputs[2], meter->value);
+}
+
+static void on_meter_toggle(ui_widget_t *w, ui_event_t *event, void *arg)
+{
+        (void)w;
+        (void)event;
+        (void)arg;
+        if (g_meter_open) {
+                set_meter_open(false);
+                render_ui(g_ui_sel);
+                return;
+        }
+        const ui_info_t *ui = espcfg_ui(espcfg_find_ui(g_ui_sel_index));
+        g_meter_count = espcfg_read_meters(ui, g_meters);
+        if (g_meter_count <= 0) {
+                ui_text_set_content(g_ui_status, g_meter_count == 0 ?
+                    "此界面没有进度条或圆弧仪表。" : "请选中可读取描述文件的界面。");
+                return;
+        }
+        g_meter_index = 0;
+        refresh_meter_inputs();
+        set_meter_open(true);
+        ui_text_set_content(g_ui_status, "");
+}
+
+static bool read_meter_override(uipreview_meter_t *draft)
+{
+        draft->index = g_meter_index;
+        return read_int_range(g_meter_inputs[0], -32768, 32767, &draft->min) &&
+               read_int_range(g_meter_inputs[1], -32768, 32767, &draft->max) &&
+               read_int_range(g_meter_inputs[2], -32768, 32767, &draft->value) &&
+               draft->min < draft->max && draft->value >= draft->min && draft->value <= draft->max;
+}
+
+static void meter_preview_frame(void)
+{
+        static uint64_t last_update;
+        static bool invalid;
+        if (!g_meter_open || g_active_page != PAGE_UI || g_ui_sel < 0) {
+                invalid = false;
+                return;
+        }
+        if (g_meter_reveal_pending) {
+                g_meter_reveal_pending = false;
+                ui_widget_t *row = g_ui_items[g_ui_sel];
+                float item_y, view_y;
+                ui_widget_get_offset(row, NULL, NULL, &item_y);
+                ui_widget_get_offset(g_ui_list_scroll.view, NULL, NULL, &view_y);
+                float bottom = item_y - view_y + row->border_box.height;
+                float height = g_ui_list_scroll.view->content_box.height;
+                if (bottom > height) {
+                        g_ui_list_scroll.offset += bottom - height;
+                } else if (item_y < view_y) {
+                        g_ui_list_scroll.offset -= view_y - item_y;
+                }
+                scroll_box_move(&g_ui_list_scroll, false);
+        }
+        uint64_t now = GetTickCount64();
+        if (now - last_update < 120) return;
+        last_update = now;
+        uipreview_meter_t draft;
+        if (!read_meter_override(&draft)) {
+                if (!invalid) ui_text_set_content(g_meter_status, "输入超出有效范围");
+                invalid = true;
+                return;
+        }
+        bool changed = !g_meter_preview_valid || draft.index != g_meter_preview.index ||
+            draft.min != g_meter_preview.min || draft.max != g_meter_preview.max ||
+            draft.value != g_meter_preview.value;
+        if (changed) {
+                g_meter_preview = draft;
+                g_meter_preview_valid = true;
+                if (!render_ui_preview(g_ui_sel, &draft)) return;
+        }
+        if (changed || invalid) {
+                const ui_meter_t *stored = &g_meters[g_meter_index];
+                bool unsaved = draft.min != stored->min || draft.max != stored->max ||
+                               draft.value != stored->value;
+                ui_text_set_content(g_meter_status, unsaved ? "预览中 · 尚未保存" : "");
+        }
+        invalid = false;
+}
+
+static void on_meter_next(ui_widget_t *w, ui_event_t *event, void *arg)
+{
+        (void)w;
+        (void)event;
+        (void)arg;
+        if (g_meter_count > 1) {
+                const ui_meter_t *meter = &g_meters[g_meter_index];
+                int values[] = {meter->min, meter->max, meter->value};
+                for (int i = 0; i < 3; i++) {
+                        int current;
+                        if (!read_int_range(g_meter_inputs[i], INT_MIN, INT_MAX, &current) ||
+                            current != values[i]) {
+                                ui_text_set_content(g_ui_status, "请先保存当前仪表，或关闭设置放弃修改。");
+                                return;
+                        }
+                }
+                g_meter_index = (g_meter_index + 1) % g_meter_count;
+                g_meter_preview_valid = false;
+                refresh_meter_inputs();
+                ui_text_set_content(g_ui_status, "");
+        }
+}
+
+static void on_meter_save(ui_widget_t *w, ui_event_t *event, void *arg)
+{
+        (void)w;
+        (void)event;
+        (void)arg;
+        uipreview_meter_t draft;
+        if (!read_meter_override(&draft)) {
+                ui_text_set_content(g_ui_status, "请填入 −32768 至 32767 的整数，并检查当前值是否在范围内。");
+                return;
+        }
+        const ui_info_t *ui = espcfg_ui(espcfg_find_ui(g_ui_sel_index));
+        char error[512];
+        if (!espcfg_save_meter(ui, g_meter_index, &g_meters[g_meter_index],
+                               draft.min, draft.max, draft.value, error, sizeof(error))) {
+                ui_text_set_content(g_ui_status, error);
+                return;
+        }
+        int index = g_meter_index;
+        g_meter_count = espcfg_read_meters(ui, g_meters);
+        if (index >= g_meter_count) {
+                set_meter_open(false);
+        } else {
+                refresh_meter_inputs();
+                g_meter_preview_valid = false;
+                ui_text_set_content(g_meter_status, "");
+        }
+        if (render_ui(g_ui_sel)) ui_text_set_content(g_ui_status, "仪表设置已保存。");
+}
+
+static void build_meter_panel(ui_widget_t *parent)
+{
+        static const char *const labels[] = {"最小值", "最大值", "当前值"};
+        g_meter_panel = theme_box("pp-column");
+        st(g_meter_panel, "display", "none");
+        st(g_meter_panel, "width", "100%");
+        st(g_meter_panel, "padding", "8px");
+        st(g_meter_panel, "margin-top", "8px");
+        st(g_meter_panel, "border-radius", "8px");
+        st(g_meter_panel, "flex-shrink", "0");
+        set_paint(g_meter_panel, "fill-raised");
+        ui_widget_t *header = theme_box("pp-row");
+        ui_widget_append(g_meter_panel, header);
+        g_meter_label = make_text("", "14px", "fg-title", 1);
+        ui_widget_add_class(g_meter_label, "pp-fill");
+        ui_widget_append(header, g_meter_label);
+        ui_widget_t *next = make_action_button("下一个", on_meter_next, NULL, NULL);
+        st(next, "height", "27px");
+        st(next, "padding", "0px 8px");
+        ui_widget_append(header, next);
+        for (int i = 0; i < 3; i++) {
+                ui_widget_t *row = theme_box("pp-row");
+                st(row, "margin-top", "5px");
+                ui_widget_t *label = make_text(labels[i], "12px", "fg-body", 0);
+                ui_widget_add_class(label, "pp-fill");
+                ui_widget_append(row, label);
+                g_meter_inputs[i] = make_text_input("", "110px", NULL);
+                st(g_meter_inputs[i], "height", "27px");
+                st(g_meter_inputs[i], "font-size", "13px");
+                ui_widget_append(row, g_meter_inputs[i]);
+                ui_widget_append(g_meter_panel, row);
+        }
+        ui_widget_t *footer = theme_box("pp-row");
+        st(footer, "margin-top", "7px");
+        g_meter_status = make_text("", "11px", "fg-muted", 0);
+        ui_widget_add_class(g_meter_status, "pp-fill");
+        ui_widget_append(footer, g_meter_status);
+        ui_widget_t *save = make_action_button("保存", on_meter_save, NULL, NULL);
+        st(save, "height", "27px");
+        st(save, "padding", "0px 8px");
+        ui_widget_append(footer, save);
+        ui_widget_append(g_meter_panel, footer);
+        ui_widget_append(parent, g_meter_panel);
 }
 
 /* ---------------- 用户事件配置 ---------------- */
@@ -2697,8 +2915,7 @@ static int event_preview_anim(const anim_info_t *a)
         g_ev_interval = a->t > 0 ? a->t : 100;
         g_ev_iw = a->w > 0 ? a->w : 80;
         g_ev_ih = a->h > 0 ? a->h : 80;
-        set_canvas_image_240(g_event_preview, g_ev_bmps[0], g_ev_iw, g_ev_ih,
-                             300);
+        set_canvas_image_240(g_event_preview, g_ev_bmps[0], g_ev_iw, g_ev_ih);
         snprintf(g_ev_cur_class, sizeof(g_ev_cur_class), "anim");
         g_ev_cur_num = a->index;
         return 1;
@@ -2743,7 +2960,7 @@ static int event_preview_ui(int ui_index)
                 return 0;
         }
         g_ev_playing = false;
-        set_canvas_image_240(g_event_preview, bmp, 240, 240, 300);
+        set_canvas_image_240(g_event_preview, bmp, 240, 240);
         snprintf(g_ev_cur_class, sizeof(g_ev_cur_class), "ui");
         g_ev_cur_num = ui_index;
         return 1;
@@ -3180,7 +3397,7 @@ static int event_start_anim(int ev, int owner)
         g_ev_interval = p->t > 0 ? p->t : 100;
         g_ev_iw = p->w;
         g_ev_ih = p->h;
-        set_canvas_image_240(g_event_canvas, p->bmps[0], p->w, p->h, 300);
+        set_canvas_image_240(g_event_canvas, p->bmps[0], p->w, p->h);
         return 1;
 }
 
@@ -3193,8 +3410,7 @@ static int event_show_stage(int ev, int owner)
         }
         event_stop_player();
         if (p->kind == 2) {
-                set_canvas_image_240(g_event_canvas, p->bmps[0], p->w, p->h,
-                                     300);
+                set_canvas_image_240(g_event_canvas, p->bmps[0], p->w, p->h);
         }
         return 0;
 }
@@ -3438,7 +3654,7 @@ static void event_frame_tick(uint64_t timestamp)
                                 g_ev_play_played++;
                                 set_canvas_image_240(g_event_canvas,
                                                      p->bmps[g_ev_play_frame],
-                                                     p->w, p->h, 300);
+                                                     p->w, p->h);
                                 if (g_ev_play_total > 0 &&
                                     g_ev_play_played >= g_ev_play_total) {
                                         if (p->back &&
@@ -3456,7 +3672,7 @@ static void event_frame_tick(uint64_t timestamp)
                                                 set_canvas_image_240(
                                                     g_event_canvas,
                                                     p->bmps[sf], p->w,
-                                                    p->h, 300);
+                                                    p->h);
                                                 g_ev_playing = false;
                                         } else {
                                                 g_ev_play_played = 0;
@@ -3479,8 +3695,12 @@ static void ed_build_res(void);
 static void ed_build_cn(void);
 static void ed_build_misc(void);
 static void ed_update_canvas(void);
-static void ed_reset_inputs(void);
+static void ed_build_content(void);
+static bool ed_collect_fields(char *err, size_t cap);
+static bool ed_refresh_command(bool collect);
+static void ed_update_event_label(void);
 static void ed_defaults(void);
+static void ed_prepare_sa_frames(bool all);
 
 static void on_ed_btn_over(ui_widget_t *w, ui_event_t *e, void *arg)
 {
@@ -3502,7 +3722,7 @@ static ui_widget_t *ed_button(const char *text, ui_event_handler_t cb,
                               void *data, int primary)
 {
         ui_widget_t *b = ui_create_widget(NULL);
-        ui_widget_t *l = make_text(text, "15px",
+        ui_widget_t *l = make_text(text, "13px",
                                    primary ? "fg-white" : "fg-title", 0);
 
         st(b, "height", "32px");
@@ -3511,7 +3731,8 @@ static ui_widget_t *ed_button(const char *text, ui_event_handler_t cb,
         st(b, "display", "flex");
         st(b, "align-items", "center");
         st(b, "justify-content", "center");
-        st(b, "border-radius", "4px");
+        st(b, "border-radius", "7px");
+        st(b, "flex-shrink", "0");
         set_paint(b, primary ? "fill-accent" : "fill-secondary");
         st(b, "border", "none");
         st(l, "pointer-events", "none");
@@ -3537,18 +3758,94 @@ static ui_widget_t *ed_row(void)
         return row;
 }
 
-static void ed_labeled_input(ui_widget_t *row, const char *label,
-                             const char *value, const char *width,
-                             ui_widget_t **input_out)
+static void on_ed_field_change(ui_widget_t *w, ui_event_t *e, void *arg)
 {
-        ui_widget_t *lab = make_text(label, "14px", "fg-body", 0);
+        (void)w;
+        (void)e;
+        (void)arg;
+        g_ed_command_dirty = true;
+        ui_text_set_content(g_ed_status, "");
+}
 
-        st(lab, "width", "86px");
-        st(lab, "flex-shrink", "0");
-        ui_widget_append(row, lab);
-        *input_out = make_text_input(value, width, "");
-        st(*input_out, "flex-shrink", "0");
-        ui_widget_append(row, *input_out);
+static ui_widget_t *ed_make_field(ui_widget_t *row, const char *label,
+                                  const char *value, const char *width)
+{
+        ui_widget_t *column = theme_box("pp-column");
+        ui_widget_t *input = make_text_input(value, width, NULL);
+
+        st(row, "min-height", "54px");
+        st(row, "align-items", "flex-start");
+        char column_width[24];
+        snprintf(column_width, sizeof(column_width), "%dpx", atoi(width) + 10);
+        st(column, "width", strcmp(width, "100%") == 0 ? width : column_width);
+        st(column, "height", "54px");
+        st(column, "flex-shrink", "0");
+        ui_widget_t *caption = make_text(label, "12px", "fg-body", 0);
+        st(caption, "height", "17px");
+        st(caption, "flex-shrink", "0");
+        ui_widget_append(column, caption);
+        st(input, "margin-top", "3px");
+        st(input, "height", "30px");
+        st(input, "flex-shrink", "0");
+        st(input, "font-size", "14px");
+        ui_widget_on(input, "change", on_ed_field_change, NULL);
+        ui_widget_append(column, input);
+        ui_widget_append(row, column);
+        return input;
+}
+
+static ui_widget_t *ed_number(ui_widget_t *row, const char *label, const char *width,
+                              int *value, int min, int max)
+{
+        char text[24];
+        snprintf(text, sizeof(text), "%d", *value);
+        ui_widget_t *input = ed_make_field(row, label, text, width);
+        if (g_ed_field_count < ED_MAX_FIELDS) {
+                g_ed_fields[g_ed_field_count++] = (ed_field){input, label, value, min, max, NULL, 0};
+        }
+        return input;
+}
+
+static ui_widget_t *ed_text(ui_widget_t *row, const char *label, const char *width,
+                            char *value, size_t capacity)
+{
+        ui_widget_t *input = ed_make_field(row, label, value, width);
+        if (g_ed_field_count < ED_MAX_FIELDS) {
+                g_ed_fields[g_ed_field_count++] = (ed_field){input, label, NULL, 0, 0, value, capacity};
+        }
+        return input;
+}
+
+static bool ed_collect_fields(char *err, size_t cap)
+{
+        bool ok = true;
+        for (int i = 0; i < g_ed_field_count; i++) {
+                const ed_field *field = &g_ed_fields[i];
+                char issue[120] = "";
+                if (field->number) {
+                        if (!read_int_range(field->input, field->min, field->max, field->number)) {
+                                snprintf(issue, sizeof(issue), "%s须为 %d 到 %d 的整数。",
+                                         field->label, field->min, field->max);
+                        }
+                } else {
+                        wchar_t text[256];
+                        size_t n = ui_textinput_get_text_w(field->input, 0, 255, text);
+                        text[n < 255 ? n : 255] = L'\0';
+                        char utf8[1024];
+                        int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, text, -1,
+                                                       utf8, sizeof(utf8), NULL, NULL);
+                        if (n >= 255 || size <= 0 || (size_t)size > field->capacity) {
+                                snprintf(issue, sizeof(issue), "%s过长或包含无效字符。", field->label);
+                        } else {
+                                memcpy(field->text, utf8, (size_t)size);
+                        }
+                }
+                if (issue[0] && ok) {
+                        if (err) snprintf(err, cap, "%s", issue);
+                        ok = false;
+                }
+        }
+        return ok;
 }
 
 static void on_ed_close(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -3557,63 +3854,34 @@ static void on_ed_close(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)e;
         (void)arg;
         g_ed_open = false;
+        g_ed_playing = false;
         if (g_editor_standalone) {
                 app_window_close();
                 return;
         }
-        if (g_ed_window) {
-                ptk_window_hide(g_ed_window);
-        }
+        st(g_ed_win, "display", "none");
 }
 
-static void on_ed_back(ui_widget_t *w, ui_event_t *e, void *arg)
+static bool copy_clipboard(const char *utf8)
 {
-        (void)w;
-        (void)e;
-        (void)arg;
-        if (g_ed_step == ED_STEP_RESULT) {
-                g_ed_step = ED_STEP_PARAMS;
-        } else if (g_ed_step == ED_STEP_PARAMS) {
-                g_ed_step = ED_STEP_KIND;
-        } else {
-                on_ed_close(w, e, arg);
-                return;
+        int length = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
+        if (length <= 0) return false;
+        HGLOBAL buffer = GlobalAlloc(GMEM_MOVEABLE, sizeof(wchar_t) * (size_t)length);
+        if (!buffer) return false;
+        wchar_t *text = GlobalLock(buffer);
+        if (!text) {
+                GlobalFree(buffer);
+                return false;
         }
-        ed_rebuild();
-}
-
-static void copy_clipboard(const char *utf8)
-{
-        wchar_t *w = NULL;
-        int n;
-
-        n = MultiByteToWideChar(CP_UTF8, 0, utf8 ? utf8 : "", -1, NULL, 0);
-        if (n <= 0) {
-                return;
-        }
-        w = (wchar_t *)malloc(sizeof(wchar_t) * (size_t)n);
-        if (w == NULL) {
-                return;
-        }
-        MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w, n);
+        MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, text, length);
+        GlobalUnlock(buffer);
+        bool copied = false;
         if (OpenClipboard(app_window_hwnd())) {
-                HGLOBAL h;
-                void *p;
-
-                EmptyClipboard();
-                h = GlobalAlloc(GMEM_MOVEABLE,
-                                sizeof(wchar_t) * (size_t)n);
-                if (h) {
-                        p = GlobalLock(h);
-                        if (p) {
-                                memcpy(p, w, sizeof(wchar_t) * (size_t)n);
-                                GlobalUnlock(h);
-                                SetClipboardData(CF_UNICODETEXT, h);
-                        }
-                }
+                copied = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, buffer) != NULL;
                 CloseClipboard();
         }
-        free(w);
+        if (!copied) GlobalFree(buffer);
+        return copied;
 }
 
 static void on_ed_copy(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -3621,8 +3889,36 @@ static void on_ed_copy(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)w;
         (void)e;
         (void)arg;
-        copy_clipboard(g_ed_cmd);
-        ui_text_set_content(g_ed_status, "已复制指令到剪贴板。");
+        if (!ed_refresh_command(true)) {
+                ui_text_set_content(g_ed_status, "请先修正指令预览中的参数。");
+                return;
+        }
+        bool copied = copy_clipboard(g_ed_cmd);
+        ui_text_set_content(g_ed_status, copied ? "已复制指令。" : "剪贴板暂不可用，请重试。");
+}
+
+static void ed_show_event_picker(bool open)
+{
+        g_ed_event_picker_open = open;
+        st(g_ed_event_panel, "display", open ? "flex" : "none");
+}
+
+static void on_ed_event_picker(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)e;
+        (void)arg;
+        ed_show_event_picker(!g_ed_event_picker_open);
+}
+
+static void on_ed_target(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)arg;
+        g_ed_target = (int)(intptr_t)e->data;
+        ed_show_event_picker(false);
+        ed_update_event_label();
+        ui_text_set_content(g_ed_status, "");
 }
 
 static void on_ed_bind(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -3632,17 +3928,43 @@ static void on_ed_bind(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)w;
         (void)e;
         (void)arg;
-        if (g_event_sel < 0) {
-                ui_text_set_content(g_ed_status,
-                                    "请先在页面选择一个用户事件。");
+        if (!ed_refresh_command(true)) {
+                ui_text_set_content(g_ed_status, "请先修正指令预览中的参数。");
                 return;
         }
-        if (espcfg_event_append(g_event_sel, g_ed_cmd, msg, sizeof(msg))) {
-                refresh_event_list();
-                ui_text_set_content(g_ed_status, msg);
-        } else {
-                ui_text_set_content(g_ed_status, msg);
+        if (strlen(g_ed_cmd) > 80) {
+                ui_text_set_content(g_ed_status, "事件动作最多 80 字节。可缩短参数或复制指令使用。");
+                return;
         }
+        if (!espcfg_event(g_ed_target)) {
+                ed_show_event_picker(true);
+                ui_text_set_content(g_ed_status, "请先选择要添加指令的触摸事件。");
+                return;
+        }
+        if (espcfg_event_append(g_ed_target, g_ed_cmd, msg, sizeof(msg))) {
+                const event_info_t *ev = espcfg_event(g_ed_target);
+                snprintf(msg, sizeof(msg), "已添加到「%s」，保存至工作区配置。", ev->label);
+                refresh_event_list();
+        }
+        ed_update_event_label();
+        ui_text_set_content(g_ed_status, msg);
+}
+
+static void ed_update_event_label(void)
+{
+        const event_info_t *event = espcfg_event(g_ed_target);
+        char label[100];
+
+        if (event) {
+                int count = 0;
+                for (const char *p = event->value; *p; p++) {
+                        if (*p == '[') count++;
+                }
+                snprintf(label, sizeof(label), "目标 · %s  %d/4", event->label, count);
+        } else {
+                snprintf(label, sizeof(label), "选择绑定事件");
+        }
+        ui_text_set_content(g_ed_event_label, label);
 }
 
 static void on_ed_kind_click(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -3651,109 +3973,106 @@ static void on_ed_kind_click(ui_widget_t *w, ui_event_t *e, void *arg)
 
         (void)w;
         (void)arg;
+        if (kind == g_ed_kind) return;
+        ed_collect_fields(NULL, 0);
+        if (g_ed_kind <= ED_K_ML) {
+                g_ed_position[g_ed_kind][0] = g_ed_x;
+                g_ed_position[g_ed_kind][1] = g_ed_y;
+        }
         g_ed_kind = kind;
-        g_ed_step = ED_STEP_PARAMS;
+        if (kind <= ED_K_ML) {
+                g_ed_x = g_ed_position[kind][0];
+                g_ed_y = g_ed_position[kind][1];
+        }
+        ed_show_event_picker(false);
+        g_editor_scroll.offset = 0;
         ed_rebuild();
 }
 
-static void ed_build_kind_step(void)
+static void ed_build_event_picker(void)
 {
-        static const char *names[6] = {
-            "动画播放  sa", "LVGL 组件  ml", "显示 UI  su",
-            "资源预加载/卸载  pl/ul", "系统指令  cn", "其它  ef/sa/sr/ev",
-        };
-        ui_widget_t *title;
-        ui_widget_t *hint;
-        ui_widget_t *grid;
-        int i;
-
-        title = make_text("选择指令类型", "20px", "fg-title", 1);
-        ui_widget_append(g_ed_body, title);
-        hint = make_text("选择类型后按协议填写参数；动画/组件可拖动定位，"
-                         "最后生成指令并复制或绑定。",
-                         "14px", "fg-body", 0);
-        make_wrap(hint);
-        st(hint, "width", "100%");
-        st(hint, "margin-top", "8px");
-        ui_widget_append(g_ed_body, hint);
-
-        grid = ui_create_widget(NULL);
-        st(grid, "display", "flex");
-        st(grid, "flex-direction", "column");
-        st(grid, "margin-top", "14px");
-        ui_widget_append(g_ed_body, grid);
-        for (i = 0; i < 6; i++) {
-                ui_widget_t *b =
-                    ed_button(names[i], on_ed_kind_click,
-                              (void *)(intptr_t)i, i == 0);
-                st(b, "width", "100%");
-                st(b, "height", "42px");
-                st(b, "flex-shrink", "0");
-                st(b, "margin-bottom", "8px");
-                ui_widget_append(grid, b);
+        g_ed_event_panel = theme_box("pp-column");
+        st(g_ed_event_panel, "position", "absolute");
+        st(g_ed_event_panel, "right", "16px");
+        st(g_ed_event_panel, "bottom", "112px");
+        st(g_ed_event_panel, "z-index", "1");
+        st(g_ed_event_panel, "width", "436px");
+        st(g_ed_event_panel, "padding", "12px");
+        st(g_ed_event_panel, "box-sizing", "border-box");
+        st(g_ed_event_panel, "border-radius", "10px");
+        set_paint(g_ed_event_panel, "fill-surface");
+        set_paint(g_ed_event_panel, "edge-panel");
+        set_paint(g_ed_event_panel, "shadow-popup");
+        ui_widget_append(g_ed_event_panel, make_text("选择触发事件", "15px", "fg-title", 1));
+        for (int group = 0; group < 4; group++) {
+                ui_widget_t *row = ed_row();
+                ui_widget_append(g_ed_event_panel, row);
+                int order[] = {1, 0, 2, 3};
+                for (int i = 0; i < (group < 3 ? 4 : 1); i++) {
+                        int index = group < 3 ? group * 4 + order[i] : ESPCFG_EVENT_COUNT - 1;
+                        const event_info_t *event = espcfg_event(index);
+                        ui_widget_t *button = ed_button(event->label, on_ed_target,
+                                                        (void *)(intptr_t)index, 0);
+                        st(button, "padding", "0 8px");
+                        st(button, "margin-right", "6px");
+                        ui_widget_append(row, button);
+                }
         }
+        ui_widget_append(g_ed_win, g_ed_event_panel);
+        ed_show_event_picker(false);
 }
 
-static void ed_build_result_step(void)
+static void ed_build_output(void)
 {
-        ui_widget_t *title;
-        ui_widget_t *box;
-        ui_widget_t *code;
-        ui_widget_t *row;
-        ui_widget_t *note;
-        char buf[256];
-        const event_info_t *ev = espcfg_event(g_event_sel);
+        ui_widget_t *footer = theme_box("pp-column");
+        st(footer, "width", "100%");
+        st(footer, "box-sizing", "border-box");
+        st(footer, "padding", "8px 16px 6px");
+        st(footer, "flex-shrink", "0");
+        set_paint(footer, "fill-chrome");
+        set_paint(footer, "top-divider");
+        ui_widget_append(g_ed_win, footer);
 
-        title = make_text("生成的指令", "20px", "fg-title", 1);
-        ui_widget_append(g_ed_body, title);
+        ui_widget_t *row = theme_box("pp-row");
+        st(row, "align-items", "center");
+        ui_widget_append(footer, row);
+        ui_widget_t *preview = theme_box("pp-column");
+        ui_widget_add_class(preview, "pp-fill");
+        st(preview, "min-width", "0px");
+        st(preview, "margin-right", "12px");
+        ui_widget_append(row, preview);
+        g_ed_output_caption = make_text("指令预览", "12px", "fg-muted", 0);
+        ui_widget_append(preview, g_ed_output_caption);
+        g_ed_output = make_text("", "13px", "fg-accent", 0);
+        make_wrap(g_ed_output);
+        st(g_ed_output, "width", "100%");
+        st(g_ed_output, "height", "60px");
+        st(g_ed_output, "flex-shrink", "0");
+        ui_widget_append(preview, g_ed_output);
 
-        box = ui_create_widget(NULL);
-        st(box, "width", "100%");
-        st(box, "box-sizing", "border-box");
-        st(box, "margin-top", "10px");
-        st(box, "padding", "12px");
-        set_paint(box, "edge-input");
-        st(box, "border-radius", "8px");
-        set_paint(box, "fill-raised");
-        ui_widget_append(g_ed_body, box);
-        code = make_text(g_ed_cmd, "17px", "fg-accent", 1);
-        make_wrap(code);
-        st(code, "width", "100%");
-        ui_widget_append(box, code);
+        ui_widget_t *actions = theme_box("pp-column");
+        st(actions, "flex-shrink", "0");
+        ui_widget_append(row, actions);
+        ui_widget_t *buttons = theme_box("pp-row");
+        ui_widget_append(actions, buttons);
+        ui_widget_append(buttons, ed_button("复制指令", on_ed_copy, NULL, 1));
+        ui_widget_t *bind = ed_button("添加到事件", on_ed_bind, NULL, 0);
+        st(bind, "margin-left", "6px");
+        ui_widget_append(buttons, bind);
+        ui_widget_t *target = ed_button("", on_ed_event_picker, NULL, 0);
+        st(target, "width", "100%");
+        st(target, "height", "26px");
+        st(target, "margin-top", "4px");
+        g_ed_event_label = ui_widget_get_child(target, 0);
+        ui_widget_append(actions, target);
+        ed_update_event_label();
 
-        row = ed_row();
-        st(row, "margin-top", "14px");
-        ui_widget_append(g_ed_body, row);
-        ui_widget_append(row, ed_button("复制指令", on_ed_copy, NULL, 1));
-        {
-                ui_widget_t *b = ed_button("绑定到选中事件", on_ed_bind, NULL, 0);
-                st(b, "margin-left", "10px");
-                ui_widget_append(row, b);
-        }
-
-        if (ev) {
-                snprintf(buf, sizeof(buf), "绑定目标：%s  %s", ev->key,
-                         ev->label);
-        } else {
-                snprintf(buf, sizeof(buf), "绑定目标：未选择事件");
-        }
-        note = make_text(buf, "14px", "fg-body", 0);
-        st(note, "margin-top", "12px");
-        ui_widget_append(g_ed_body, note);
-        note = make_text(
-            "提示：固件每个事件最多 4 条动作，单条动作上限 80 字符；"
-            "超过时请复制指令后通过其它方式使用。",
-            "13px", "fg-subtle", 0);
-        make_wrap(note);
-        st(note, "width", "100%");
-        st(note, "margin-top", "6px");
-        ui_widget_append(g_ed_body, note);
+        g_ed_status = make_text("", "12px", "fg-muted", 0);
+        st(g_ed_status, "height", "20px");
+        st(g_ed_status, "width", "100%");
+        ui_widget_append(footer, g_ed_status);
+        ed_build_event_picker();
 }
-
-static void on_ed_title_down(ui_widget_t *w, ui_event_t *e, void *arg);
-static void on_ed_title_move(ui_widget_t *w, ui_event_t *e, void *arg);
-static void on_ed_title_up(ui_widget_t *w, ui_event_t *e, void *arg);
-static void on_ed_min(ui_widget_t *w, ui_event_t *e, void *arg);
 
 static void on_titlebar_drag(ui_widget_t *w, ui_event_t *e, void *arg);
 
@@ -3763,8 +4082,6 @@ static void ed_build_chrome(void)
         ui_widget_t *title_drag;
         ui_widget_t *btns;
         ui_widget_t *title;
-        ui_widget_t *back;
-        ui_widget_t *min_btn;
         ui_widget_t *close;
 
         titlebar = ui_create_widget(NULL);
@@ -3792,212 +4109,95 @@ static void ed_build_chrome(void)
         title = make_text("指令编辑器", "18px", "fg-title", 1);
         st(title, "pointer-events", "none");
         ui_widget_append(title_drag, title);
-        if (g_editor_standalone) {
-                ui_widget_on(title_drag, "mousedown", on_titlebar_drag, NULL);
-        } else {
-                ui_widget_on(title_drag, "mousedown", on_ed_title_down, NULL);
-                ui_widget_on(title_drag, "mousemove", on_ed_title_move, NULL);
-                ui_widget_on(title_drag, "mouseup", on_ed_title_up, NULL);
-        }
+        ui_widget_on(title_drag, "mousedown", on_titlebar_drag, NULL);
         ui_widget_append(titlebar, title_drag);
         btns = ui_create_widget(NULL);
         st(btns, "display", "flex");
         st(btns, "align-items", "center");
         st(btns, "flex-shrink", "0");
         ui_widget_append(titlebar, btns);
+        ui_widget_append(btns, make_theme_button(&g_ed_theme_label, &g_ed_theme_icon));
         if (g_editor_standalone) {
-                ui_widget_append(btns, make_theme_button());
+                close = theme_box("pp-editor-control");
+                ui_widget_add_class(close, "pp-editor-close");
+                ui_widget_append(close, make_icon(ICON_CLOSE, 16, "fg-title"));
+                ui_widget_on(close, "click", on_ed_close, NULL);
+        } else {
+                close = ed_button("返回", on_ed_close, NULL, 0);
+                st(close, "margin-left", "8px");
         }
-        back = ed_button("后退", on_ed_back, NULL, 0);
-        st(back, "height", "32px");
-        st(back, "margin-right", "8px");
-        st(back, "display", "none");
-        st(back, "flex-shrink", "0");
-        ui_widget_append(btns, back);
-        g_ed_back_btn = back;
-        min_btn = theme_box("pp-editor-control");
-        ui_widget_append(min_btn, make_icon(ICON_MINIMIZE, 15, "fg-title"));
-        ui_widget_on(min_btn, "click", on_ed_min, NULL);
-        ui_widget_append(btns, min_btn);
-        close = theme_box("pp-editor-control");
-        ui_widget_add_class(close, "pp-editor-close");
-        ui_widget_append(close, make_icon(ICON_CLOSE, 16, "fg-title"));
-        ui_widget_on(close, "click", on_ed_close, NULL);
         ui_widget_append(btns, close);
 
-        g_ed_body = ui_create_widget(NULL);
-        st(g_ed_body, "display", "flex");
-        st(g_ed_body, "flex-direction", "column");
-        st(g_ed_body, "width", "100%");
-        st(g_ed_body, "height", "520px");
-        st(g_ed_body, "flex-shrink", "0");
-        st(g_ed_body, "box-sizing", "border-box");
-        st(g_ed_body, "padding", "14px 16px");
-        ui_widget_append(g_ed_win, g_ed_body);
-
-        g_ed_status = make_text("", "13px", "fg-body", 0);
-        make_wrap(g_ed_status);
-        st(g_ed_status, "width", "100%");
-        st(g_ed_status, "height", "46px");
-        st(g_ed_status, "box-sizing", "border-box");
-        st(g_ed_status, "padding", "8px 14px");
-        set_paint(g_ed_status, "top-divider");
-        st(g_ed_status, "flex-shrink", "0");
-        ui_widget_append(g_ed_win, g_ed_status);
+        static const char *names[] = {
+                "播放动画", "屏幕组件", "显示界面", "资源管理", "设备维护", "快捷指令",
+        };
+        ui_widget_t *tabs = theme_box("pp-row");
+        st(tabs, "padding", "10px 16px");
+        st(tabs, "flex-shrink", "0");
+        set_paint(tabs, "bottom-divider");
+        ui_widget_append(g_ed_win, tabs);
+        for (int i = 0; i < 6; i++) {
+                g_ed_tabs[i] = ed_button(names[i], on_ed_kind_click, (void *)(intptr_t)i, 0);
+                st(g_ed_tabs[i], "padding", "0 12px");
+                st(g_ed_tabs[i], "margin-right", "6px");
+                ui_widget_append(tabs, g_ed_tabs[i]);
+        }
+        g_ed_body = make_scroll_box(g_ed_win, &g_editor_scroll);
+        st(g_ed_body, "padding", "12px 16px");
+        ui_widget_on(g_editor_scroll.view, "mousewheel", on_scroll_box_wheel, &g_editor_scroll);
+        ed_build_output();
 }
 
 static void ed_build_content(void)
 {
         ui_widget_empty(g_ed_body);
         g_ed_playing = false;
-        ed_reset_inputs();
-        g_ed_canvas = NULL;
-        g_ed_res = NULL;
-        g_ed_res_text = NULL;
-        g_ed_coord = NULL;
-        if (g_ed_back_btn) {
-                st(g_ed_back_btn, "display",
-                   g_ed_step == ED_STEP_KIND ? "none" : "flex");
+        g_ed_drag = false;
+        g_ed_field_count = 0;
+        g_ed_canvas = g_ed_res = g_ed_res_text = g_ed_coord = NULL;
+        g_ed_play_label = g_ed_in_x = g_ed_in_y = g_ed_in_rtc = NULL;
+        for (int i = 0; i < 6; i++) {
+                set_paint(g_ed_tabs[i], i == g_ed_kind ? "edge-selected" : "edge-panel");
+                set_paint(ui_widget_get_child(g_ed_tabs[i], 0), i == g_ed_kind ? "fg-accent" : "fg-title");
         }
-        if (g_ed_step == ED_STEP_KIND) {
-                ed_build_kind_step();
-        } else if (g_ed_step == ED_STEP_RESULT) {
-                ed_build_result_step();
-        } else {
-                switch (g_ed_kind) {
-                case ED_K_SA:
-                        ed_build_sa();
-                        break;
-                case ED_K_ML:
-                        ed_build_ml();
-                        break;
-                case ED_K_SU:
-                        ed_build_su();
-                        break;
-                case ED_K_RES:
-                        ed_build_res();
-                        break;
-                case ED_K_CN:
-                        ed_build_cn();
-                        break;
-                default:
-                        ed_build_misc();
-                        break;
-                }
+        switch (g_ed_kind) {
+        case ED_K_SA: ed_build_sa(); break;
+        case ED_K_ML: ed_build_ml(); break;
+        case ED_K_SU: ed_build_su(); break;
+        case ED_K_RES: ed_build_res(); break;
+        case ED_K_CN: ed_build_cn(); break;
+        default: ed_build_misc(); break;
         }
-
-        if (g_ed_body) {
-                ui_widget_request_refresh_children(g_ed_body);
-        }
-        if (g_ed_status) {
-                if (g_ed_step == ED_STEP_KIND) {
-                        ui_text_set_content(g_ed_status, "选择指令类型。");
-                } else if (g_ed_step == ED_STEP_RESULT) {
-                        ui_text_set_content(g_ed_status,
-                                            "已生成指令，可复制或绑定到选中事件。");
-                } else {
-                        ui_text_set_content(g_ed_status,
-                                            "填写参数，生成指令后可复制或绑定。");
-                }
-        }
+        ui_widget_request_refresh_children(g_ed_body);
+        ui_widget_reflow(g_ed_body);
+        scroll_box_move(&g_editor_scroll, false);
+        ui_text_set_content(g_ed_status, "");
+        ed_refresh_command(false);
 }
 
-static LRESULT CALLBACK ed_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
-
-static void ed_recreate_window(void)
-{
-        float scale = ui_get_actual_scale();
-        int w, h;
-        HWND hwnd;
-
-        if (g_ed_window) {
-                ptk_window_get_position(g_ed_window, &g_ed_win_x, &g_ed_win_y);
-                /* 销毁旧窗口/控件树在某些 LCUI 状态下会闪退；隐藏旧窗口，
-                 * 新建一个窗口承载当前步骤，旧窗口留待进程退出时回收。 */
-                ptk_window_hide(g_ed_window);
-                g_ed_window = NULL;
-                g_ed_win = NULL;
-        }
-        if (scale <= 0.01f) {
-                scale = 1.0f;
-        }
-        w = (int)(860.0f * scale + 0.5f);
-        h = (int)(650.0f * scale + 0.5f);
-        g_ed_window = ptk_window_create(L"指令编辑器", g_ed_win_x,
-                                        g_ed_win_y, w, h, NULL);
-        if (g_ed_window == NULL) {
-                return;
-        }
-        g_ed_win = ui_create_widget(NULL);
-        set_theme_root(g_ed_win);
-        st(g_ed_win, "width", "860px");
-        st(g_ed_win, "height", "650px");
-        st(g_ed_win, "box-sizing", "border-box");
-        st(g_ed_win, "display", "flex");
-        st(g_ed_win, "flex-direction", "column");
-        set_paint(g_ed_win, "fill-surface");
-        set_paint(g_ed_win, "edge-window");
-        ed_build_chrome();
-        ed_build_content();
-        ui_server_connect(g_ed_win, g_ed_window);
-        ptk_window_set_size(g_ed_window, w, h);
-        hwnd = (HWND)ptk_window_get_handle(g_ed_window);
-        if (hwnd) {
-                LONG_PTR style;
-                LONG_PTR ex_style;
-
-                style = GetWindowLongPtrW(hwnd, GWL_STYLE);
-                style &= ~(WS_CAPTION | WS_BORDER | WS_DLGFRAME |
-                           WS_OVERLAPPED);
-                style |= WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX |
-                         WS_MAXIMIZEBOX | WS_SYSMENU | WS_CLIPCHILDREN;
-                SetWindowLongPtrW(hwnd, GWL_STYLE, style);
-                ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-                ex_style |= WS_EX_APPWINDOW;
-                ex_style &= ~(WS_EX_TOOLWINDOW | WS_EX_WINDOWEDGE |
-                              WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME);
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex_style);
-                g_ed_old_proc = (WNDPROC)SetWindowLongPtrW(
-                    hwnd, GWLP_WNDPROC, (LONG_PTR)ed_wndproc);
-                SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
-                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
-                                 SWP_NOACTIVATE | SWP_FRAMECHANGED);
-                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
-                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-        }
-        ptk_window_show(g_ed_window);
-        ptk_window_activate(g_ed_window);
-}
 
 static void ed_rebuild(void)
 {
-        if (g_editor_standalone) {
-                ed_build_content();
-                return;
-        }
         g_ed_rebuild_pending = true;
-        if (g_ed_window == NULL) {
-                g_ed_rebuild_pending = false;
-                ed_recreate_window();
-        }
 }
 
 static void ed_open(void)
 {
-        if (g_event_sel < 0 && espcfg_event_count() > 0) {
-                g_event_sel = 0;
-                refresh_event_list();
-        }
+        if (g_ed_open) return;
         g_ed_open = true;
-        g_ed_step = ED_STEP_KIND;
-        g_ed_cmd[0] = '\0';
-        ed_defaults();
-        if (g_ed_status) {
-                ui_text_set_content(g_ed_status, "");
+        if (g_active_page == PAGE_RES) g_ed_target = g_event_sel;
+        ed_update_event_label();
+        ed_show_event_picker(false);
+        if (!g_ed_initialized) {
+                g_ed_initialized = true;
+                ed_defaults();
+        } else {
+                ed_collect_fields(NULL, 0);
+                if (g_ed_sa_anim >= espcfg_anim_count()) g_ed_sa_anim = 0;
+                if (g_ed_su_idx >= espcfg_ui_count()) g_ed_su_idx = 0;
+                if (g_ed_kind == ED_K_SA) ed_prepare_sa_frames(false);
         }
-        if (g_ed_window) {
-                ptk_window_hide(g_ed_window);
-        }
+        st(g_ed_win, "display", "flex");
         ed_rebuild();
 }
 
@@ -4010,18 +4210,6 @@ static void on_event_editor_open(ui_widget_t *w, ui_event_t *e, void *arg)
 }
 
 /* ---------------- 指令编辑器：参数/画布 ---------------- */
-
-static void ed_reset_inputs(void)
-{
-        g_ed_in_x = g_ed_in_y = NULL;
-        g_ed_in_times = g_ed_in_stop = g_ed_in_clean = NULL;
-        g_ed_in_num = g_ed_in_text = g_ed_in_color = NULL;
-        g_ed_in_bg = g_ed_in_src = g_ed_in_points = NULL;
-        g_ed_in_w = g_ed_in_h = g_ed_in_font = g_ed_in_radius = NULL;
-        g_ed_in_dx = g_ed_in_dy = g_ed_in_ms = NULL;
-        g_ed_in_delay = g_ed_in_repeat = g_ed_in_akms = NULL;
-        g_ed_in_rtc = g_ed_in_ev = NULL;
-}
 
 static ui_widget_t *ed_choice(const char *text, int selected,
                               ui_event_handler_t cb, void *data)
@@ -4064,7 +4252,7 @@ static void ed_sa_center(void)
         if (g_ed_y < 0) g_ed_y = 0;
 }
 
-static void ed_prepare_sa_frames(void)
+static void ed_prepare_sa_frames(bool all)
 {
         const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
         wchar_t esp[MAX_PATH];
@@ -4078,13 +4266,13 @@ static void ed_prepare_sa_frames(void)
         if (a == NULL) {
                 return;
         }
-        for (k = 0; k < a->frames && k < MAX_FRAMES; k++) {
+        for (k = 0; k < a->frames && k < (all ? MAX_FRAMES : 1); k++) {
                 if (!espcfg_frame_path(a, k, esp, MAX_PATH)) {
                         break;
                 }
                 swprintf(bmp, MAX_PATH, L"%ls\\e%u_%d.bmp", g_preview_dir,
                          ++g_ed_bmp_seq, k);
-                if (!animtools_esp_to_bmp(esp, bmp, err, sizeof(err))) {
+                if (!animtools_esp_to_bmp_mirror(esp, bmp, g_ed_mirror, err, sizeof(err))) {
                         break;
                 }
                 wcsncpy(g_ed_frames[made], bmp, MAX_PATH - 1);
@@ -4138,7 +4326,12 @@ static void ed_frame_tick(uint64_t timestamp)
 {
         if (g_ed_rebuild_pending) {
                 g_ed_rebuild_pending = false;
-                ed_recreate_window();
+                ed_build_content();
+        }
+        if (!g_ed_open) return;
+        if (g_ed_command_dirty) {
+                g_ed_command_dirty = false;
+                if (ed_refresh_command(true) && !g_ed_playing) ed_update_canvas();
         }
         char buf[32];
 
@@ -4198,9 +4391,9 @@ static void ed_frame_tick(uint64_t timestamp)
                         ny = g_ed_ml_play_y +
                              (int)((g_ed_ml_dy - g_ed_ml_play_y) * q);
                 }
-                snprintf(buf, sizeof(buf), "%.1fpx", nx * 1.25f);
+                snprintf(buf, sizeof(buf), "%.1fpx", nx * (ED_CANVAS_SIDE / 240.0f));
                 st(g_ed_res, "left", buf);
-                snprintf(buf, sizeof(buf), "%.1fpx", ny * 1.25f);
+                snprintf(buf, sizeof(buf), "%.1fpx", ny * (ED_CANVAS_SIDE / 240.0f));
                 st(g_ed_res, "top", buf);
                 if (p >= 1.0f) {
                         if (g_ed_ml_repeat <= 0) {
@@ -4209,6 +4402,8 @@ static void ed_frame_tick(uint64_t timestamp)
                                 g_ed_ml_play_y = g_ed_y;
                         } else {
                                 g_ed_playing = false;
+                                ui_text_set_content(g_ed_play_label, "播放预览");
+                                ui_text_set_content(g_ed_status, "移动预览已结束。");
                         }
                 }
         }
@@ -4222,13 +4417,14 @@ static void on_ed_play_preview(ui_widget_t *w, ui_event_t *e, void *arg)
         if (g_ed_playing) {
                 g_ed_playing = false;
                 ed_update_canvas();
+                ui_text_set_content(g_ed_play_label, "播放预览");
                 ui_text_set_content(g_ed_status, "预览已停止。");
                 return;
         }
+        if (!ed_refresh_command(true)) return;
         if (g_ed_kind == ED_K_SA) {
-                if (g_ed_frame_count <= 0) {
-                        ed_prepare_sa_frames();
-                }
+                const anim_info_t *anim = espcfg_anim(g_ed_sa_anim);
+                if (anim && g_ed_frame_count < anim->frames) ed_prepare_sa_frames(true);
                 if (g_ed_frame_count <= 0) {
                         ui_text_set_content(g_ed_status, "没有可预览的动画帧。");
                         return;
@@ -4243,7 +4439,7 @@ static void on_ed_play_preview(ui_widget_t *w, ui_event_t *e, void *arg)
         } else if (g_ed_kind == ED_K_ML) {
                 if (g_ed_ml_mov == 0) {
                         ui_text_set_content(g_ed_status,
-                                            "mov=none，无移动可预览。");
+                                            "可在进阶设置中开启移动效果。");
                         return;
                 }
                 g_ed_playing = true;
@@ -4251,14 +4447,15 @@ static void on_ed_play_preview(ui_widget_t *w, ui_event_t *e, void *arg)
                 g_ed_ml_play_x = g_ed_x;
                 g_ed_ml_play_y = g_ed_y;
                 ui_text_set_content(g_ed_status,
-                                    "mov 预览中，再次点击停止。");
+                                    "移动预览中。");
         }
+        if (g_ed_playing) ui_text_set_content(g_ed_play_label, "停止预览");
 }
 
 static void ed_update_canvas(void)
 {
         int w, h;
-        float sc = 300.0f / 240.0f;
+        float sc = ED_CANVAS_SIDE / 240.0f;
         char buf[96];
 
         if (g_ed_res == NULL) {
@@ -4358,8 +4555,8 @@ static void on_ed_canvas_down(ui_widget_t *w, ui_event_t *e, void *arg)
                 return;
         }
         ed_canvas_local(e, &lx, &ly);
-        dev_x = lx * 240.0f / 300.0f;
-        dev_y = ly * 240.0f / 300.0f;
+        dev_x = lx * 240.0f / ED_CANVAS_SIDE;
+        dev_y = ly * 240.0f / ED_CANVAS_SIDE;
         g_ed_drag = true;
         g_ed_drag_dx = dev_x - (float)g_ed_x;
         g_ed_drag_dy = dev_y - (float)g_ed_y;
@@ -4376,8 +4573,8 @@ static void on_ed_canvas_move(ui_widget_t *w, ui_event_t *e, void *arg)
                 return;
         }
         ed_canvas_local(e, &lx, &ly);
-        dev_x = lx * 240.0f / 300.0f - g_ed_drag_dx;
-        dev_y = ly * 240.0f / 300.0f - g_ed_drag_dy;
+        dev_x = lx * 240.0f / ED_CANVAS_SIDE - g_ed_drag_dx;
+        dev_y = ly * 240.0f / ED_CANVAS_SIDE - g_ed_drag_dy;
         if (dev_x < 0) dev_x = 0;
         if (dev_x > 240) dev_x = 240;
         if (dev_y < 0) dev_y = 0;
@@ -4387,6 +4584,7 @@ static void on_ed_canvas_move(ui_widget_t *w, ui_event_t *e, void *arg)
         if (g_ed_in_x) set_int_input(g_ed_in_x, g_ed_x);
         if (g_ed_in_y) set_int_input(g_ed_in_y, g_ed_y);
         ed_update_canvas();
+        ed_refresh_command(false);
 }
 
 static void on_ed_canvas_up(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -4402,8 +4600,8 @@ static ui_widget_t *ed_make_canvas(void)
         ui_widget_t *canvas = ui_create_widget(NULL);
         ui_widget_t *res;
 
-        st(canvas, "width", "300px");
-        st(canvas, "height", "300px");
+        ui_widget_resize(canvas, ED_CANVAS_SIDE, ED_CANVAS_SIDE);
+        st(canvas, "overflow", "hidden");
         st(canvas, "box-sizing", "border-box");
         st(canvas, "position", "relative");
         st(canvas, "background-color", "#000000");
@@ -4436,70 +4634,17 @@ static ui_widget_t *ed_make_canvas(void)
         return canvas;
 }
 
-static void ed_collect_sa(void)
-{
-        if (g_ed_in_x) g_ed_x = read_int_input(g_ed_in_x, g_ed_x);
-        if (g_ed_in_y) g_ed_y = read_int_input(g_ed_in_y, g_ed_y);
-        if (g_ed_in_times) read_input_u8(g_ed_in_times, g_ed_times,
-                                         sizeof(g_ed_times));
-        if (g_ed_in_stop) read_input_u8(g_ed_in_stop, g_ed_stop,
-                                        sizeof(g_ed_stop));
-        if (g_ed_in_clean) read_input_u8(g_ed_in_clean, g_ed_clean,
-                                         sizeof(g_ed_clean));
-}
-
-static void ed_collect_ml(void)
-{
-        if (g_ed_in_x) g_ed_x = read_int_input(g_ed_in_x, g_ed_x);
-        if (g_ed_in_y) g_ed_y = read_int_input(g_ed_in_y, g_ed_y);
-        if (g_ed_in_num) g_ed_ml_num = read_int_input(g_ed_in_num, g_ed_ml_num);
-        if (g_ed_in_text) read_input_u8(g_ed_in_text, g_ed_ml_text,
-                                        sizeof(g_ed_ml_text));
-        if (g_ed_in_color) read_input_u8(g_ed_in_color, g_ed_ml_color,
-                                         sizeof(g_ed_ml_color));
-        if (g_ed_in_bg) read_input_u8(g_ed_in_bg, g_ed_ml_bg,
-                                      sizeof(g_ed_ml_bg));
-        if (g_ed_in_src) read_input_u8(g_ed_in_src, g_ed_ml_src,
-                                       sizeof(g_ed_ml_src));
-        if (g_ed_in_points) read_input_u8(g_ed_in_points, g_ed_ml_points,
-                                          sizeof(g_ed_ml_points));
-        if (g_ed_in_w) g_ed_ml_w = read_int_input(g_ed_in_w, g_ed_ml_w);
-        if (g_ed_in_h) g_ed_ml_h = read_int_input(g_ed_in_h, g_ed_ml_h);
-        if (g_ed_in_font) g_ed_ml_font = read_int_input(g_ed_in_font,
-                                                        g_ed_ml_font);
-        if (g_ed_in_radius) g_ed_ml_radius = read_int_input(g_ed_in_radius,
-                                                            g_ed_ml_radius);
-        if (g_ed_in_dx) g_ed_ml_dx = read_int_input(g_ed_in_dx, g_ed_ml_dx);
-        if (g_ed_in_dy) g_ed_ml_dy = read_int_input(g_ed_in_dy, g_ed_ml_dy);
-        if (g_ed_in_ms) g_ed_ml_ms = read_int_input(g_ed_in_ms, g_ed_ml_ms);
-        if (g_ed_in_delay) g_ed_ml_delay = read_int_input(g_ed_in_delay,
-                                                          g_ed_ml_delay);
-        if (g_ed_in_repeat) {
-                g_ed_ml_repeat = read_int_input(g_ed_in_repeat,
-                                                g_ed_ml_repeat);
-        }
-        if (g_ed_in_akms) g_ed_ml_ak_ms = read_int_input(g_ed_in_akms,
-                                                         g_ed_ml_ak_ms);
-}
-
 static void ed_cmd_sa(void)
 {
-        const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
-        static const char *mir[4] = {"", "x", "y", "xy"};
-        char times[16];
-        char stop[16];
-        char clean[16];
+        const anim_info_t *anim = espcfg_anim(g_ed_sa_anim);
+        static const char *mirror[] = {"", "x", "y", "xy"};
+        char frame[24];
 
-        snprintf(times, sizeof(times), "%s", g_ed_times[0] ? g_ed_times : "0");
-        snprintf(stop, sizeof(stop), "%s", g_ed_stop);
-        snprintf(clean, sizeof(clean), "%s", g_ed_clean);
-        snprintf(g_ed_cmd, sizeof(g_ed_cmd), "sa:%d,%d,%d,%s,%s,%s,%s",
-                 a ? a->index : 0, g_ed_x, g_ed_y, mir[g_ed_mirror], times,
-                 stop, clean);
-        if (g_ed_back) {
-                strncat(g_ed_cmd, ",b",
-                        sizeof(g_ed_cmd) - strlen(g_ed_cmd) - 1);
-        }
+        snprintf(frame, sizeof(frame), "%d", g_ed_finish_frame);
+        snprintf(g_ed_cmd, sizeof(g_ed_cmd), "sa:%d,%d,%d,%s,%d,%s,%s%s",
+                 anim->index, g_ed_x, g_ed_y, mirror[g_ed_mirror], g_ed_times,
+                 g_ed_finish_mode == 1 ? frame : "",
+                 g_ed_finish_mode == 2 ? frame : "", g_ed_back ? ",b" : "");
 }
 
 static void ed_cmd_ml(void)
@@ -4579,11 +4724,11 @@ static void ed_cmd_ml(void)
 
 static void ed_cmd_su(void)
 {
+        const ui_info_t *item = espcfg_ui(g_ed_su_idx);
         if (g_ed_su_use_cfg) {
-                snprintf(g_ed_cmd, sizeof(g_ed_cmd), "su:%d", g_ed_su_idx);
+                snprintf(g_ed_cmd, sizeof(g_ed_cmd), "su:%d", item->index);
         } else {
-                snprintf(g_ed_cmd, sizeof(g_ed_cmd), "su:%d,%d", g_ed_su_idx,
-                         g_ed_su_lv);
+                snprintf(g_ed_cmd, sizeof(g_ed_cmd), "su:%d,%d", item->index, g_ed_su_lv);
         }
 }
 
@@ -4629,171 +4774,194 @@ static void ed_cmd_misc(void)
         }
 }
 
-static void ed_go_result(void)
+static bool ed_valid_rtc(void)
 {
-        switch (g_ed_kind) {
-        case ED_K_SA:
-                ed_cmd_sa();
-                break;
-        case ED_K_ML:
-                ed_cmd_ml();
-                break;
-        case ED_K_SU:
-                ed_cmd_su();
-                break;
-        case ED_K_RES:
-                ed_cmd_res();
-                break;
-        case ED_K_CN:
-                ed_cmd_cn();
-                break;
-        default:
-                ed_cmd_misc();
-                break;
+        static const int min[] = {2000, 1, 1, 0, 0, 0};
+        static const int max[] = {2099, 12, 31, 23, 59, 59};
+        int v[6] = {0};
+        const char *p = g_ed_rtc;
+        for (int i = 0; i < 6; i++) {
+                char *end;
+                long number = strtol(p, &end, 10);
+                if (end == p || number < min[i] || number > max[i]) return false;
+                v[i] = (int)number;
+                while (*end == ' ') end++;
+                if (!*end && i >= 4) {
+                        SYSTEMTIME time = {(WORD)v[0], (WORD)v[1], 0, (WORD)v[2],
+                                           (WORD)v[3], (WORD)v[4], (WORD)v[5], 0};
+                        FILETIME date;
+                        return SystemTimeToFileTime(&time, &date) != 0;
+                }
+                if (*end != ',') return false;
+                p = end + 1;
         }
-        g_ed_step = ED_STEP_RESULT;
-        ed_rebuild();
+        return false;
+}
+
+static bool ed_refresh_command(bool collect)
+{
+        char issue[160] = "";
+        bool ok = !collect || ed_collect_fields(issue, sizeof(issue));
+
+        g_ed_cmd[0] = '\0';
+        if (ok) {
+                switch (g_ed_kind) {
+                case ED_K_SA: {
+                        const anim_info_t *anim = espcfg_anim(g_ed_sa_anim);
+                        if (!anim) {
+                                snprintf(issue, sizeof(issue), "工作区没有动画。可先在动画助手导入。");
+                        } else if (g_ed_finish_mode && g_ed_times == 0) {
+                                snprintf(issue, sizeof(issue), "请将播放次数设为大于 0，再设置结束帧。");
+                        } else {
+                                ed_cmd_sa();
+                        }
+                        break;
+                }
+                case ED_K_ML:
+                        if (g_ed_ml_kind == 2 && !g_ed_ml_src[0]) {
+                                snprintf(issue, sizeof(issue), "请填写图片的资源路径。");
+                        } else if (g_ed_ml_kind == 5 && !g_ed_ml_points[0]) {
+                                snprintf(issue, sizeof(issue), "请填写折线的坐标点。");
+                        } else if (g_ed_ml_ak == 1 && g_ed_ml_mov == 0) {
+                                snprintf(issue, sizeof(issue), "请先设置移动，才能在移动结束后移除组件。");
+                        } else {
+                                ed_cmd_ml();
+                        }
+                        break;
+                case ED_K_SU:
+                        if (espcfg_ui(g_ed_su_idx)) ed_cmd_su();
+                        else snprintf(issue, sizeof(issue), "工作区没有可显示的界面。");
+                        break;
+                case ED_K_RES: ed_cmd_res(); break;
+                case ED_K_CN:
+                        if (g_ed_cn_kind == 4 && !ed_valid_rtc()) {
+                                snprintf(issue, sizeof(issue), "请输入有效日期和时间，格式为 年,月,日,时,分,秒。");
+                        } else {
+                                ed_cmd_cn();
+                        }
+                        break;
+                default: ed_cmd_misc(); break;
+                }
+        }
+        bool valid = g_ed_cmd[0] != '\0';
+        char caption[120] = "指令预览";
+        if (valid) {
+                size_t bytes = strlen(g_ed_cmd);
+                snprintf(caption, sizeof(caption), "指令预览 · %zu 字节%s", bytes,
+                         bytes > 80 ? "（事件上限 80）" : "");
+        }
+        ui_text_set_content(g_ed_output_caption, caption);
+        set_paint(g_ed_output, valid ? "fg-accent" : "fg-warning");
+        ui_text_set_content(g_ed_output, valid ? g_ed_cmd : issue);
+        return valid;
 }
 
 static void on_ed_sa_pick(ui_widget_t *w, ui_event_t *e, void *arg)
 {
-        int arr = (int)(intptr_t)e->data;
-
         (void)w;
         (void)arg;
-        ed_collect_sa();
-        g_ed_sa_anim = arr;
+        ed_collect_fields(NULL, 0);
+        g_ed_sa_anim = (int)(intptr_t)e->data;
+        const anim_info_t *anim = espcfg_anim(g_ed_sa_anim);
+        if (anim && g_ed_finish_frame >= anim->frames) g_ed_finish_frame = 0;
         ed_sa_center();
-        ed_prepare_sa_frames();
+        ed_prepare_sa_frames(false);
         ed_rebuild();
 }
 
 static void on_ed_sa_mirror(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w;
-        ed_collect_sa();
+        (void)arg;
+        ed_collect_fields(NULL, 0);
         g_ed_mirror = (int)(intptr_t)e->data;
+        ed_prepare_sa_frames(false);
+        ed_rebuild();
+}
+
+static void on_ed_sa_finish(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)arg;
+        ed_collect_fields(NULL, 0);
+        g_ed_finish_mode = (int)(intptr_t)e->data;
+        if (g_ed_finish_mode && !g_ed_times) g_ed_times = 1;
         ed_rebuild();
 }
 
 static void on_ed_sa_back(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w;
-        ed_collect_sa();
-        g_ed_back = (int)(intptr_t)e->data;
+        (void)e;
+        (void)arg;
+        ed_collect_fields(NULL, 0);
+        g_ed_back = !g_ed_back;
         ed_rebuild();
 }
 
-static void on_ed_sa_make(ui_widget_t *w, ui_event_t *e, void *arg)
+static void on_ed_advanced(ui_widget_t *w, ui_event_t *e, void *arg)
 {
+        bool *open = e->data;
         (void)w;
-        (void)e;
         (void)arg;
-        ed_collect_sa();
-        ed_go_result();
+        ed_collect_fields(NULL, 0);
+        *open = !*open;
+        ed_rebuild();
 }
 
 static void on_ed_ml_kind(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         int kind = (int)(intptr_t)e->data;
-
+        static const int sizes[][2] = {{120, 32}, {100, 50}, {80, 80}, {100, 12},
+                                       {64, 64}, {60, 34}, {80, 36}};
         (void)w;
-        ed_collect_ml();
+        (void)arg;
+        if (kind == g_ed_ml_kind) return;
+        ed_collect_fields(NULL, 0);
         g_ed_ml_kind = kind;
-        if (kind == 0) {
-                g_ed_ml_w = 120;
-                g_ed_ml_h = 32;
-        } else if (kind == 1) {
-                g_ed_ml_w = 100;
-                g_ed_ml_h = 50;
-        } else if (kind == 2) {
-                g_ed_ml_w = 80;
-                g_ed_ml_h = 80;
-        } else if (kind == 3) {
-                g_ed_ml_w = 100;
-                g_ed_ml_h = 12;
-        } else if (kind == 4) {
-                g_ed_ml_w = 64;
-                g_ed_ml_h = 64;
-        } else if (kind == 5) {
-                g_ed_ml_w = 60;
-                g_ed_ml_h = 34;
-        } else {
-                g_ed_ml_w = 80;
-                g_ed_ml_h = 36;
-        }
+        g_ed_ml_w = sizes[kind][0];
+        g_ed_ml_h = sizes[kind][1];
         ed_rebuild();
 }
 
 static void on_ed_ml_choice(ui_widget_t *w, ui_event_t *e, void *arg)
 {
-        int v = (int)(intptr_t)e->data;
-
+        int value = (int)(intptr_t)e->data;
         (void)w;
-        ed_collect_ml();
-        if (v >= 0 && v <= 1) {
-                g_ed_ml_lv = v;
-        } else if (v >= 10 && v <= 12) {
-                g_ed_ml_mov = v - 10;
-        } else if (v >= 20 && v <= 22) {
-                g_ed_ml_ak = v - 20;
-        } else if (v >= 30 && v <= 36) {
-                g_ed_ml_path = v - 30;
-        }
-        ed_rebuild();
-}
-
-static void on_ed_ml_path(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        (void)w;
-        (void)e;
         (void)arg;
-        ed_collect_ml();
-        g_ed_ml_path = (g_ed_ml_path + 1) % 7;
+        ed_collect_fields(NULL, 0);
+        if (value < 10) g_ed_ml_lv = value;
+        else if (value < 20) {
+                g_ed_ml_mov = value - 10;
+                if (g_ed_ml_mov == 0 && g_ed_ml_ak == 1) g_ed_ml_ak = 0;
+        } else if (value < 30) g_ed_ml_ak = value - 20;
+        else g_ed_ml_path = value - 30;
         ed_rebuild();
-}
-
-static void on_ed_ml_make(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        (void)w;
-        (void)e;
-        (void)arg;
-        ed_collect_ml();
-        ed_go_result();
 }
 
 static void on_ed_su_pick(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w;
+        (void)arg;
         g_ed_su_idx = (int)(intptr_t)e->data;
         ed_rebuild();
 }
 
 static void on_ed_su_choice(ui_widget_t *w, ui_event_t *e, void *arg)
 {
-        int v = (int)(intptr_t)e->data;
-
+        int value = (int)(intptr_t)e->data;
         (void)w;
-        if (v == 0) {
-                g_ed_su_use_cfg = 1;
-        } else {
-                g_ed_su_use_cfg = 0;
-                g_ed_su_lv = v - 1;
-        }
-        ed_rebuild();
-}
-
-static void on_ed_su_make(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        (void)w;
-        (void)e;
         (void)arg;
-        ed_go_result();
+        g_ed_su_use_cfg = value == 0;
+        if (value) g_ed_su_lv = value - 1;
+        ed_rebuild();
 }
 
 static void on_ed_res_mode(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w;
+        (void)arg;
+        ed_collect_fields(NULL, 0);
         g_ed_ul_mode = (int)(intptr_t)e->data;
         ed_rebuild();
 }
@@ -4801,55 +4969,45 @@ static void on_ed_res_mode(ui_widget_t *w, ui_event_t *e, void *arg)
 static void on_ed_res_class(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w;
+        (void)arg;
+        ed_collect_fields(NULL, 0);
         g_ed_res_class = (int)(intptr_t)e->data;
         ed_rebuild();
-}
-
-static void on_ed_res_make(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        (void)w;
-        (void)e;
-        (void)arg;
-        if (g_ed_in_num) {
-                g_ed_res_num = read_int_input(g_ed_in_num, g_ed_res_num);
-        }
-        ed_go_result();
 }
 
 static void on_ed_cn_kind(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w;
+        (void)arg;
+        ed_collect_fields(NULL, 0);
         g_ed_cn_kind = (int)(intptr_t)e->data;
         ed_rebuild();
 }
 
-static void on_ed_cn_make(ui_widget_t *w, ui_event_t *e, void *arg)
+static void ed_set_local_time(void)
+{
+        SYSTEMTIME now;
+        GetLocalTime(&now);
+        snprintf(g_ed_rtc, sizeof(g_ed_rtc), "%u,%02u,%02u,%02u,%02u,%02u",
+                 now.wYear, now.wMonth, now.wDay, now.wHour, now.wMinute, now.wSecond);
+}
+
+static void on_ed_local_time(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w;
         (void)e;
         (void)arg;
-        if (g_ed_in_rtc) {
-                read_input_u8(g_ed_in_rtc, g_ed_rtc, sizeof(g_ed_rtc));
-        }
-        ed_go_result();
+        ed_set_local_time();
+        if (g_ed_in_rtc) ui_textinput_set_text(g_ed_in_rtc, g_ed_rtc);
 }
 
 static void on_ed_misc_kind(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w;
+        (void)arg;
+        ed_collect_fields(NULL, 0);
         g_ed_misc_kind = (int)(intptr_t)e->data;
         ed_rebuild();
-}
-
-static void on_ed_misc_make(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        (void)w;
-        (void)e;
-        (void)arg;
-        if (g_ed_in_ev) {
-                g_ed_ev_num = read_int_input(g_ed_in_ev, g_ed_ev_num);
-        }
-        ed_go_result();
 }
 
 static void ed_defaults(void)
@@ -4857,15 +5015,19 @@ static void ed_defaults(void)
         g_ed_sa_anim = 0;
         g_ed_x = g_ed_y = 0;
         g_ed_mirror = 0;
-        snprintf(g_ed_times, sizeof(g_ed_times), "0");
-        g_ed_stop[0] = '\0';
-        g_ed_clean[0] = '\0';
+        g_ed_times = 0;
+        g_ed_finish_mode = 0;
+        g_ed_finish_frame = 0;
         g_ed_back = 0;
         g_ed_sa_bmp[0] = L'\0';
         if (espcfg_anim_count() > 0) {
                 ed_sa_center();
-                ed_prepare_sa_frames();
+                ed_prepare_sa_frames(false);
         }
+        g_ed_position[ED_K_SA][0] = g_ed_x;
+        g_ed_position[ED_K_SA][1] = g_ed_y;
+        g_ed_position[ED_K_ML][0] = 0;
+        g_ed_position[ED_K_ML][1] = 0;
         g_ed_ml_num = 0;
         g_ed_ml_kind = 0;
         snprintf(g_ed_ml_text, sizeof(g_ed_ml_text), "HELLO");
@@ -4895,366 +5057,227 @@ static void ed_defaults(void)
         g_ed_res_num = 0;
         g_ed_ul_mode = 0;
         g_ed_cn_kind = 0;
-        snprintf(g_ed_rtc, sizeof(g_ed_rtc), "2026,11,30,10,09,00");
+        ed_set_local_time();
         g_ed_misc_kind = 0;
         g_ed_ev_num = 0;
 }
 
+static void ed_heading(ui_widget_t *parent, const char *title)
+{
+        ui_widget_t *label = make_text(title, "14px", "fg-title", 1);
+        st(label, "margin-top", "10px");
+        st(label, "flex-shrink", "0");
+        ui_widget_append(parent, label);
+}
+
+static void ed_hint(ui_widget_t *parent, const char *text)
+{
+        ui_widget_t *label = make_text(text, "12px", "fg-muted", 0);
+        make_wrap(label);
+        st(label, "width", "100%");
+        st(label, "margin-top", "5px");
+        st(label, "flex-shrink", "0");
+        ui_widget_append(parent, label);
+}
+
+static ui_widget_t *ed_form_row(ui_widget_t *parent)
+{
+        ui_widget_t *row = ed_row();
+        st(row, "width", "100%");
+        st(row, "flex-shrink", "0");
+        ui_widget_append(parent, row);
+        return row;
+}
+
+static ui_widget_t *ed_wrap_row(ui_widget_t *parent)
+{
+        ui_widget_t *row = ed_form_row(parent);
+        st(row, "flex-wrap", "wrap");
+        st(row, "align-items", "flex-start");
+        st(row, "min-height", "31px");
+        return row;
+}
+
+static void ed_choices(ui_widget_t *parent, const char *const names[], int count,
+                       int selected, int id, ui_event_handler_t handler)
+{
+        ui_widget_t *row = ed_wrap_row(parent);
+        for (int i = 0; i < count; i++) {
+                ui_widget_append(row, ed_choice(names[i], i == selected, handler,
+                                                (void *)(intptr_t)(id + i)));
+        }
+}
+
+static ui_widget_t *ed_preview_form(const char *title, const char *hint, bool playable)
+{
+        ui_widget_t *layout = theme_box("pp-row");
+        st(layout, "width", "100%");
+        st(layout, "align-items", "flex-start");
+        st(layout, "flex-shrink", "0");
+        ui_widget_append(g_ed_body, layout);
+
+        ui_widget_t *preview = theme_box("pp-column");
+        st(preview, "width", "246px");
+        st(preview, "flex-shrink", "0");
+        st(preview, "padding", "12px");
+        st(preview, "box-sizing", "border-box");
+        st(preview, "border-radius", "10px");
+        set_paint(preview, "edge-panel");
+        set_paint(preview, "fill-raised");
+        ui_widget_append(layout, preview);
+        ui_widget_t *caption = make_text(title, "14px", "fg-title", 1);
+        st(caption, "margin-bottom", "8px");
+        ui_widget_append(preview, caption);
+        ui_widget_append(preview, ed_make_canvas());
+
+        if (playable) {
+                ui_widget_t *row = ed_form_row(preview);
+                ui_widget_t *play = ed_button("播放预览", on_ed_play_preview, NULL, 0);
+                g_ed_play_label = ui_widget_get_child(play, 0);
+                ui_widget_append(row, play);
+                g_ed_coord = make_text("", "12px", "fg-muted", 0);
+                st(g_ed_coord, "margin-left", "8px");
+                ui_widget_append(row, g_ed_coord);
+        }
+        ed_hint(preview, hint);
+
+        ui_widget_t *form = theme_box("pp-column");
+        ui_widget_add_class(form, "pp-fill");
+        st(form, "min-width", "0px");
+        st(form, "padding-left", "16px");
+        ui_widget_append(layout, form);
+        return form;
+}
+
+static void ed_advanced_toggle(ui_widget_t *form, bool *open, const char *title)
+{
+        ui_widget_t *row = ed_form_row(form);
+        st(row, "margin-top", "12px");
+        ui_widget_append(row, ed_button(*open ? "收起进阶设置" : title,
+                                        on_ed_advanced, open, *open));
+}
+
 static void ed_build_sa(void)
 {
-        const int n = espcfg_anim_count();
-        ui_widget_t *row;
-        ui_widget_t *left;
-        ui_widget_t *right;
-        ui_widget_t *title;
-        ui_widget_t *hint;
-        ui_widget_t *r;
-        ui_widget_t *lab;
-        ui_widget_t *b;
-        char buf[64];
-        int i;
+        static const char *mirrors[] = {"原图", "水平翻转", "垂直翻转", "双向翻转"};
+        static const char *finish[] = {"默认结束", "停在指定帧", "在指定帧清屏"};
+        const int count = espcfg_anim_count();
+        ui_widget_t *form = ed_preview_form("设备画面 · 240 × 240", "拖动画面可调整动画位置。", count > 0);
 
-        if (g_ed_sa_anim < 0 || g_ed_sa_anim >= n) {
-                g_ed_sa_anim = 0;
+        ed_heading(form, "选择动画");
+        if (!count) {
+                st(g_ed_res, "display", "none");
+                ed_hint(form, "工作区还没有动画。请先在动画助手导入或加载已有配置。");
+                return;
         }
-        row = ui_create_widget(NULL);
-        st(row, "display", "flex");
-        st(row, "flex-direction", "row");
-        st(row, "width", "100%");
-        st(row, "flex-grow", "1");
-        st(row, "min-height", "0");
-        ui_widget_append(g_ed_body, row);
-
-        left = ui_create_widget(NULL);
-        st(left, "display", "flex");
-        st(left, "flex-direction", "column");
-        st(left, "width", "320px");
-        st(left, "flex-shrink", "0");
-        ui_widget_append(row, left);
-        ui_widget_append(left, ed_make_canvas());
-        g_ed_coord = make_text("x=0   y=0", "15px", "fg-title", 1);
-        st(g_ed_coord, "margin-top", "6px");
-        ui_widget_append(left, g_ed_coord);
-        hint = make_text("在画布上拖动动画设置 x/y，也可直接输入。", "13px",
-                         "fg-muted", 0);
-        make_wrap(hint);
-        st(hint, "width", "100%");
-        st(hint, "margin-top", "4px");
-        ui_widget_append(left, hint);
-        {
-                ui_widget_t *sp = ui_create_widget(NULL);
-                st(sp, "height", "150px");
-                st(sp, "flex-shrink", "0");
-                ui_widget_append(left, sp);
+        ui_widget_t *list = ed_wrap_row(form);
+        for (int i = 0; i < count; i++) {
+                const anim_info_t *anim = espcfg_anim(i);
+                char label[96];
+                snprintf(label, sizeof(label), "%d · %s", anim->index,
+                         anim->name[0] ? anim->name : "未命名");
+                ui_widget_append(list, ed_choice(label, i == g_ed_sa_anim,
+                                                 on_ed_sa_pick, (void *)(intptr_t)i));
         }
 
-        right = ui_create_widget(NULL);
-        st(right, "display", "flex");
-        st(right, "flex-direction", "row");
-        st(right, "flex-grow", "1");
-        st(right, "flex-basis", "0");
-        st(right, "min-width", "0");
-        st(right, "padding-left", "14px");
-        ui_widget_append(row, right);
-
-        {
-                ui_widget_t *listcol = ui_create_widget(NULL);
-                ui_widget_t *setcol = ui_create_widget(NULL);
-
-                st(listcol, "display", "flex");
-                st(listcol, "flex-direction", "column");
-                st(listcol, "width", "150px");
-                st(listcol, "flex-shrink", "0");
-                ui_widget_append(right, listcol);
-                title = make_text("动画列表", "14px", "fg-title", 1);
-                st(title, "margin-bottom", "2px");
-                ui_widget_append(listcol, title);
-                for (i = 0; i < n; i++) {
-                        const anim_info_t *a = espcfg_anim(i);
-
-                        snprintf(buf, sizeof(buf), "%d %s", a->index, a->name);
-                        b = ed_button(buf, on_ed_sa_pick,
-                                      (void *)(intptr_t)i,
-                                      i == g_ed_sa_anim);
-                        st(b, "width", "100%");
-                        st(b, "height", "24px");
-                        st(b, "margin-bottom", "1px");
-                        ui_widget_append(listcol, b);
-                }
-                if (n == 0) {
-                        ui_widget_append(listcol,
-                                         make_text("（无动画）", "13px",
-                                                   "fg-subtle", 0));
-                }
-
-                st(setcol, "display", "flex");
-                st(setcol, "flex-direction", "column");
-                st(setcol, "flex-grow", "1");
-                st(setcol, "min-width", "0");
-                st(setcol, "padding-left", "10px");
-                ui_widget_append(right, setcol);
-
-                r = ed_row();
-                st(r, "margin-top", "0px");
-                ui_widget_append(setcol, r);
-                lab = make_text("x", "14px", "fg-body", 0);
-                st(lab, "width", "18px");
-                ui_widget_append(r, lab);
-                snprintf(buf, sizeof(buf), "%d", g_ed_x);
-                g_ed_in_x = make_text_input(buf, "46px", "");
-                ui_widget_append(r, g_ed_in_x);
-                lab = make_text("y", "14px", "fg-body", 0);
-                st(lab, "width", "18px");
-                st(lab, "margin-left", "6px");
-                ui_widget_append(r, lab);
-                snprintf(buf, sizeof(buf), "%d", g_ed_y);
-                g_ed_in_y = make_text_input(buf, "46px", "");
-                ui_widget_append(r, g_ed_in_y);
-
-                r = ed_row();
-                ui_widget_append(setcol, r);
-                lab = make_text("镜像", "14px", "fg-body", 0);
-                st(lab, "width", "40px");
-                ui_widget_append(r, lab);
-                ui_widget_append(r, ed_choice("无", g_ed_mirror == 0,
-                                              on_ed_sa_mirror, (void *)0));
-                ui_widget_append(r, ed_choice("x", g_ed_mirror == 1,
-                                              on_ed_sa_mirror, (void *)1));
-                ui_widget_append(r, ed_choice("y", g_ed_mirror == 2,
-                                              on_ed_sa_mirror, (void *)2));
-                ui_widget_append(r, ed_choice("xy", g_ed_mirror == 3,
-                                              on_ed_sa_mirror, (void *)3));
-
-                r = ed_row();
-                ui_widget_append(setcol, r);
-                lab = make_text("次数", "14px", "fg-body", 0);
-                st(lab, "width", "40px");
-                ui_widget_append(r, lab);
-                g_ed_in_times = make_text_input(g_ed_times, "50px", "");
-                ui_widget_append(r, g_ed_in_times);
-
-                r = ed_row();
-                ui_widget_append(setcol, r);
-                lab = make_text("stop", "14px", "fg-body", 0);
-                st(lab, "width", "34px");
-                ui_widget_append(r, lab);
-                g_ed_in_stop = make_text_input(g_ed_stop, "48px", "");
-                ui_widget_append(r, g_ed_in_stop);
-                lab = make_text("clean", "14px", "fg-body", 0);
-                st(lab, "width", "42px");
-                st(lab, "margin-left", "6px");
-                ui_widget_append(r, lab);
-                g_ed_in_clean = make_text_input(g_ed_clean, "48px", "");
-                ui_widget_append(r, g_ed_in_clean);
-
-                r = ed_row();
-                ui_widget_append(setcol, r);
-                lab = make_text("返回", "14px", "fg-body", 0);
-                st(lab, "width", "40px");
-                ui_widget_append(r, lab);
-                ui_widget_append(r, ed_choice("不返回", g_ed_back == 0,
-                                              on_ed_sa_back, (void *)0));
-                ui_widget_append(r, ed_choice("返回 b", g_ed_back == 1,
-                                              on_ed_sa_back, (void *)1));
-
-                r = ed_row();
-                st(r, "margin-top", "8px");
-                ui_widget_append(setcol, r);
-                ui_widget_append(r, ed_button("播放预览", on_ed_play_preview,
-                                              NULL, 0));
-                {
-                        ui_widget_t *gb =
-                            ed_button("生成指令", on_ed_sa_make, NULL, 1);
-                        st(gb, "margin-left", "6px");
-                        ui_widget_append(r, gb);
-                }
+        ed_heading(form, "位置和播放次数");
+        ui_widget_t *row = ed_form_row(form);
+        g_ed_in_x = ed_number(row, "横向 X（px）", "100px", &g_ed_x, -32768, 32767);
+        g_ed_in_y = ed_number(row, "纵向 Y（px）", "100px", &g_ed_y, -32768, 32767);
+        ed_number(row, "次数（0 为循环）", "124px", &g_ed_times, 0, 100000);
+        ed_heading(form, "方向");
+        ed_choices(form, mirrors, 4, g_ed_mirror, 0, on_ed_sa_mirror);
+        ed_advanced_toggle(form, &g_ed_sa_advanced, "进阶设置 · 结束方式、回报");
+        if (!g_ed_sa_advanced) {
+                ed_update_canvas();
+                return;
         }
 
+        ed_heading(form, "有限次数播完后的处理");
+        ed_choices(form, finish, 3, g_ed_finish_mode, 0, on_ed_sa_finish);
+        if (g_ed_finish_mode) {
+                const anim_info_t *anim = espcfg_anim(g_ed_sa_anim);
+                int last = anim && anim->frames > 0 ? anim->frames - 1 : 0;
+                ed_number(ed_form_row(form), "下一轮帧号（从 0 起）", "150px",
+                          &g_ed_finish_frame, 0, last);
+        }
+        row = ed_form_row(form);
+        ui_widget_append(row, ed_choice(g_ed_back ? "完成时回报 · 已开启" : "完成时回报 · 未开启",
+                                        g_ed_back, on_ed_sa_back, NULL));
+        ed_hint(form, "触摸事件需要等动画播完再继续时，可以开启回报。");
         ed_update_canvas();
 }
 
 static void ed_build_ml(void)
 {
-        static const char *kind_names[7] = {
-            "文本", "矩形", "图片", "进度条", "圆弧", "折线", "按钮",
-        };
-        static const char *path_names[7] = {
-            "linear", "ease_in", "ease_out", "ease_in_out",
-            "overshoot", "bounce", "step",
-        };
-        ui_widget_t *row;
-        ui_widget_t *left;
-        ui_widget_t *right;
-        ui_widget_t *r;
-        ui_widget_t *lab;
-        ui_widget_t *wrap;
-        char buf[128];
-        int i;
+        static const char *kinds[] = {"文本", "矩形", "图片", "进度条", "圆弧", "折线", "按钮"};
+        static const char *layers[] = {"动画下方", "动画上方"};
+        static const char *motion[] = {"不移动", "按偏移移动", "移动到坐标"};
+        static const char *paths[] = {"匀速", "加速", "减速", "先加速后减速", "过冲", "弹跳", "阶跃"};
+        static const char *removal[] = {"保留", "移动后移除", "定时移除"};
+        ui_widget_t *form = ed_preview_form("设备画面 · 240 × 240",
+                                            "拖动轮廓设置位置。组件预览为示意。", true);
+        const int kind = g_ed_ml_kind;
 
-        row = ui_create_widget(NULL);
-        st(row, "display", "flex");
-        st(row, "flex-direction", "row");
-        st(row, "width", "100%");
-        st(row, "flex-grow", "1");
-        st(row, "min-height", "0");
-        ui_widget_append(g_ed_body, row);
+        ed_heading(form, "组件类型");
+        ed_choices(form, kinds, 7, kind, 0, on_ed_ml_kind);
+        ui_widget_t *row = ed_form_row(form);
+        ed_number(row, "组件编号", "84px", &g_ed_ml_num, 0, 31);
+        g_ed_in_x = ed_number(row, "横向 X", "66px", &g_ed_x, -32768, 32767);
+        g_ed_in_y = ed_number(row, "纵向 Y", "66px", &g_ed_y, -32768, 32767);
+        ed_number(row, "宽度", "62px", &g_ed_ml_w, 1, 2047);
+        ed_number(row, "高度", "62px", &g_ed_ml_h, 1, 2047);
 
-        left = ui_create_widget(NULL);
-        st(left, "display", "flex");
-        st(left, "flex-direction", "column");
-        st(left, "width", "320px");
-        st(left, "flex-shrink", "0");
-        ui_widget_append(row, left);
-        ui_widget_append(left, ed_make_canvas());
-        g_ed_coord = make_text("x=0   y=0", "15px", "fg-title", 1);
-        st(g_ed_coord, "margin-top", "6px");
-        ui_widget_append(left, g_ed_coord);
-        lab = make_text("拖动占位组件设置 x/y；文本值里不能含逗号/分号。",
-                        "13px", "fg-muted", 0);
-        make_wrap(lab);
-        st(lab, "width", "100%");
-        st(lab, "margin-top", "4px");
-        ui_widget_append(left, lab);
-        {
-                ui_widget_t *sp = ui_create_widget(NULL);
-                st(sp, "height", "120px");
-                st(sp, "flex-shrink", "0");
-                ui_widget_append(left, sp);
+        ed_heading(form, "内容与样式");
+        if (kind == 0 || kind == 6) {
+                ed_text(ed_form_row(form), "显示文字", "100%", g_ed_ml_text, sizeof(g_ed_ml_text));
+        } else if (kind == 2) {
+                ed_text(ed_form_row(form), "图片路径（相对于 SD 根目录）", "100%",
+                        g_ed_ml_src, sizeof(g_ed_ml_src));
+        } else if (kind == 5) {
+                ed_text(ed_form_row(form), "折线坐标，例如 0,0;60,0;60,34", "100%",
+                        g_ed_ml_points, sizeof(g_ed_ml_points));
+        }
+        if (kind != 2) {
+                row = ed_form_row(form);
+                if (kind == 0 || kind == 5 || kind == 6) {
+                        ed_text(row, kind == 5 ? "线条颜色" : "文字颜色", "96px",
+                                g_ed_ml_color, sizeof(g_ed_ml_color));
+                }
+                if (kind != 0 && kind != 5) {
+                        ed_text(row, "背景颜色", "96px", g_ed_ml_bg, sizeof(g_ed_ml_bg));
+                }
+                if (kind == 0 || kind == 6) ed_number(row, "字号", "58px", &g_ed_ml_font, 1, 128);
+                if (kind == 1 || kind == 6) ed_number(row, "圆角", "58px", &g_ed_ml_radius, 0, 240);
+        }
+        ed_advanced_toggle(form, &g_ed_ml_advanced, "进阶设置 · 图层、移动、移除");
+        if (!g_ed_ml_advanced) {
+                ed_update_canvas();
+                return;
         }
 
-        right = ui_create_widget(NULL);
-        st(right, "display", "flex");
-        st(right, "flex-direction", "column");
-        st(right, "flex-grow", "1");
-        st(right, "flex-basis", "0");
-        st(right, "min-width", "0");
-        st(right, "padding-left", "14px");
-        ui_widget_append(row, right);
-
-        wrap = ui_create_widget(NULL);
-        st(wrap, "display", "flex");
-        st(wrap, "flex-direction", "row");
-        st(wrap, "flex-shrink", "0");
-        ui_widget_append(right, wrap);
-        for (i = 0; i < 4; i++) {
-                ui_widget_append(wrap, ed_choice(kind_names[i],
-                                                 g_ed_ml_kind == i,
-                                                 on_ed_ml_kind,
-                                                 (void *)(intptr_t)i));
+        ed_heading(form, "图层");
+        ed_choices(form, layers, 2, g_ed_ml_lv, 0, on_ed_ml_choice);
+        ed_heading(form, "移动方式");
+        ed_choices(form, motion, 3, g_ed_ml_mov, 10, on_ed_ml_choice);
+        if (g_ed_ml_mov) {
+                row = ed_form_row(form);
+                ed_number(row, g_ed_ml_mov == 1 ? "X 偏移" : "目标 X", "84px",
+                          &g_ed_ml_dx, -32768, 32767);
+                ed_number(row, g_ed_ml_mov == 1 ? "Y 偏移" : "目标 Y", "84px",
+                          &g_ed_ml_dy, -32768, 32767);
+                ed_number(row, "耗时（ms）", "96px", &g_ed_ml_ms, 1, 600000);
+                row = ed_form_row(form);
+                ed_number(row, "延迟（ms）", "96px", &g_ed_ml_delay, 0, 600000);
+                ed_number(row, "次数（0 为循环）", "124px", &g_ed_ml_repeat, 0, 100000);
+                ed_heading(form, "速度变化");
+                ed_choices(form, paths, 7, g_ed_ml_path, 30, on_ed_ml_choice);
         }
-        r = ed_row();
-        st(r, "margin-top", "0px");
-        st(r, "flex-shrink", "0");
-        ui_widget_append(right, r);
-        for (i = 4; i < 7; i++) {
-                ui_widget_append(r, ed_choice(kind_names[i],
-                                              g_ed_ml_kind == i,
-                                              on_ed_ml_kind,
-                                              (void *)(intptr_t)i));
+        ed_heading(form, "何时移除组件");
+        ed_choices(form, removal, 3, g_ed_ml_ak, 20, on_ed_ml_choice);
+        if (g_ed_ml_ak == 2) {
+                ed_number(ed_form_row(form), "保留时长（ms）", "120px", &g_ed_ml_ak_ms, 1, 600000);
         }
-
-        r = ed_row();
-        ui_widget_append(right, r);
-        snprintf(buf, sizeof(buf), "%d", g_ed_ml_num);
-        ed_labeled_input(r, "num", buf, "46px", &g_ed_in_num);
-        snprintf(buf, sizeof(buf), "%d", g_ed_x);
-        ed_labeled_input(r, "x", buf, "46px", &g_ed_in_x);
-        snprintf(buf, sizeof(buf), "%d", g_ed_y);
-        ed_labeled_input(r, "y", buf, "46px", &g_ed_in_y);
-
-        r = ed_row();
-        ui_widget_append(right, r);
-        ed_labeled_input(r, "文本", g_ed_ml_text, "190px", &g_ed_in_text);
-        r = ed_row();
-        ui_widget_append(right, r);
-        ed_labeled_input(r, "图片src", g_ed_ml_src, "260px", &g_ed_in_src);
-        r = ed_row();
-        ui_widget_append(right, r);
-        ed_labeled_input(r, "折线点", g_ed_ml_points, "240px",
-                         &g_ed_in_points);
-
-        r = ed_row();
-        ui_widget_append(right, r);
-        ed_labeled_input(r, "颜色", g_ed_ml_color, "62px", &g_ed_in_color);
-        ed_labeled_input(r, "背景", g_ed_ml_bg, "62px", &g_ed_in_bg);
-        snprintf(buf, sizeof(buf), "%d", g_ed_ml_font);
-        ed_labeled_input(r, "字号", buf, "40px", &g_ed_in_font);
-
-        r = ed_row();
-        ui_widget_append(right, r);
-        snprintf(buf, sizeof(buf), "%d", g_ed_ml_w);
-        ed_labeled_input(r, "宽", buf, "46px", &g_ed_in_w);
-        snprintf(buf, sizeof(buf), "%d", g_ed_ml_h);
-        ed_labeled_input(r, "高", buf, "46px", &g_ed_in_h);
-        snprintf(buf, sizeof(buf), "%d", g_ed_ml_radius);
-        ed_labeled_input(r, "圆角", buf, "40px", &g_ed_in_radius);
-
-        r = ed_row();
-        ui_widget_append(right, r);
-        lab = make_text("图层 lv", "14px", "fg-body", 0);
-        st(lab, "width", "86px");
-        ui_widget_append(r, lab);
-        ui_widget_append(r, ed_choice("0", g_ed_ml_lv == 0,
-                                      on_ed_ml_choice, (void *)0));
-        ui_widget_append(r, ed_choice("1", g_ed_ml_lv == 1,
-                                      on_ed_ml_choice, (void *)1));
-
-        r = ed_row();
-        ui_widget_append(right, r);
-        lab = make_text("移动", "14px", "fg-body", 0);
-        st(lab, "width", "86px");
-        ui_widget_append(r, lab);
-        ui_widget_append(r, ed_choice("无", g_ed_ml_mov == 0,
-                                      on_ed_ml_choice, (void *)10));
-        ui_widget_append(r, ed_choice("line", g_ed_ml_mov == 1,
-                                      on_ed_ml_choice, (void *)11));
-        ui_widget_append(r, ed_choice("to", g_ed_ml_mov == 2,
-                                      on_ed_ml_choice, (void *)12));
-
-        r = ed_row();
-        ui_widget_append(right, r);
-        snprintf(buf, sizeof(buf), "%d", g_ed_ml_dx);
-        ed_labeled_input(r, "dx/x", buf, "46px", &g_ed_in_dx);
-        snprintf(buf, sizeof(buf), "%d", g_ed_ml_dy);
-        ed_labeled_input(r, "dy/y", buf, "46px", &g_ed_in_dy);
-        snprintf(buf, sizeof(buf), "%d", g_ed_ml_ms);
-        ed_labeled_input(r, "ms", buf, "54px", &g_ed_in_ms);
-
-        r = ed_row();
-        ui_widget_append(right, r);
-        snprintf(buf, sizeof(buf), "%d", g_ed_ml_delay);
-        ed_labeled_input(r, "delay", buf, "44px", &g_ed_in_delay);
-        snprintf(buf, sizeof(buf), "%d", g_ed_ml_repeat);
-        ed_labeled_input(r, "repeat", buf, "40px", &g_ed_in_repeat);
-        snprintf(buf, sizeof(buf), "路径:%s", path_names[g_ed_ml_path % 7]);
-        ui_widget_append(r, ed_choice(buf, 0, on_ed_ml_path, NULL));
-
-        r = ed_row();
-        ui_widget_append(right, r);
-        lab = make_text("自动销毁", "14px", "fg-body", 0);
-        st(lab, "width", "86px");
-        ui_widget_append(r, lab);
-        ui_widget_append(r, ed_choice("无", g_ed_ml_ak == 0,
-                                      on_ed_ml_choice, (void *)20));
-        ui_widget_append(r, ed_choice("move", g_ed_ml_ak == 1,
-                                      on_ed_ml_choice, (void *)21));
-        ui_widget_append(r, ed_choice("定时", g_ed_ml_ak == 2,
-                                      on_ed_ml_choice, (void *)22));
-        snprintf(buf, sizeof(buf), "%d", g_ed_ml_ak_ms);
-        g_ed_in_akms = make_text_input(buf, "54px", "");
-        ui_widget_append(r, g_ed_in_akms);
-
-        r = ed_row();
-        st(r, "margin-top", "8px");
-        ui_widget_append(right, r);
-        ui_widget_append(r, ed_button("播放预览", on_ed_play_preview, NULL, 0));
-        {
-                ui_widget_t *gb =
-                    ed_button("生成指令", on_ed_ml_make, NULL, 1);
-                st(gb, "margin-left", "6px");
-                ui_widget_append(r, gb);
-        }
-
         ed_update_canvas();
 }
 
@@ -5274,7 +5297,7 @@ static int ed_su_render(void)
         if (scale <= 0.01f) {
                 scale = 1.0f;
         }
-        pixel = (int)(300.0f * scale + 0.5f);
+        pixel = (int)(ED_CANVAS_SIDE * scale + 0.5f);
         swprintf(bmp, MAX_PATH, L"%ls\\edu%u.bmp", g_preview_dir,
                  ++g_ed_bmp_seq);
         if (u->dir[0]) {
@@ -5293,214 +5316,129 @@ static int ed_su_render(void)
         } else {
                 return 0;
         }
-        set_canvas_image_240(g_ed_canvas, bmp, 240, 240, 300);
+        set_canvas_image_240(g_ed_canvas, bmp, 240, 240);
         return 1;
 }
 
 static void ed_build_su(void)
 {
-        const int n = espcfg_ui_count();
-        ui_widget_t *row;
-        ui_widget_t *left;
-        ui_widget_t *right;
-        ui_widget_t *title;
-        ui_widget_t *r;
-        ui_widget_t *b;
-        char buf[128];
-        int i;
-
-        if (g_ed_su_idx < 0 || g_ed_su_idx >= n) {
-                g_ed_su_idx = 0;
+        static const char *layers[] = {"按界面配置", "显示在动画下方", "显示在动画上方"};
+        ui_widget_t *form = ed_preview_form("界面预览 · 240 × 240", "所选界面会显示在这里。", false);
+        st(g_ed_res, "display", "none");
+        ed_heading(form, "选择界面");
+        const int count = espcfg_ui_count();
+        if (!count) {
+                ed_hint(form, "工作区没有界面。请先加载包含界面定义的配置。");
+                return;
         }
-        row = ui_create_widget(NULL);
-        st(row, "display", "flex");
-        st(row, "flex-direction", "row");
-        st(row, "width", "100%");
-        st(row, "flex-grow", "1");
-        ui_widget_append(g_ed_body, row);
-
-        left = ui_create_widget(NULL);
-        st(left, "display", "flex");
-        st(left, "flex-direction", "column");
-        st(left, "width", "320px");
-        st(left, "flex-shrink", "0");
-        ui_widget_append(row, left);
-        ui_widget_append(left, ed_make_canvas());
-        if (g_ed_res) {
-                st(g_ed_res, "display", "none");
+        ui_widget_t *row = ed_wrap_row(form);
+        for (int i = 0; i < count; i++) {
+                const ui_info_t *item = espcfg_ui(i);
+                char label[120];
+                snprintf(label, sizeof(label), "%d · %s", item->index,
+                         item->name[0] ? item->name : "未命名");
+                ui_widget_append(row, ed_choice(label, i == g_ed_su_idx,
+                                                on_ed_su_pick, (void *)(intptr_t)i));
         }
+        ed_heading(form, "显示层级");
+        ed_choices(form, layers, 3, g_ed_su_use_cfg ? 0 : g_ed_su_lv + 1, 0, on_ed_su_choice);
+        if (!ed_su_render()) ed_hint(form, "无法渲染预览，请检查该界面的描述文件。");
+}
 
-        right = ui_create_widget(NULL);
-        st(right, "display", "flex");
-        st(right, "flex-direction", "column");
-        st(right, "flex-grow", "1");
-        st(right, "flex-basis", "0");
-        st(right, "min-width", "0");
-        st(right, "padding-left", "16px");
-        ui_widget_append(row, right);
-        title = make_text("UI 列表", "16px", "fg-title", 1);
-        st(title, "margin-bottom", "6px");
-        ui_widget_append(right, title);
-        for (i = 0; i < n; i++) {
-                const ui_info_t *u = espcfg_ui(i);
-
-                snprintf(buf, sizeof(buf), "UI%d  %s", u->index,
-                         u->name[0] ? u->name : "未命名");
-                b = ed_button(buf, on_ed_su_pick, (void *)(intptr_t)i,
-                              i == g_ed_su_idx);
-                st(b, "width", "300px");
-                st(b, "height", "28px");
-                st(b, "margin-bottom", "3px");
-                ui_widget_append(right, b);
-        }
-        if (n == 0) {
-                ui_widget_append(right,
-                                 make_text("（没有可用的 [ui:X]）", "14px",
-                                           "fg-subtle", 0));
-        }
-
-        title = make_text("图层", "16px", "fg-title", 1);
-        st(title, "margin-top", "10px");
-        st(title, "margin-bottom", "6px");
-        ui_widget_append(right, title);
-        r = ed_row();
-        ui_widget_append(right, r);
-        ui_widget_append(r, ed_choice("用配置 lv", g_ed_su_use_cfg,
-                                      on_ed_su_choice, (void *)0));
-        ui_widget_append(r, ed_choice("lv=0", !g_ed_su_use_cfg &&
-                                                 g_ed_su_lv == 0,
-                                      on_ed_su_choice, (void *)1));
-        ui_widget_append(r, ed_choice("lv=1", !g_ed_su_use_cfg &&
-                                                 g_ed_su_lv == 1,
-                                      on_ed_su_choice, (void *)2));
-        r = ed_row();
-        st(r, "margin-top", "12px");
-        ui_widget_append(right, r);
-        ui_widget_append(r, ed_button("生成指令", on_ed_su_make, NULL, 1));
-
-        ed_su_render();
+static void on_ed_resource_pick(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)arg;
+        g_ed_res_num = (int)(intptr_t)e->data;
+        ed_rebuild();
 }
 
 static void ed_build_res(void)
 {
-        static const char *modes[4] = {"pl 预加载", "ul 卸载", "ul:all 全卸载",
-                                       "ul:n 反选卸载"};
-        static const char *classes[3] = {"anim", "img", "ui"};
-        ui_widget_t *r;
-        ui_widget_t *title;
-        ui_widget_t *wrap;
-        char buf[32];
-        int i;
+        static const char *modes[] = {"提前加载", "卸载指定资源", "卸载全部资源", "保留指定资源"};
+        static const char *details[] = {
+                "把指定资源加载到内存，之后可更快显示。",
+                "释放指定资源占用的内存。",
+                "释放设备中已加载的资源。固件会处理常驻资源。",
+                "保留指定资源，释放其他非常驻资源。",
+        };
+        static const char *types[] = {"动画", "图片", "界面"};
+        static const int max_numbers[] = {15, 7, 7};
 
-        title = make_text("资源操作", "16px", "fg-title", 1);
-        ui_widget_append(g_ed_body, title);
-        wrap = ui_create_widget(NULL);
-        st(wrap, "display", "flex");
-        st(wrap, "flex-direction", "row");
-        st(wrap, "flex-wrap", "wrap");
-        st(wrap, "margin-top", "8px");
-        ui_widget_append(g_ed_body, wrap);
-        for (i = 0; i < 4; i++) {
-                ui_widget_append(wrap, ed_choice(modes[i],
-                                                 g_ed_ul_mode == i,
-                                                 on_ed_res_mode,
-                                                 (void *)(intptr_t)i));
+        ed_heading(g_ed_body, "要对资源做什么？");
+        ed_choices(g_ed_body, modes, 4, g_ed_ul_mode, 0, on_ed_res_mode);
+        ed_hint(g_ed_body, details[g_ed_ul_mode]);
+
+        if (g_ed_ul_mode != 2) {
+                ed_heading(g_ed_body, "资源类型");
+                ed_choices(g_ed_body, types, 3, g_ed_res_class, 0, on_ed_res_class);
+                if (g_ed_res_class != 1) {
+                        int count = g_ed_res_class == 0 ? espcfg_anim_count() : espcfg_ui_count();
+                        if (count > 0) {
+                                ui_widget_t *row = ed_wrap_row(g_ed_body);
+                                for (int i = 0; i < count; i++) {
+                                        const anim_info_t *animation = g_ed_res_class == 0 ? espcfg_anim(i) : NULL;
+                                        const ui_info_t *screen = animation ? NULL : espcfg_ui(i);
+                                        int number = animation ? animation->index : screen->index;
+                                        char name[100];
+                                        snprintf(name, sizeof(name), "%d · %s", number,
+                                                 animation ? animation->name : screen->name);
+                                        ui_widget_append(row, ed_choice(name, number == g_ed_res_num,
+                                                                        on_ed_resource_pick,
+                                                                        (void *)(intptr_t)number));
+                                }
+                        }
+                }
+                ed_number(ed_form_row(g_ed_body), "配置中的资源编号", "150px",
+                          &g_ed_res_num, 0, max_numbers[g_ed_res_class]);
         }
-        r = ed_row();
-        ui_widget_append(g_ed_body, r);
-        {
-                ui_widget_t *lab = make_text("资源类", "14px", "fg-body", 0);
-                st(lab, "width", "86px");
-                ui_widget_append(r, lab);
-        }
-        for (i = 0; i < 3; i++) {
-                ui_widget_append(r, ed_choice(classes[i],
-                                              g_ed_res_class == i,
-                                              on_ed_res_class,
-                                              (void *)(intptr_t)i));
-        }
-        r = ed_row();
-        ui_widget_append(g_ed_body, r);
-        snprintf(buf, sizeof(buf), "%d", g_ed_res_num);
-        ed_labeled_input(r, "编号", buf, "60px", &g_ed_in_num);
-        r = ed_row();
-        st(r, "margin-top", "10px");
-        ui_widget_append(g_ed_body, r);
-        ui_widget_append(r, ed_button("生成指令", on_ed_res_make, NULL, 1));
 }
 
 static void ed_build_cn(void)
 {
-        static const char *names[5] = {"esp 握手", "ram PSRAM", "sdr 开始更新",
-                                       "sdd 结束更新", "rtc 设置时间"};
-        ui_widget_t *wrap;
-        ui_widget_t *r;
-        ui_widget_t *title;
-        int i;
-
-        title = make_text("系统指令", "16px", "fg-title", 1);
-        ui_widget_append(g_ed_body, title);
-        wrap = ui_create_widget(NULL);
-        st(wrap, "display", "flex");
-        st(wrap, "flex-direction", "row");
-        st(wrap, "flex-wrap", "wrap");
-        st(wrap, "margin-top", "8px");
-        ui_widget_append(g_ed_body, wrap);
-        for (i = 0; i < 5; i++) {
-                ui_widget_append(wrap, ed_choice(names[i],
-                                                 g_ed_cn_kind == i,
-                                                 on_ed_cn_kind,
-                                                 (void *)(intptr_t)i));
-        }
+        static const char *actions[] = {"检查连接", "查询内存", "开始 SD 更新", "结束 SD 更新", "设置设备时间"};
+        static const char *details[] = {
+                "询问设备是否在线，设备正常时回复 bk:esp。",
+                "读取 ESP32 的 PSRAM 占用。",
+                "开始接收 SD 更新资源。通常由资源同步工具调用。",
+                "结束更新并重读 SD 配置。通常由资源同步工具调用。",
+                "设置设备内部时钟。设备显示时间的组件会使用这个时间。",
+        };
+        ed_heading(g_ed_body, "选择设备操作");
+        ed_choices(g_ed_body, actions, 5, g_ed_cn_kind, 0, on_ed_cn_kind);
+        ed_hint(g_ed_body, details[g_ed_cn_kind]);
         if (g_ed_cn_kind == 4) {
-                r = ed_row();
-                ui_widget_append(g_ed_body, r);
-                ed_labeled_input(r, "rtc", g_ed_rtc, "300px",
-                                 &g_ed_in_rtc);
+                g_ed_in_rtc = ed_text(ed_form_row(g_ed_body), "年,月,日,时,分,秒", "260px",
+                                      g_ed_rtc, sizeof(g_ed_rtc));
+                ui_widget_append(ed_form_row(g_ed_body),
+                                 ed_button("填入电脑时间", on_ed_local_time, NULL, 0));
         }
-        r = ed_row();
-        st(r, "margin-top", "10px");
-        ui_widget_append(g_ed_body, r);
-        ui_widget_append(r, ed_button("生成指令", on_ed_cn_make, NULL, 1));
+}
+
+static void on_ed_quick_event(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)arg;
+        g_ed_ev_num = (int)(intptr_t)e->data;
+        ed_rebuild();
 }
 
 static void ed_build_misc(void)
 {
-        static const char *names[7] = {
-            "ef:1,rtc 开时钟", "ef:0,rtc 关时钟", "sa:stop 停动画",
-            "sa:list 动画列表", "sr 重载配置", "help 帮助", "ev:N 触发事件",
+        static const char *actions[] = {
+                "开启时钟刷新", "关闭时钟刷新", "停止动画", "列出设备动画",
+                "重载配置", "查询帮助", "手动触发事件",
         };
-        ui_widget_t *wrap;
-        ui_widget_t *r;
-        ui_widget_t *title;
-        char buf[32];
-        int i;
-
-        title = make_text("其它指令", "16px", "fg-title", 1);
-        ui_widget_append(g_ed_body, title);
-        wrap = ui_create_widget(NULL);
-        st(wrap, "display", "flex");
-        st(wrap, "flex-direction", "row");
-        st(wrap, "flex-wrap", "wrap");
-        st(wrap, "margin-top", "8px");
-        ui_widget_append(g_ed_body, wrap);
-        for (i = 0; i < 7; i++) {
-                ui_widget_append(wrap, ed_choice(names[i],
-                                                 g_ed_misc_kind == i,
-                                                 on_ed_misc_kind,
-                                                 (void *)(intptr_t)i));
-        }
+        ed_heading(g_ed_body, "选择快捷操作");
+        ed_choices(g_ed_body, actions, 7, g_ed_misc_kind, 0, on_ed_misc_kind);
         if (g_ed_misc_kind == 6) {
-                r = ed_row();
-                ui_widget_append(g_ed_body, r);
-                snprintf(buf, sizeof(buf), "%d", g_ed_ev_num);
-                ed_labeled_input(r, "事件编号 0..12", buf, "60px",
-                                 &g_ed_in_ev);
+                ed_heading(g_ed_body, "要触发的事件");
+                ui_widget_t *row = ed_wrap_row(g_ed_body);
+                for (int i = 0; i < ESPCFG_EVENT_COUNT; i++) {
+                        ui_widget_append(row, ed_choice(espcfg_event(i)->label, i == g_ed_ev_num,
+                                                        on_ed_quick_event, (void *)(intptr_t)i));
+                }
         }
-        r = ed_row();
-        st(r, "margin-top", "10px");
-        ui_widget_append(g_ed_body, r);
-        ui_widget_append(r, ed_button("生成指令", on_ed_misc_make, NULL, 1));
 }
 
 static void update_workspace_counts(void)
@@ -5564,7 +5502,7 @@ static void update_workspace_preview(void)
                  g_preview_dir, (unsigned long)GetCurrentProcessId(), ++g_bmp_seq);
         if (animtools_esp_to_bmp(frame, g_workspace_bmp, error, sizeof(error))) {
                 set_canvas_image_240(g_workspace_screen, g_workspace_bmp,
-                                     width, height, 148);
+                                     width, height);
                 st(g_workspace_screen_label, "display", "none");
         }
 }
@@ -5606,8 +5544,15 @@ static void do_load(void)
 {
         char msg[1024];
 
-        g_ready = espcfg_load(g_sdcard, msg, sizeof(msg)) && espcfg_ready();
+        if (!espcfg_load(g_sdcard, msg, sizeof(msg))) {
+                g_load_attempted = true;
+                ui_text_set_content(g_load_status, msg);
+                set_paint(g_load_status, "fg-error");
+                return;
+        }
+        g_ready = true;
         complete_workspace_load(msg);
+        clear_anim_frames();
         g_sel_index = -1;
         g_sel_arr = -1;
         if (g_preview_canvas) {
@@ -5645,7 +5590,7 @@ static void on_reset_click(ui_widget_t *w, ui_event_t *e, void *arg)
         g_ready = espcfg_reset(g_sdcard, msg, sizeof(msg)) && espcfg_ready();
         complete_workspace_load(msg);
         refresh_anim_list();
-        stop_playback();
+        clear_anim_frames();
         g_sel_index = -1;
         g_sel_arr = -1;
         if (g_preview_canvas) {
@@ -5670,6 +5615,7 @@ static void show_page(int page)
         }
         if (page != g_active_page) {
                 stop_playback();
+                if (g_active_page == PAGE_UI) set_meter_open(false);
         }
         if (page != PAGE_MON) {
                 mon_uninstall_key_hook();
@@ -5677,7 +5623,8 @@ static void show_page(int page)
                         monrun_stop();
                 }
         }
-        if (page != PAGE_MON && g_mon_sim_popup) {
+        if (page != PAGE_MON && g_mon_log_open) {
+                g_mon_log_open = false;
                 st(g_mon_sim_popup, "display", "none");
         }
         for (i = 0; i < NAV_COUNT; i++) {
@@ -5686,7 +5633,6 @@ static void show_page(int page)
                 }
         }
         g_active_page = page;
-        hide_tooltip();
         apply_all_nav();
         if (page == PAGE_LOAD) {
                 update_workspace_counts();
@@ -5764,7 +5710,6 @@ static void show_anim_tab(int tab)
         if (g_anim_make_page) {
                 st(g_anim_make_page, "display", tab == 1 ? "flex" : "none");
         }
-        hide_tooltip();
         stop_playback();
         apply_tab_style();
 }
@@ -5834,6 +5779,7 @@ static void build_load_page(ui_widget_t *page)
 
         ui_widget_add_class(page, "pp-column");
         ui_widget_add_class(page, "pp-page");
+        g_workspace_hero = hero;
         ui_widget_add_class(hero, "pp-hero");
         ui_widget_add_class(copy, "pp-fill");
         ui_widget_add_class(copy, "pp-hero-copy");
@@ -5878,6 +5824,7 @@ static void build_load_page(ui_widget_t *page)
 
                 ui_widget_add_class(card, "pp-column");
                 ui_widget_add_class(card, "pp-stat");
+                g_workspace_stats[i] = card;
                 if (i > 0) {
                         st(card, "margin-left", "12px");
                 }
@@ -5950,86 +5897,74 @@ static void build_anim_preview(ui_widget_t *page)
         style_preview_panel(left);
         g_preview_canvas = make_preview_canvas("从右侧选择动画");
         ui_widget_append(left, g_preview_canvas);
+        st(left, "height", "100%");
 
-        row = ui_create_widget(NULL);
-        st(row, "display", "flex");
-        st(row, "align-items", "center");
+        row = theme_box("pp-row");
         st(row, "margin-top", "12px");
-        st(row, "width", "310px");
+        st(row, "width", "354px");
+        st(row, "height", "24px");
+        st(row, "overflow", "hidden");
+        st(row, "flex-shrink", "0");
+        g_anim_label_value = make_text("—", "14px", "fg-title", 1);
+        ui_widget_add_class(g_anim_label_value, "pp-fill");
+        st(g_anim_label_value, "white-space", "nowrap");
+        ui_widget_append(row, g_anim_label_value);
+        g_anim_size_value = make_text("", "12px", "fg-muted", 0);
+        st(g_anim_size_value, "margin-left", "8px");
+        ui_widget_append(row, g_anim_size_value);
         ui_widget_append(left, row);
-        {
-                ui_widget_t *lab = make_text("标签：", "17px", "fg-body", 0);
-                st(lab, "width", "90px");
-                ui_widget_append(row, lab);
-                g_anim_label_value = make_text("-", "17px", "fg-title", 1);
-                ui_widget_append(row, g_anim_label_value);
-        }
-        row = ui_create_widget(NULL);
-        st(row, "display", "flex");
-        st(row, "align-items", "center");
-        st(row, "margin-top", "6px");
-        st(row, "width", "310px");
-        ui_widget_append(left, row);
-        {
-                ui_widget_t *lab = make_text("尺寸：", "17px", "fg-body", 0);
-                st(lab, "width", "90px");
-                ui_widget_append(row, lab);
-                g_anim_size_value = make_text("-", "17px", "fg-title", 0);
-                ui_widget_append(row, g_anim_size_value);
-        }
-        row = ui_create_widget(NULL);
-        st(row, "display", "flex");
-        st(row, "align-items", "center");
-        st(row, "margin-top", "6px");
-        st(row, "width", "310px");
-        ui_widget_append(left, row);
-        {
-                ui_widget_t *lab = make_text("播放间隔：", "17px", "fg-body", 0);
-                st(lab, "width", "90px");
-                ui_widget_append(row, lab);
-                g_anim_interval_input = make_text_input("100", "86px", "ms");
-                ui_widget_append(row, g_anim_interval_input);
-                {
-                        ui_widget_t *unit =
-                            make_text(" ms", "16px", "fg-body", 0);
-                        ui_widget_append(row, unit);
-                }
-        }
 
-        row = ui_create_widget(NULL);
-        st(row, "display", "flex");
-        st(row, "flex-direction", "row");
-        st(row, "align-items", "center");
-        st(row, "margin-top", "14px");
-        st(row, "width", "310px");
+        row = theme_box("pp-row");
+        st(row, "width", "354px");
+        st(row, "margin-top", "8px");
+        st(row, "flex-shrink", "0");
+        g_anim_play_btn = make_action_button_ex("播放", "fill-primary", "fill-primary-hover",
+                                               "fill-primary-press", "fg-primary",
+                                               on_anim_play, NULL, &g_anim_play_label);
+        st(g_anim_play_btn, "height", "32px");
+        st(g_anim_play_btn, "padding", "0px 10px");
+        ui_widget_append(row, g_anim_play_btn);
+        g_anim_interval_input = make_text_input("100", "70px", "间隔");
+        st(g_anim_interval_input, "min-width", "70px");
+        st(g_anim_interval_input, "max-width", "70px");
+        st(g_anim_interval_input, "flex-shrink", "0");
+        st(g_anim_interval_input, "height", "32px");
+        st(g_anim_interval_input, "font-size", "14px");
+        st(g_anim_interval_input, "margin-left", "8px");
+        ui_widget_append(row, g_anim_interval_input);
+        ui_widget_t *unit = make_text("ms", "12px", "fg-muted", 0);
+        st(unit, "margin-left", "4px");
+        st(unit, "width", "23px");
+        st(unit, "flex-shrink", "0");
+        ui_widget_append(row, unit);
+        ui_widget_t *save = make_action_button("保存", on_anim_save, NULL, NULL);
+        st(save, "height", "32px");
+        st(save, "padding", "0px 8px");
+        st(save, "margin-left", "8px");
+        ui_widget_append(row, save);
+        ui_widget_t *more = make_action_button("⋯", on_anim_more, NULL, NULL);
+        st(more, "height", "32px");
+        st(more, "padding", "0px 8px");
+        st(more, "margin-left", "5px");
+        ui_widget_append(row, more);
+        g_anim_frame_value = make_text("", "11px", "fg-subtle", 0);
+        st(g_anim_frame_value, "margin-left", "8px");
+        st(g_anim_frame_value, "width", "50px");
+        st(g_anim_frame_value, "flex-shrink", "0");
+        st(g_anim_frame_value, "white-space", "nowrap");
+        ui_widget_append(row, g_anim_frame_value);
         ui_widget_append(left, row);
-        {
-                ui_widget_t *btn = make_action_button(
-                    "播放", on_anim_play, NULL, &g_anim_play_label);
-                g_anim_play_btn = btn;
-                ui_widget_append(row, btn);
-        }
-        {
-                ui_widget_t *btn =
-                    make_action_button("保存", on_anim_save, NULL, NULL);
-                st(btn, "margin-left", "14px");
-                ui_widget_append(row, btn);
-        }
-        {
-                ui_widget_t *btn =
-                    make_danger_button("删除", on_anim_delete, NULL);
-
-                st(btn, "margin-left", "14px");
-                ui_widget_append(row, btn);
-        }
 
         g_anim_status = make_text("", "14px", "fg-body", 0);
         make_wrap(g_anim_status);
         st(g_anim_status, "width", "310px");
         st(g_anim_status, "margin-top", "10px");
+        st(g_anim_status, "min-height", "20px");
+        st(g_anim_status, "flex-shrink", "0");
         ui_widget_append(left, g_anim_status);
 
         right = ui_create_widget(NULL);
+        g_resource_panels[0] = right;
         st(right, "width", "230px");
         st(right, "flex-shrink", "0");
         st(right, "box-sizing", "border-box");
@@ -6046,109 +5981,32 @@ static void build_anim_preview(ui_widget_t *page)
         st(list_title, "margin-bottom", "10px");
         ui_widget_append(right, list_title);
 
-        content = ui_create_widget(NULL);
-        st(content, "display", "flex");
-        st(content, "flex-direction", "column");
-        st(content, "flex-grow", "1");
-        st(content, "flex-basis", "0");
-        st(content, "min-height", "0");
-        st(content, "width", "100%");
-        st(content, "padding-right", "8px");
-        st(content, "box-sizing", "border-box");
-        ui_widget_append(right, content);
-
+        content = make_scroll_box(right, &g_anim_list_scroll);
+        ui_widget_on(g_anim_list_scroll.view, "mousewheel", on_scroll_box_wheel, &g_anim_list_scroll);
         for (i = 0; i < ESPCFG_MAX_ANIMS; i++) {
-                ui_widget_t *item = ui_create_widget(NULL);
-                ui_widget_t *radio;
-                ui_widget_t *dot;
-                ui_widget_t *label;
+                ui_widget_t *item = theme_box("pp-row");
+                ui_widget_add_class(item, "pp-resource-row");
                 void *data = (void *)(intptr_t)i;
-
-                st(item, "height", "40px");
-                st(item, "margin-bottom", "4px");
-                st(item, "padding", "0px 6px");
-                st(item, "box-sizing", "border-box");
-                st(item, "display", "flex");
-                st(item, "align-items", "center");
-                set_paint(item, "fill-clear");
-                st(item, "border", "none");
-
-                radio = ui_create_widget(NULL);
-                st(radio, "position", "relative");
-                st(radio, "width", "24px");
-                st(radio, "height", "24px");
-                st(radio, "box-sizing", "border-box");
-                set_paint(radio, "edge-muted");
-                st(radio, "border-radius", "12px");
-                st(radio, "flex-shrink", "0");
-                st(radio, "pointer-events", "none");
-
-                dot = ui_create_widget(NULL);
-                st(dot, "position", "absolute");
-                st(dot, "left", "3px");
-                st(dot, "top", "3px");
-                st(dot, "width", "16px");
-                st(dot, "height", "16px");
-                st(dot, "border-radius", "8px");
-                set_paint(dot, "fill-wire");
-                st(dot, "display", "none");
-                st(dot, "pointer-events", "none");
-                ui_widget_append(radio, dot);
-
-                label = make_text("", "15px", "fg-muted", 0);
-                st(label, "margin-left", "8px");
-                st(label, "pointer-events", "none");
+                ui_widget_t *thumb = ui_create_widget(NULL);
+                ui_widget_add_class(thumb, "pp-resource-thumb");
+                ui_widget_append(item, thumb);
+                ui_widget_t *label = make_text("", "13px", "fg-body", 0);
+                ui_widget_add_class(label, "pp-fill");
                 st(label, "white-space", "nowrap");
-                ui_widget_append(item, radio);
+                st(label, "pointer-events", "none");
                 ui_widget_append(item, label);
                 ui_widget_on(item, "click", on_anim_item_click, data);
                 ui_widget_on(item, "mouseover", on_anim_item_over, data);
-                ui_widget_on(item, "mousemove", on_anim_item_move, data);
                 ui_widget_on(item, "mouseout", on_anim_item_out, data);
                 st(item, "display", "none");
                 ui_widget_append(content, item);
                 g_anim_items[i] = item;
-                g_anim_item_radios[i] = radio;
-                g_anim_item_dots[i] = dot;
+                g_anim_thumb_widgets[i] = thumb;
                 g_anim_item_labels[i] = label;
         }
-        g_anim_list_empty = make_text("暂无动画", "15px", "fg-subtle", 0);
+        g_anim_list_empty = make_text("暂无动画", "14px", "fg-subtle", 0);
         st(g_anim_list_empty, "display", "none");
         ui_widget_append(content, g_anim_list_empty);
-
-        g_tooltip = ui_create_widget(NULL);
-        st(g_tooltip, "position", "absolute");
-        st(g_tooltip, "left", "430px");
-        st(g_tooltip, "top", "40px");
-        st(g_tooltip, "width", "210px");
-        st(g_tooltip, "height", "240px");
-        st(g_tooltip, "box-sizing", "border-box");
-        st(g_tooltip, "display", "none");
-        st(g_tooltip, "flex-direction", "column");
-        st(g_tooltip, "pointer-events", "none");
-        st(g_tooltip, "padding", "10px");
-        set_paint(g_tooltip, "fill-surface");
-        set_paint(g_tooltip, "edge-input");
-        st(g_tooltip, "border-radius", "10px");
-        set_paint(g_tooltip, "shadow-popup");
-        ui_widget_append(g_frame, g_tooltip);
-
-        g_tooltip_img = ui_create_widget(NULL);
-        st(g_tooltip_img, "width", "100%");
-        st(g_tooltip_img, "height", "170px");
-        st(g_tooltip_img, "background-color", "#000000");
-        st(g_tooltip_img, "background-position", "center");
-        st(g_tooltip_img, "background-repeat", "no-repeat");
-        st(g_tooltip_img, "background-size", "contain");
-        st(g_tooltip_img, "pointer-events", "none");
-        ui_widget_append(g_tooltip, g_tooltip_img);
-
-        g_tooltip_label = make_text("", "14px", "fg-body", 0);
-        make_wrap(g_tooltip_label);
-        st(g_tooltip_label, "width", "100%");
-        st(g_tooltip_label, "margin-top", "6px");
-        st(g_tooltip_label, "pointer-events", "none");
-        ui_widget_append(g_tooltip, g_tooltip_label);
 }
 
 static void build_anim_make(ui_widget_t *page)
@@ -6183,10 +6041,11 @@ static void build_anim_make(ui_widget_t *page)
         ui_widget_append(body, left);
 
         style_preview_panel(left);
-        g_make_canvas = make_preview_canvas("选择 GIF 或精灵图");
-        st(g_make_canvas, "width", MAKE_PREVIEW_CSS_SIZE);
-        st(g_make_canvas, "height", MAKE_PREVIEW_CSS_SIZE);
+        g_make_canvas = make_preview_canvas("导入 GIF 或图片序列");
+        st(g_make_canvas, "width", "264px");
+        st(g_make_canvas, "height", "264px");
         ui_widget_append(left, g_make_canvas);
+        st(left, "height", "100%");
 
         row = ui_create_widget(NULL);
         st(row, "display", "flex");
@@ -6215,9 +6074,9 @@ static void build_anim_make(ui_widget_t *page)
                     make_text("帧尺寸：", "17px", "fg-body", 0);
                 st(lab, "width", "90px");
                 ui_widget_append(row, lab);
-                g_make_size_input = make_text_input("", "100px", "WxH");
-                st(g_make_size_input, "height", "28px");
-                ui_widget_append(row, g_make_size_input);
+                g_make_size_value = make_text("—", "16px", "fg-title", 0);
+                st(g_make_size_value, "width", "100px");
+                ui_widget_append(row, g_make_size_value);
                 {
                         ui_widget_t *unit =
                             make_text("（自动读取）", "13px",
@@ -6285,13 +6144,8 @@ static void build_anim_make(ui_widget_t *page)
                 ui_widget_append(row, btn);
         }
 
-        g_make_status = make_text("", "14px", "fg-body", 0);
-        make_wrap(g_make_status);
-        st(g_make_status, "width", "310px");
-        st(g_make_status, "margin-top", "10px");
-        ui_widget_append(left, g_make_status);
-
         right = ui_create_widget(NULL);
+        g_resource_panels[1] = right;
         st(right, "width", "230px");
         st(right, "flex-shrink", "0");
         st(right, "box-sizing", "border-box");
@@ -6308,26 +6162,32 @@ static void build_anim_make(ui_widget_t *page)
         ui_widget_append(right, title);
         {
                 ui_widget_t *btn =
-                    make_action_button("选择GIF资源", on_make_select_gif,
-                                       NULL, NULL);
+                    make_action_button("导入 GIF", on_make_import_asset,
+                                       (void *)(intptr_t)1, NULL);
                 st(btn, "width", "180px");
                 ui_widget_append(right, btn);
         }
         {
                 ui_widget_t *btn = make_action_button(
-                    "选择精灵资源", on_make_select_sprite, NULL, NULL);
+                    "导入图片序列", on_make_import_asset, NULL, NULL);
                 st(btn, "width", "180px");
                 st(btn, "margin-top", "14px");
                 ui_widget_append(right, btn);
         }
-        hint = make_text(
-            "GIF 会自动拆帧；精灵图选择任意一张切好的图片即可："
-            "自动索引同目录、同名、数字后缀的图片（如 neco_dance_1.png），"
-            "按数字升序整组作为动画帧。",
-            "14px", "fg-muted", 0);
+        g_make_status = make_text("", "13px", "fg-title", 0);
+        make_wrap(g_make_status);
+        st(g_make_status, "width", "100%");
+        st(g_make_status, "min-height", "78px");
+        st(g_make_status, "flex-shrink", "0");
+        st(g_make_status, "margin-top", "16px");
+        ui_widget_append(right, g_make_status);
+
+        hint = make_text("每组最多 128 帧。\n图片序列按文件名编号排序。",
+                         "12px", "fg-muted", 0);
         make_wrap(hint);
         st(hint, "width", "100%");
-        st(hint, "margin-top", "20px");
+        st(hint, "min-height", "36px");
+        st(hint, "flex-shrink", "0");
         ui_widget_append(right, hint);
 }
 
@@ -6379,65 +6239,51 @@ static void build_ui_page(ui_widget_t *page)
         g_ui_canvas = make_preview_canvas("从右侧选择界面");
         ui_widget_append(left, g_ui_canvas);
 
-        row = ui_create_widget(NULL);
-        st(row, "display", "flex");
-        st(row, "align-items", "center");
+        row = theme_box("pp-row");
         st(row, "margin-top", "12px");
         st(row, "width", "310px");
+        st(row, "height", "24px");
+        st(row, "flex-shrink", "0");
+        st(row, "overflow", "hidden");
+        g_ui_name_value = make_text("—", "14px", "fg-title", 1);
+        st(g_ui_name_value, "margin-right", "10px");
+        st(g_ui_name_value, "max-width", "35%");
+        ui_widget_append(row, g_ui_name_value);
+        g_ui_file_value = make_text("", "12px", "fg-muted", 0);
+        ui_widget_add_class(g_ui_file_value, "pp-fill");
+        st(g_ui_file_value, "white-space", "nowrap");
+        ui_widget_append(row, g_ui_file_value);
         ui_widget_append(left, row);
-        {
-                ui_widget_t *lab = make_text("名称：", "17px", "fg-body", 0);
-                st(lab, "width", "90px");
-                ui_widget_append(row, lab);
-                g_ui_name_value = make_text("-", "17px", "fg-title", 1);
-                ui_widget_append(row, g_ui_name_value);
-        }
-        row = ui_create_widget(NULL);
-        st(row, "display", "flex");
-        st(row, "align-items", "center");
-        st(row, "margin-top", "6px");
-        st(row, "width", "310px");
-        ui_widget_append(left, row);
-        {
-                ui_widget_t *lab = make_text("文件：", "17px", "fg-body", 0);
-                st(lab, "width", "90px");
-                ui_widget_append(row, lab);
-                g_ui_file_value = make_text("-", "15px", "fg-body", 0);
-                make_wrap(g_ui_file_value);
-                st(g_ui_file_value, "flex-grow", "1");
-                ui_widget_append(row, g_ui_file_value);
-        }
 
-        g_ui_status = make_text("", "14px", "fg-body", 0);
+        row = theme_box("pp-row");
+        st(row, "width", "100%");
+        st(row, "margin-top", "8px");
+        st(row, "justify-content", "center");
+        st(row, "flex-shrink", "0");
+        ui_widget_t *controls[] = {
+                make_action_button("重载", on_ui_reset, NULL, NULL),
+                make_action_button("仪表设置", on_meter_toggle, NULL, &g_meter_toggle_label),
+                make_action_button("切换图层", on_ui_layer, NULL, &g_ui_layer_label),
+                make_danger_button("移除", on_ui_delete, NULL),
+        };
+        for (int i = 0; i < 4; i++) {
+                st(controls[i], "height", "32px");
+                st(controls[i], "padding", "0px 8px");
+                if (i > 0) st(controls[i], "margin-left", "6px");
+                ui_widget_append(row, controls[i]);
+        }
+        ui_widget_append(left, row);
+
+        g_ui_status = make_text("", "13px", "fg-body", 0);
         make_wrap(g_ui_status);
-        st(g_ui_status, "width", "310px");
-        st(g_ui_status, "margin-top", "10px");
+        st(g_ui_status, "width", "95%");
+        st(g_ui_status, "min-height", "32px");
+        st(g_ui_status, "margin-top", "6px");
+        st(g_ui_status, "flex-shrink", "0");
         ui_widget_append(left, g_ui_status);
 
-        row = ui_create_widget(NULL);
-        st(row, "display", "flex");
-        st(row, "flex-direction", "row");
-        st(row, "justify-content", "center");
-        st(row, "align-items", "center");
-        st(row, "flex-shrink", "0");
-        st(row, "margin-top", "12px");
-        st(row, "padding-bottom", "8px");
-        st(row, "width", "310px");
-        ui_widget_append(left, row);
-        {
-                ui_widget_t *btn =
-                    make_action_button("重载", on_ui_reset, NULL, NULL);
-                ui_widget_append(row, btn);
-        }
-        {
-                ui_widget_t *btn =
-                    make_danger_button("删除", on_ui_delete, NULL);
-
-                st(btn, "margin-left", "14px");
-                ui_widget_append(row, btn);
-        }
-
         right = ui_create_widget(NULL);
+        g_resource_panels[2] = right;
         st(right, "width", "230px");
         st(right, "flex-shrink", "0");
         st(right, "box-sizing", "border-box");
@@ -6454,174 +6300,41 @@ static void build_ui_page(ui_widget_t *page)
         st(list_title, "margin-bottom", "10px");
         ui_widget_append(right, list_title);
 
-        content = ui_create_widget(NULL);
-        st(content, "display", "flex");
-        st(content, "flex-direction", "column");
-        st(content, "flex-grow", "1");
-        st(content, "flex-basis", "0");
-        st(content, "min-height", "0");
-        st(content, "width", "100%");
-        st(content, "padding-right", "8px");
-        st(content, "box-sizing", "border-box");
-        ui_widget_append(right, content);
-
+        content = make_scroll_box(right, &g_ui_list_scroll);
+        ui_widget_on(g_ui_list_scroll.view, "mousewheel", on_scroll_box_wheel, &g_ui_list_scroll);
         for (i = 0; i < ESPCFG_MAX_UIS; i++) {
-                ui_widget_t *item = ui_create_widget(NULL);
-                ui_widget_t *radio;
-                ui_widget_t *dot;
-                ui_widget_t *label;
+                ui_widget_t *item = theme_box("pp-row");
+                ui_widget_add_class(item, "pp-resource-row");
                 void *data = (void *)(intptr_t)i;
-
-                st(item, "height", "40px");
-                st(item, "margin-bottom", "4px");
-                st(item, "padding", "0px 6px");
-                st(item, "box-sizing", "border-box");
-                st(item, "display", "flex");
-                st(item, "align-items", "center");
-                set_paint(item, "fill-clear");
-                st(item, "border", "none");
-
-                radio = ui_create_widget(NULL);
-                st(radio, "position", "relative");
-                st(radio, "width", "24px");
-                st(radio, "height", "24px");
-                st(radio, "box-sizing", "border-box");
-                set_paint(radio, "edge-muted");
-                st(radio, "border-radius", "12px");
-                st(radio, "flex-shrink", "0");
-                st(radio, "pointer-events", "none");
-
-                dot = ui_create_widget(NULL);
-                st(dot, "position", "absolute");
-                st(dot, "left", "3px");
-                st(dot, "top", "3px");
-                st(dot, "width", "16px");
-                st(dot, "height", "16px");
-                st(dot, "border-radius", "8px");
-                set_paint(dot, "fill-wire");
-                st(dot, "display", "none");
-                st(dot, "pointer-events", "none");
-                ui_widget_append(radio, dot);
-
-                label = make_text("", "15px", "fg-muted", 0);
-                st(label, "margin-left", "8px");
+                ui_widget_t *label = make_text("", "13px", "fg-body", 0);
                 st(label, "pointer-events", "none");
                 st(label, "white-space", "nowrap");
-                ui_widget_append(item, radio);
+                ui_widget_add_class(label, "pp-fill");
                 ui_widget_append(item, label);
                 ui_widget_on(item, "click", on_ui_item_click, data);
                 ui_widget_on(item, "mouseover", on_ui_item_over, data);
                 ui_widget_on(item, "mouseout", on_ui_item_out, data);
+                st(item, "display", "none");
                 ui_widget_append(content, item);
                 g_ui_items[i] = item;
-                g_ui_item_radios[i] = radio;
-                g_ui_item_dots[i] = dot;
                 g_ui_item_labels[i] = label;
         }
+        build_meter_panel(right);
 }
 
-static void on_ed_title_down(ui_widget_t *w, ui_event_t *e, void *arg)
+static void build_editor_page(void)
 {
-        (void)w;
-        (void)e;
-        (void)arg;
-        if (g_ed_window == NULL) {
-                return;
-        }
-        GetCursorPos(&g_ed_drag_cursor);
-        ptk_window_get_position(g_ed_window, &g_ed_drag_x, &g_ed_drag_y);
-        g_ed_win_drag = true;
-}
-
-static void on_ed_title_move(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        POINT pt;
-
-        (void)w;
-        (void)e;
-        (void)arg;
-        if (!g_ed_win_drag || g_ed_window == NULL) {
-                return;
-        }
-        GetCursorPos(&pt);
-        ptk_window_set_position(g_ed_window,
-                                g_ed_drag_x + pt.x - g_ed_drag_cursor.x,
-                                g_ed_drag_y + pt.y - g_ed_drag_cursor.y);
-}
-
-static void on_ed_title_up(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        (void)w;
-        (void)e;
-        (void)arg;
-        g_ed_win_drag = false;
-}
-
-static void on_ed_min(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        HWND hwnd;
-
-        (void)w;
-        (void)e;
-        (void)arg;
-        if (g_editor_standalone) {
-                app_window_minimize();
-                return;
-        }
-        if (g_ed_window == NULL) {
-                return;
-        }
-        hwnd = (HWND)ptk_window_get_handle(g_ed_window);
-        if (hwnd) {
-                ShowWindow(hwnd, SW_MINIMIZE);
-        }
-}
-
-static LRESULT CALLBACK ed_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
-{
-        switch (msg) {
-        case WM_CLOSE:
-                ShowWindow(hwnd, SW_HIDE);
-                return 0;
-        case WM_NCCALCSIZE:
-                if (wp) {
-                        return 0;
-                }
-                break;
-        case WM_NCHITTEST: {
-                POINT pt;
-                RECT rc;
-                int border = 8;
-                bool left, right, top, bottom;
-
-                pt.x = (short)LOWORD(lp);
-                pt.y = (short)HIWORD(lp);
-                GetWindowRect(hwnd, &rc);
-                left = pt.x < rc.left + border;
-                right = pt.x >= rc.right - border;
-                top = pt.y < rc.top + border;
-                bottom = pt.y >= rc.bottom - border;
-                if (top && left) return HTTOPLEFT;
-                if (top && right) return HTTOPRIGHT;
-                if (bottom && left) return HTBOTTOMLEFT;
-                if (bottom && right) return HTBOTTOMRIGHT;
-                if (left) return HTLEFT;
-                if (right) return HTRIGHT;
-                if (top) return HTTOP;
-                if (bottom) return HTBOTTOM;
-                return HTCLIENT;
-        }
-        case WM_NCACTIVATE:
-                return TRUE;
-        default:
-                break;
-        }
-        return CallWindowProcW(g_ed_old_proc, hwnd, msg, wp, lp);
-}
-
-static void build_editor_window(void)
-{
-        /* 编辑器窗口在第一次打开时创建，见 ed_recreate_window()。 */
+        g_ed_win = theme_box("pp-column");
+        st(g_ed_win, "position", "absolute");
+        st(g_ed_win, "left", "0px");
+        st(g_ed_win, "top", "0px");
+        st(g_ed_win, "width", "100%");
+        st(g_ed_win, "height", "100%");
+        st(g_ed_win, "z-index", "5");
+        set_paint(g_ed_win, "fill-surface");
+        ui_widget_append(g_frame, g_ed_win);
+        ed_build_chrome();
+        st(g_ed_win, "display", "none");
 }
 
 static void build_event_page(ui_widget_t *page)
@@ -6666,7 +6379,10 @@ static void build_event_page(ui_widget_t *page)
         left = ui_create_widget(NULL);
         st(left, "display", "flex");
         st(left, "flex-direction", "column");
-        st(left, "width", "320px");
+        st(left, "width", "44%");
+        st(left, "min-width", "312px");
+        st(left, "max-width", "610px");
+        st(left, "height", "100%");
         st(left, "flex-shrink", "0");
         ui_widget_append(body, left);
 
@@ -6709,6 +6425,7 @@ static void build_event_page(ui_widget_t *page)
             "先按「播放」准备数据并锁定右侧配置，然后按住/松开 L/M/R 模拟事件。",
             "13px", "fg-body", 0);
         make_wrap(g_event_status);
+        st(g_event_status, "word-break", "break-all");
         st(g_event_status, "width", "100%");
         st(g_event_status, "margin-top", "8px");
         st(g_event_status, "flex-shrink", "0");
@@ -6769,6 +6486,7 @@ static void build_event_page(ui_widget_t *page)
         st(list, "padding-right", "6px");
         st(list, "box-sizing", "border-box");
         st(list, "position", "relative");
+        st(list, "overflow", "hidden");
         ui_widget_append(right, list);
         ui_widget_on(list, "mousewheel", on_event_list_wheel, NULL);
         g_event_list_view = list;
@@ -7256,9 +6974,11 @@ static void mon_update_node_visual(int index)
         set_paint(node->node, selected ? "shadow-active" : "shadow-panel");
         st(node->node, "opacity", p->enabled ? "1" : "0.55");
         ui_text_set_content(node->title, p->display_name);
-        ui_text_set_content(node->status_label, p->enabled ? "●" : "○");
-        set_paint(node->status_label, p->enabled ? (node->kind == 0 ? "fg-accent" : "fg-warning")
-                      : "fg-subtle");
+        ui_text_set_content(node->status_label,
+                            !p->api_ready || p->config_error[0] ? "!" :
+                            p->enabled ? "●" : "○");
+        set_paint(node->status_label, !p->api_ready || p->config_error[0] ? "fg-error" :
+                  p->enabled ? (node->kind == 0 ? "fg-accent" : "fg-warning") : "fg-subtle");
         if (node->kind == 0 && node->body_label) {
                 char buf[260] = "输出：";
                 int i;
@@ -7286,6 +7006,7 @@ static void mon_update_node_visual(int index)
 
 static void mon_select_node(int index)
 {
+        g_mon_scene_picker = false;
         g_mon_wire_sel[0] = '\0';
         g_mon_act_edit[0] = '\0';
         g_mon_insp_scroll = 0;
@@ -7341,10 +7062,10 @@ static void mon_update_wire_geometry(void)
                 mon_wire_ui *wire = &g_mon_wires[i];
                 mon_node_ui *m = &g_mon_nodes[wire->m_node];
                 mon_node_ui *r = &g_mon_nodes[wire->r_node];
-                float x1 = m->x + m->w - 10;
-                float y1 = m->y + MON_M_OUT_Y;
-                float x2 = r->x + 10;
-                float y2 = r->y + MON_R_FIRST_Y + wire->in_row * MON_R_ROW_H;
+                float x1 = m->x + m->w - 10 - g_mon_pan_x;
+                float y1 = m->y + MON_M_OUT_Y - g_mon_pan_y;
+                float x2 = r->x + 10 - g_mon_pan_x;
+                float y2 = r->y + MON_R_FIRST_Y + wire->in_row * MON_R_ROW_H - g_mon_pan_y;
                 float mid = (x1 + x2) / 2.0f;
                 float top = y1 < y2 ? y1 : y2;
                 float height = y1 < y2 ? y2 - y1 : y1 - y2;
@@ -7368,9 +7089,9 @@ static void mon_update_wire_geometry(void)
                         set_paint(wire->v, color);
                         set_paint(wire->h2, color);
                 }
-                mon_set_rect(wire->h1, x1, y1 - 1, mid - x1, 2);
+                mon_set_rect(wire->h1, fminf(x1, mid), y1 - 1, fabsf(mid - x1), 2);
                 mon_set_rect(wire->v, mid - 1, top, 2, height);
-                mon_set_rect(wire->h2, mid, y2 - 1, x2 - mid, 2);
+                mon_set_rect(wire->h2, fminf(mid, x2), y2 - 1, fabsf(x2 - mid), 2);
                 mon_set_rect(wire->hit, mid - 7, top, 14, height);
         }
 }
@@ -7515,8 +7236,38 @@ static void mon_apply_node_pos(int index)
 {
         mon_node_ui *node = &g_mon_nodes[index];
 
-        mon_set_px(node->node, "left", node->x);
-        mon_set_px(node->node, "top", node->y);
+        mon_set_px(node->node, "left", node->x - g_mon_pan_x);
+        mon_set_px(node->node, "top", node->y - g_mon_pan_y);
+}
+
+static void mon_clamp_graph_pan(void)
+{
+        if (!g_mon_graph) return;
+        float width = g_mon_graph->content_box.width;
+        float height = g_mon_graph->content_box.height;
+        if (width <= 0 || height <= 0) return;
+        float extent_x = 0, extent_y = 0;
+        for (int i = 0; i < g_mon_node_count; i++) {
+                mon_node_ui *node = &g_mon_nodes[i];
+                extent_x = fmaxf(extent_x, node->x + node->w + 12);
+                extent_y = fmaxf(extent_y, node->y + node->h + 28);
+        }
+        g_mon_pan_x = fminf(fmaxf(0, g_mon_pan_x), fmaxf(0, extent_x - width));
+        g_mon_pan_y = fminf(fmaxf(0, g_mon_pan_y), fmaxf(0, extent_y - height));
+        for (int i = 0; i < g_mon_node_count; i++) mon_apply_node_pos(i);
+        mon_update_wire_geometry();
+}
+
+static void on_mon_graph_wheel(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)arg;
+        if (g_mon_drag >= 0) return;
+        if (GetKeyState(VK_SHIFT) < 0) g_mon_pan_x -= e->wheel.delta_y / 3.0f;
+        else g_mon_pan_y -= e->wheel.delta_y / 3.0f;
+        g_mon_pan_x -= e->wheel.delta_x / 3.0f;
+        mon_clamp_graph_pan();
+        e->cancel_bubble = true;
 }
 
 static void mon_cursor_local(float *lx, float *ly)
@@ -7531,8 +7282,9 @@ static void mon_cursor_local(float *lx, float *ly)
                 ScreenToClient(hwnd, &pt);
         }
         ui_widget_get_offset(g_mon_graph, NULL, &ox, &oy);
-        *lx = (float)pt.x - ox;
-        *ly = (float)pt.y - oy;
+        float scale = app_window_dpi() / 96.0f;
+        *lx = (float)pt.x / scale - ox + g_mon_pan_x;
+        *ly = (float)pt.y / scale - oy + g_mon_pan_y;
 }
 
 /* LCUI 在某些嵌套绝对定位控件上不派发 mousemove，拖动改为每帧轮询鼠标。 */
@@ -7619,16 +7371,16 @@ static LRESULT CALLBACK mon_key_proc(int nCode, WPARAM wParam, LPARAM lParam)
                 KBDLLHOOKSTRUCT *k = (KBDLLHOOKSTRUCT *)lParam;
                 char text[8];
                 int len = mon_key_text(k->vkCode, text);
-                LONG head = InterlockedIncrement(&g_mon_key_head);
-                LONG idx = head - 1;
-                if (head - g_mon_key_tail <= 256) {
-                        mon_key_ev *ev = &g_mon_key_ring[idx & 255];
+                LONG head = g_mon_key_head;
+                if (head - g_mon_key_tail < 256) {
+                        mon_key_ev *ev = &g_mon_key_ring[head & 255];
                         ev->vk = k->vkCode;
                         ev->len = len;
                         memset(ev->text, 0, sizeof(ev->text));
                         if (len > 0) {
                                 ev->text[0] = text[0];
                         }
+                        InterlockedIncrement(&g_mon_key_head);
                 }
         }
         return CallNextHookEx(g_mon_key_hook, nCode, wParam, lParam);
@@ -7669,6 +7421,10 @@ static void mon_runtime_frame(void)
 {
         uint64_t now;
 
+        if (g_mon_log_open && g_mon_log_scroll_pending) {
+                g_mon_log_scroll_pending = false;
+                scroll_box_move(&g_mon_log_scroll, g_mon_log_follow);
+        }
         if (!monrun_active()) {
                 if (g_mon_key_hook) {
                         mon_uninstall_key_hook();
@@ -7678,15 +7434,9 @@ static void mon_runtime_frame(void)
         mon_drain_keys();
         monrun_poll();
         now = GetTickCount64();
-        if (g_mon_sim_text_widget && now - g_mon_log_last_update >= 200) {
-                const char *log = monrun_log();
-                size_t len = strlen(log);
-                const char *tail = log;
+        if (g_mon_log_open && g_mon_log_follow && now - g_mon_log_last_update >= 250) {
                 g_mon_log_last_update = now;
-                if (len > 1600) {
-                        tail = log + len - 1600;
-                }
-                ui_text_set_content(g_mon_sim_text_widget, tail);
+                mon_log_refresh(false);
         }
 }
 
@@ -7745,15 +7495,29 @@ static void on_mon_graph_up(ui_widget_t *w, ui_event_t *e, void *arg)
         g_mon_drag = -1;
 }
 
+static void on_mon_graph_click(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)arg;
+        if (e->target != g_mon_graph && e->target != g_mon_nodes_layer) return;
+        if (g_mon_sel_kind < 0 && !g_mon_wire_sel[0] && g_mon_out_selected < 0) return;
+        g_mon_out_selected = -1;
+        mon_select_node(-1);
+}
+
 /* ---------- 节点/端口点击 ---------- */
 
 static void on_mon_node_click(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         int index = (int)(intptr_t)e->data;
+        mon_node_ui *node;
 
         (void)w;
         (void)arg;
-        if (index >= 0 && index < g_mon_node_count) {
+        e->cancel_bubble = true;
+        if (index < 0 || index >= g_mon_node_count) return;
+        node = &g_mon_nodes[index];
+        if (g_mon_sel_kind != node->kind || g_mon_sel_index != node->index) {
                 mon_select_node(index);
         }
 }
@@ -7900,31 +7664,8 @@ static void on_mon_input_click(ui_widget_t *w, ui_event_t *e, void *arg)
 
 /* ---------- 全局设置 ---------- */
 
-static int mon_read_int_allow_zero(ui_widget_t *w, int def)
-{
-        wchar_t buf[64];
-        size_t n;
-        wchar_t *end = NULL;
-        long v;
-
-        if (w == NULL) {
-                return def;
-        }
-        n = ui_textinput_get_text_w(w, 0, 63, buf);
-        buf[n < 63 ? n : 63] = L'\0';
-        v = wcstol(buf, &end, 10);
-        if (end == buf) {
-                return def;
-        }
-        return (int)v;
-}
-
 static void on_mon_apply_settings(ui_widget_t *w, ui_event_t *e, void *arg)
 {
-        int interval;
-        int minp;
-        int cooldown;
-
         (void)w;
         (void)e;
         (void)arg;
@@ -7932,32 +7673,49 @@ static void on_mon_apply_settings(ui_widget_t *w, ui_event_t *e, void *arg)
                 mon_set_status("配置尚未加载。");
                 return;
         }
-        interval = read_int_input(g_mon_interval_input,
-                                  g_moncfg.analysis_interval_ms);
-        minp = read_int_input(g_mon_minprob_input, g_moncfg.min_probability);
-        if (interval < 500) interval = 500;
-        if (interval > 600000) interval = 600000;
-        if (minp < 1) minp = 1;
-        if (minp > 100) minp = 100;
-        g_moncfg.analysis_interval_ms = interval;
-        g_moncfg.min_probability = minp;
-
-        cooldown = mon_read_int_allow_zero(g_mon_cooldown_input, -1);
-        if (cooldown >= 0 && g_mon_sel_kind == 0 && g_mon_sel_index >= 0 &&
+        int old_interval = g_moncfg.analysis_interval_ms;
+        int old_probability = g_moncfg.min_probability;
+        int interval = old_interval, probability = old_probability;
+        if ((g_mon_interval_input &&
+             !read_int_range(g_mon_interval_input, 500, 600000, &interval)) ||
+            (g_mon_minprob_input &&
+             !read_int_range(g_mon_minprob_input, 1, 100, &probability))) {
+                mon_set_status("分析周期须为 500–600000 ms，最低概率须为 1–100。");
+                return;
+        }
+        if (!g_mon_interval_input && g_mon_settings_draft) {
+                wchar_t pending_interval[64], pending_probability[64];
+                MultiByteToWideChar(CP_UTF8, 0, g_mon_interval_draft, -1, pending_interval, 64);
+                MultiByteToWideChar(CP_UTF8, 0, g_mon_probability_draft, -1, pending_probability, 64);
+                if (!parse_int_range(pending_interval, 500, 600000, &interval) ||
+                    !parse_int_range(pending_probability, 1, 100, &probability)) {
+                        mon_set_status("分析周期须为 500–600000 ms，最低概率须为 1–100。");
+                        return;
+                }
+        }
+        moncfg_plugin *monitor = NULL;
+        int old_cooldown = 0, cooldown = 0;
+        if (g_mon_cooldown_input && g_mon_sel_kind == 0 && g_mon_sel_index >= 0 &&
             g_mon_sel_index < g_moncfg.monitor_count) {
-                if (cooldown > 600000) cooldown = 600000;
-                g_moncfg.monitors[g_mon_sel_index].cooldown_ms = cooldown;
+                if (!read_int_range(g_mon_cooldown_input, 0, 600000, &cooldown)) {
+                        mon_set_status("冷却时间须为 0–600000 ms。");
+                        return;
+                }
+                monitor = &g_moncfg.monitors[g_mon_sel_index];
+                old_cooldown = monitor->cooldown_ms;
+                monitor->cooldown_ms = cooldown;
         }
-        if (moncfg_save(&g_moncfg)) {
-                g_mon_dirty = 0;
-                mon_set_status("设置已保存（分析周期 %d ms，最低概率 %d）。",
-                               g_moncfg.analysis_interval_ms,
-                               g_moncfg.min_probability);
-        } else {
-                g_mon_dirty = 1;
-                mon_set_status("设置未能写回 config.json。");
+        g_moncfg.analysis_interval_ms = interval;
+        g_moncfg.min_probability = probability;
+        if (!moncfg_save(&g_moncfg)) {
+                g_moncfg.analysis_interval_ms = old_interval;
+                g_moncfg.min_probability = old_probability;
+                if (monitor) monitor->cooldown_ms = old_cooldown;
+                mon_set_status("保存失败，请检查 config.json 是否可写。");
+                return;
         }
-        mon_refresh_inspector();
+        g_mon_dirty = 0;
+        mon_set_status("设置已保存。分析周期 %d ms，最低概率 %d。", interval, probability);
 }
 
 static void on_mon_toggle_enabled(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -7997,105 +7755,300 @@ static void on_mon_toggle_enabled(ui_widget_t *w, ui_event_t *e, void *arg)
 
 /* ---------- 仿真 ---------- */
 
-static void mon_copy_sim_log(const char *src)
+static bool log_prefix(const char *line, const char *prefix)
 {
-        size_t len = strlen(src);
+        return strncmp(line, prefix, strlen(prefix)) == 0;
+}
 
-        if (len < sizeof(g_mon_sim_text) - 64) {
-                strncpy(g_mon_sim_text, src, sizeof(g_mon_sim_text) - 1);
-                g_mon_sim_text[sizeof(g_mon_sim_text) - 1] = '\0';
-                return;
+static int log_class(const char *msg, const char **label, const char **color)
+{
+        if (log_prefix(msg, "[错误]") || log_prefix(msg, "[警告]") ||
+            log_prefix(msg, "[ESP] E (") || log_prefix(msg, "[ESP] W (") ||
+            (log_prefix(msg, "[行为]") && strstr(msg, "超时"))) {
+                *label = "问题";
+                *color = "fg-warning";
+                return MON_LOG_ISSUES;
         }
-        /* 太长时保留开头结论和末尾实际串口输出。 */
-        {
-                size_t head = 700;
-                size_t tail = 1200;
-                size_t pos = 0;
-                size_t n = len > head ? head : len;
-                memcpy(g_mon_sim_text, src, n);
-                pos = n;
-                n = (size_t)snprintf(g_mon_sim_text + pos,
-                                     sizeof(g_mon_sim_text) - pos,
-                                     "\n... (中间省略) ...\n");
-                pos += n;
-                if (len > tail) {
-                        memcpy(g_mon_sim_text + pos, src + len - tail, tail);
-                        pos += tail;
+        if (log_prefix(msg, "[ESP]")) {
+                *label = "接收";
+                *color = "fg-success";
+                return MON_LOG_SERIAL;
+        }
+        if (log_prefix(msg, "[串口]")) {
+                *label = "发送";
+                *color = "fg-accent";
+                return MON_LOG_SERIAL;
+        }
+        if (log_prefix(msg, "[插件]") || log_prefix(msg, "[加载]") ||
+            log_prefix(msg, "[卸载]") || log_prefix(msg, "[启用]") ||
+            log_prefix(msg, "[运行]")) {
+                *label = "插件";
+                *color = "fg-accent";
+                return MON_LOG_PLUGIN;
+        }
+        *label = log_prefix(msg, "[分析]") ? "分析" : "流程";
+        *color = "fg-muted";
+        return MON_LOG_ALL;
+}
+
+static void mon_log_add_row(const char *time, const char *tag, const char *color,
+                            const char *message)
+{
+        ui_widget_t *row = theme_box("pp-row");
+        st(row, "width", "100%");
+        st(row, "flex-shrink", "0");
+        st(row, "align-items", "flex-start");
+        st(row, "padding", "7px 6px");
+        set_paint(row, "bottom-divider");
+
+        ui_widget_t *stamp = make_text(time, "12px", "fg-subtle", 0);
+        st(stamp, "width", "94px");
+        st(stamp, "flex-shrink", "0");
+        ui_widget_append(row, stamp);
+        ui_widget_t *badge = make_text(tag, "12px", color, 1);
+        st(badge, "width", "46px");
+        st(badge, "flex-shrink", "0");
+        ui_widget_append(row, badge);
+        ui_widget_t *body = make_text(message, "13px", "fg-title", 0);
+        ui_widget_add_class(body, "pp-fill");
+        make_wrap(body);
+        ui_widget_append(row, body);
+        ui_widget_append(g_mon_log_scroll.content, row);
+}
+
+static void mon_log_refresh(bool force)
+{
+        if (!g_mon_log_open) return;
+        if (g_mon_log_follow) {
+                const char *source = g_mon_log_runtime ? monrun_log() : g_mon_sim_text;
+                if (!force && strcmp(source, g_mon_log_snapshot) == 0) return;
+                snprintf(g_mon_log_snapshot, sizeof(g_mon_log_snapshot), "%s", source);
+        }
+        ui_widget_empty(g_mon_log_scroll.content);
+        const char *matches[MON_LOG_ROWS_MAX];
+        int match_count = 0;
+        size_t exported = 0;
+        g_mon_log_copy[0] = '\0';
+
+        for (const char *line = g_mon_log_snapshot; *line;) {
+                const char *next = strchr(line, '\n');
+                size_t len = next ? (size_t)(next - line) : strlen(line);
+                if (len) {
+                        char message[1450];
+                        size_t count = len < sizeof(message) ? len : sizeof(message) - 1;
+                        memcpy(message, line, count);
+                        message[count] = '\0';
+                        char *body = message;
+                        if (count > 13 && message[2] == ':' && message[5] == ':' &&
+                            message[8] == '.' && message[12] == ' ') body += 13;
+                        while (*body == ' ') body++;
+                        const char *tag, *color;
+                        int kind = log_class(body, &tag, &color);
+                        bool serial_issue = kind == MON_LOG_ISSUES && log_prefix(body, "[ESP]");
+                        if (g_mon_log_filter == MON_LOG_ALL || kind == g_mon_log_filter ||
+                            (g_mon_log_filter == MON_LOG_SERIAL && serial_issue)) {
+                                matches[match_count % MON_LOG_ROWS_MAX] = line;
+                                match_count++;
+                                if (exported + len + 1 < sizeof(g_mon_log_copy)) {
+                                        memcpy(g_mon_log_copy + exported, line, len);
+                                        exported += len;
+                                        g_mon_log_copy[exported++] = '\n';
+                                }
+                        }
                 }
-                g_mon_sim_text[pos] = '\0';
+                line = next ? next + 1 : line + len;
         }
+        g_mon_log_copy[exported] = '\0';
+
+        int first = match_count > MON_LOG_ROWS_MAX ? match_count - MON_LOG_ROWS_MAX : 0;
+        for (int i = first; i < match_count; i++) {
+                const char *line = matches[i % MON_LOG_ROWS_MAX];
+                size_t len = strcspn(line, "\n");
+                char message[1450], time[16] = "—";
+                if (len >= sizeof(message)) {
+                        len = sizeof(message) - 1;
+                        while (len && ((unsigned char)line[len] & 0xc0) == 0x80) len--;
+                }
+                memcpy(message, line, len);
+                message[len] = '\0';
+                const char *body = message;
+                if (len > 13 && line[2] == ':' && line[5] == ':' && line[8] == '.' && line[12] == ' ') {
+                        memcpy(time, line, 12);
+                        time[12] = '\0';
+                        body += 13;
+                }
+                while (*body == ' ') body++;
+                const char *tag, *color;
+                log_class(body, &tag, &color);
+                if (log_prefix(body, "[ESP] ")) body += strlen("[ESP] ");
+                else if (log_prefix(body, "[串口] ")) body += strlen("[串口] ");
+                else if (log_prefix(body, "[插件] ")) body += strlen("[插件] ");
+                mon_log_add_row(time, tag, color, body);
+        }
+        if (!match_count) {
+                ui_widget_t *empty = make_text("暂无匹配日志", "14px", "fg-muted", 0);
+                st(empty, "margin", "16px 10px");
+                ui_widget_append(g_mon_log_scroll.content, empty);
+        }
+        for (int i = 0; i < 4; i++) {
+                set_paint(g_mon_log_filters[i], i == g_mon_log_filter ?
+                          "fill-hover" : "fill-secondary");
+                if (i == g_mon_log_filter) set_paint(g_mon_log_filters[i], "edge-accent");
+                else st(g_mon_log_filters[i], "border", "1px solid transparent");
+        }
+        char info[96];
+        snprintf(info, sizeof(info), "显示 %d / %d 条%s",
+                 match_count - first, match_count, g_mon_log_follow ? "" : " · 已暂停跟随");
+        ui_text_set_content(g_mon_log_info, info);
+        ui_text_set_content(g_mon_log_follow_label, g_mon_log_follow ? "暂停跟随" : "跟随最新");
+        g_mon_log_scroll_pending = true;
 }
 
 static void mon_show_sim_popup(void)
 {
-        if (g_mon_sim_popup == NULL) {
-                return;
-        }
-        if (g_mon_sim_text_widget) {
-                ui_text_set_content(g_mon_sim_text_widget,
-                                    g_mon_sim_text[0] ? g_mon_sim_text
-                                                      : "尚未运行仿真。");
-        }
+        if (!g_mon_sim_popup) return;
+        g_mon_log_open = true;
+        g_mon_log_follow = true;
+        g_mon_log_filter = MON_LOG_ALL;
+        g_mon_log_scroll.offset = 0;
+        ui_text_set_content(g_mon_log_title, g_mon_log_runtime ? "插件运行日志" :
+                                            g_mon_sim_text[0] ? "离线调试日志" : "运行日志");
+        ui_text_set_content(g_mon_log_close_label, monrun_active() ? "停止并关闭" : "关闭");
         st(g_mon_sim_popup, "display", "flex");
+        ui_widget_reflow(g_mon_sim_popup);
+        mon_log_refresh(true);
+}
+
+static void on_mon_open_log(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        if (!g_mon_log_open) mon_show_sim_popup();
+}
+
+static void on_mon_log_filter(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)arg;
+        g_mon_log_filter = (int)(intptr_t)e->data;
+        g_mon_log_scroll.offset = 0;
+        mon_log_refresh(true);
+}
+
+static void on_mon_log_follow(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        g_mon_log_follow = !g_mon_log_follow;
+        mon_log_refresh(true);
+}
+
+static void on_mon_log_wheel(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        if (e->wheel.delta_y && g_mon_log_follow) {
+                g_mon_log_follow = false;
+                ui_text_set_content(g_mon_log_follow_label, "跟随最新");
+                ui_text_set_content(g_mon_log_info, "已暂停跟随 · 滚轮查看历史");
+        }
+        on_scroll_box_wheel(w, e, arg);
+}
+
+static void on_mon_log_copy(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        if (g_mon_log_copy[0]) copy_clipboard(g_mon_log_copy);
 }
 
 static void on_mon_sim_close(ui_widget_t *w, ui_event_t *e, void *arg)
 {
-        (void)w;
-        (void)e;
-        (void)arg;
+        (void)w; (void)e; (void)arg;
         mon_uninstall_key_hook();
         if (monrun_active()) {
                 monrun_stop();
                 mon_set_status("已停止插件运行。");
         }
-        if (g_mon_sim_popup) {
-                st(g_mon_sim_popup, "display", "none");
-        }
+        g_mon_log_open = false;
+        st(g_mon_sim_popup, "display", "none");
 }
 
-static void mon_run_sim(int scenario)
+static moncfg_plugin *mon_selected_plugin(void)
 {
-        static const char *names[3] = {"打字", "全屏观影", "浏览器浏览"};
-        char buf[4096];
+        if (!g_mon_loaded || g_mon_sel_index < 0) return NULL;
+        if (g_mon_sel_kind == 0 && g_mon_sel_index < g_moncfg.monitor_count) {
+                return &g_moncfg.monitors[g_mon_sel_index];
+        }
+        if (g_mon_sel_kind == 1 && g_mon_sel_index < g_moncfg.executor_count) {
+                return &g_moncfg.executors[g_mon_sel_index];
+        }
+        return NULL;
+}
 
-        if (!g_mon_loaded) {
-                mon_set_status("请先重新读取 PC_Monitor 配置。");
-                return;
-        }
-        if (!moncfg_simulate(&g_moncfg, scenario, buf, sizeof(buf))) {
-                snprintf(g_mon_sim_text, sizeof(g_mon_sim_text),
-                         "仿真失败：%s", g_moncfg.error);
-        } else {
-                mon_copy_sim_log(buf);
-        }
-        mon_set_status("仿真完成：%s（日志已弹出；不会写入设备）。",
-                       names[scenario >= 0 && scenario <= 2 ? scenario : 0]);
+static void on_mon_scene_picker(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w;
+        (void)e;
+        (void)arg;
+        g_mon_scene_picker = !g_mon_scene_picker;
+        mon_refresh_inspector();
+}
+
+static void on_mon_offline_test(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        moncfg_scene scene = (moncfg_scene)(intptr_t)e->data;
+        moncfg_plugin *p;
+        int ok;
+
+        (void)w;
+        (void)arg;
+        if (!g_mon_loaded) return;
+
+        p = mon_selected_plugin();
+        mon_uninstall_key_hook();
+        monrun_stop();
+        ok = moncfg_simulate(&g_moncfg, p ? p->kind : 0, p ? p->name : NULL,
+                             scene, g_mon_sim_text, sizeof(g_mon_sim_text));
+        g_mon_scene_picker = false;
+        mon_refresh_inspector();
+        g_mon_log_runtime = false;
+        mon_set_status("离线测试%s · %s", ok ? "完成" : "发现问题",
+                       moncfg_scene_name(scene));
         mon_show_sim_popup();
 }
 
-static void on_mon_sim_typing(ui_widget_t *w, ui_event_t *e, void *arg)
+static void on_mon_open_plugin_file(ui_widget_t *w, ui_event_t *e, void *arg)
 {
-        (void)w;
-        (void)e;
-        (void)arg;
-        mon_run_sim(0);
-}
+        moncfg_plugin *p = mon_selected_plugin();
+        wchar_t params[544];
+        const wchar_t *path;
+        DWORD attributes;
+        INT_PTR result;
 
-static void on_mon_sim_watching(ui_widget_t *w, ui_event_t *e, void *arg)
-{
         (void)w;
-        (void)e;
         (void)arg;
-        mon_run_sim(1);
-}
-
-static void on_mon_sim_browsing(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        (void)w;
-        (void)e;
-        (void)arg;
-        mon_run_sim(2);
+        if (!p) return;
+        if ((intptr_t)e->data) {
+                path = p->config_path_w[0] ? p->config_path_w : g_moncfg.config_path;
+        } else {
+                path = p->dll_path_w;
+        }
+        attributes = GetFileAttributesW(path);
+        if (attributes == INVALID_FILE_ATTRIBUTES ||
+            (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                mon_set_status("文件不存在。重新读取配置可刷新路径。");
+                return;
+        }
+        if ((intptr_t)e->data) {
+                result = (INT_PTR)ShellExecuteW(app_window_hwnd(), L"open", path,
+                                                NULL, NULL, SW_SHOWNORMAL);
+                if (result == SE_ERR_NOASSOC) {
+                        result = (INT_PTR)ShellExecuteW(app_window_hwnd(), L"open",
+                                                        L"notepad.exe", path, NULL,
+                                                        SW_SHOWNORMAL);
+                }
+        } else {
+                swprintf(params, sizeof(params) / sizeof(params[0]), L"/select,\"%ls\"", path);
+                result = (INT_PTR)ShellExecuteW(app_window_hwnd(), L"open",
+                                                L"explorer.exe", params, NULL,
+                                                SW_SHOWNORMAL);
+        }
+        if (result <= 32) mon_set_status("无法打开文件（%lld）。", (long long)result);
 }
 
 static void on_mon_play_over(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -8138,14 +8091,11 @@ static void on_mon_node_play(ui_widget_t *w, ui_event_t *e, void *arg)
                          sizeof(msg))) {
                 mon_install_key_hook();
                 g_mon_log_last_update = 0;
-                snprintf(g_mon_sim_text, sizeof(g_mon_sim_text), "%s\n",
-                         monrun_log());
                 mon_set_status("%s；关闭运行日志即停止。", msg);
         } else {
-                snprintf(g_mon_sim_text, sizeof(g_mon_sim_text), "%s\n",
-                         monrun_log());
                 mon_set_status("启用失败：%s", msg);
         }
+        g_mon_log_runtime = true;
         mon_show_sim_popup();
 }
 
@@ -8169,6 +8119,9 @@ static ui_widget_t *mon_small_input(const char *value, const char *width)
         ui_widget_t *w = make_text_input(value, width, NULL);
 
         st(w, "height", "26px");
+        st(w, "min-width", width);
+        st(w, "max-width", width);
+        st(w, "flex-shrink", "0");
         st(w, "font-size", "13px");
         st(w, "padding", "2px 6px");
         st(w, "flex-shrink", "0");
@@ -8642,7 +8595,8 @@ static void mon_build_behavior_editor(int full)
         st(g_mon_act_input, "height", "26px");
         st(g_mon_act_input, "font-size", "11px");
         st(g_mon_act_input, "padding", "2px 6px");
-        st(g_mon_act_input, "flex-shrink", "0");
+        ui_widget_add_class(g_mon_act_input, "pp-fill");
+        st(g_mon_act_input, "min-width", "0px");
         ui_widget_append(row, g_mon_act_input);
         btn = mon_make_button("添加", on_mon_action_add, NULL, NULL);
         st(btn, "height", "26px");
@@ -8682,13 +8636,78 @@ static void mon_build_behavior_editor(int full)
         }
 }
 
+static void mon_add_debug_button(ui_widget_t *row, const char *label,
+                                 ui_event_handler_t handler, void *data, int margin)
+{
+        ui_widget_t *btn = mon_make_button(label, handler, data, NULL);
+
+        if (!btn) return;
+        st(btn, "height", "27px");
+        st(btn, "padding", "0px 7px");
+        st(btn, "flex-shrink", "0");
+        if (margin) st(btn, "margin-left", "4px");
+        ui_widget_append(row, btn);
+}
+
+static void mon_build_debug_panel(moncfg_plugin *p)
+{
+        ui_widget_t *row;
+        char buf[MONCFG_PATH_MAX + 32];
+
+        if (!g_mon_loaded) return;
+        if (p) {
+                mon_add_wrapped(g_mon_inspector, p->display_name, "16px", "fg-title");
+                snprintf(buf, sizeof(buf), "%c %s · %s%s", p->kind, p->name,
+                         p->api_ready ? "ABI v4" : "加载失败",
+                         p->enabled ? "" : " · 停用");
+                mon_add_wrapped(g_mon_inspector, buf, "11px",
+                                p->api_ready ? "fg-muted" : "fg-error");
+        } else {
+                ui_widget_append(g_mon_inspector, make_text("插件调试", "16px", "fg-title", 1));
+        }
+        row = mon_row();
+        ui_widget_append(g_mon_inspector, row);
+        mon_add_debug_button(row, p ? "离线测试" : "场景联调",
+                             on_mon_scene_picker, NULL, 0);
+        if (p) mon_add_debug_button(row, "定位 DLL", on_mon_open_plugin_file, NULL, 1);
+
+        if (g_mon_scene_picker) {
+                for (int i = 0; i < MONCFG_SCENE_COUNT; i++) {
+                        if (i % 2 == 0) {
+                                row = mon_row();
+                                ui_widget_append(g_mon_inspector, row);
+                        }
+                        mon_add_debug_button(row, moncfg_scene_name(i), on_mon_offline_test,
+                                             (void *)(intptr_t)i, i % 2);
+                }
+        }
+        if (!p) {
+                mon_add_wrapped(g_mon_inspector, "选择节点可单独测试 M 或 R。",
+                                "11px", "fg-muted");
+                return;
+        }
+        row = mon_row();
+        ui_widget_append(g_mon_inspector, row);
+        mon_add_debug_button(row, "打开配置", on_mon_open_plugin_file, (void *)(intptr_t)1, 0);
+        if (p->metadata_error[0]) {
+                mon_add_wrapped(g_mon_inspector, p->metadata_error, "11px",
+                                p->api_ready ? "fg-warning" : "fg-error");
+        }
+        if (p->config_error[0]) {
+                mon_add_wrapped(g_mon_inspector, p->config_error, "11px", "fg-error");
+        }
+        snprintf(buf, sizeof(buf), "%s", p->config_path[0] ? p->config_path :
+                 "配置来自 config.json");
+        mon_add_wrapped(g_mon_inspector, buf, "10px", "fg-subtle");
+}
+
 static void mon_refresh_inspector(void)
 {
         ui_widget_t *title;
         ui_widget_t *row;
-        ui_widget_t *btn;
         char buf[700];
         char buf2[700];
+        moncfg_plugin *p;
         int i;
 
         if (g_mon_inspector == NULL) {
@@ -8698,6 +8717,13 @@ static void mon_refresh_inspector(void)
                 read_input_u8(g_mon_port_input, g_mon_manual_port,
                               sizeof(g_mon_manual_port));
                 g_mon_port_input = NULL;
+        }
+        if (g_mon_interval_input && g_mon_minprob_input) {
+                read_input_u8(g_mon_interval_input, g_mon_interval_draft,
+                              sizeof(g_mon_interval_draft));
+                read_input_u8(g_mon_minprob_input, g_mon_probability_draft,
+                              sizeof(g_mon_probability_draft));
+                g_mon_settings_draft = true;
         }
         ui_widget_empty(g_mon_inspector);
         g_mon_action_count = 0;
@@ -8716,7 +8742,11 @@ static void mon_refresh_inspector(void)
                 return;
         }
 
+        p = mon_selected_plugin();
+        mon_build_debug_panel(p);
+
         title = make_text("ESP32 真实测试", "16px", "fg-title", 1);
+        st(title, "margin-top", "8px");
         ui_widget_append(g_mon_inspector, title);
 
         row = mon_row();
@@ -8737,9 +8767,12 @@ static void mon_refresh_inspector(void)
 
         row = mon_row();
         ui_widget_append(g_mon_inspector, row);
-        ui_widget_append(row, make_text("分析周期", "12px", "fg-body", 0));
+        ui_widget_t *interval_label = make_text("分析周期", "12px", "fg-body", 0);
+        st(interval_label, "white-space", "nowrap");
+        st(interval_label, "flex-shrink", "0");
+        ui_widget_append(row, interval_label);
         snprintf(buf, sizeof(buf), "%d", g_moncfg.analysis_interval_ms);
-        g_mon_interval_input = mon_small_input(buf, "72px");
+        g_mon_interval_input = mon_small_input(g_mon_settings_draft ? g_mon_interval_draft : buf, "72px");
         st(g_mon_interval_input, "margin-left", "8px");
         ui_widget_append(row, g_mon_interval_input);
         ui_widget_append(row, make_text(" ms", "12px", "fg-muted", 0));
@@ -8754,49 +8787,30 @@ static void mon_refresh_inspector(void)
                 ui_widget_append(row, label);
         }
         snprintf(buf, sizeof(buf), "%d", g_moncfg.min_probability);
-        g_mon_minprob_input = mon_small_input(buf, "56px");
+        g_mon_minprob_input = mon_small_input(g_mon_settings_draft ? g_mon_probability_draft : buf, "56px");
         st(g_mon_minprob_input, "margin-left", "8px");
         ui_widget_append(row, g_mon_minprob_input);
         ui_widget_append(row, make_text(" %", "11px", "fg-muted", 0));
 
         mon_add_wrapped(g_mon_inspector,
-                        "修改上方数值后，点页面顶部的「应用设置」写回 config.json。",
+                        "修改上方数值后，点页面顶部的「保存配置」写回 config.json。",
                         "10px", "fg-subtle");
 
-        title = make_text("选中节点", "16px", "fg-title", 1);
-        st(title, "margin-top", "10px");
-        ui_widget_append(g_mon_inspector, title);
-
-        if (g_mon_sel_kind < 0 || g_mon_sel_index < 0) {
-                mon_add_wrapped(g_mon_inspector,
-                                "点击画布中的 M/R 节点查看详情；拖动节点标题可移动。",
-                                "12px", "fg-muted");
-        } else {
-                moncfg_plugin *p = g_mon_sel_kind == 0
-                                       ? &g_moncfg.monitors[g_mon_sel_index]
-                                       : &g_moncfg.executors[g_mon_sel_index];
-                snprintf(buf, sizeof(buf), "%s  (%s)", p->display_name, p->name);
-                ui_widget_append(g_mon_inspector,
-                                 make_text(buf, "14px", "fg-title", 1));
-                snprintf(buf, sizeof(buf), "类型：%s    版本：v%s    状态：%s",
-                         g_mon_sel_kind == 0 ? "M 监控" : "R 执行",
-                         p->version[0] ? p->version : "?",
-                         p->enabled ? "启用" : "停用");
-                mon_add_wrapped(g_mon_inspector, buf, "11px", "fg-body");
-                if (p->metadata_error[0]) {
-                        snprintf(buf, sizeof(buf), "元数据：%s", p->metadata_error);
-                        mon_add_wrapped(g_mon_inspector, buf, "11px", "fg-error");
+        if (p) {
+                title = make_text("插件设置", "16px", "fg-title", 1);
+                st(title, "margin-top", "10px");
+                ui_widget_append(g_mon_inspector, title);
+                if (p->api_ready) {
+                        snprintf(buf, sizeof(buf), "版本 %s · Tick %u ms%s",
+                                 p->version[0] ? p->version : "未声明",
+                                 (unsigned)p->tick_interval_ms,
+                                 p->can_reconfigure ? " · 提供 reconfigure" : "");
+                        mon_add_wrapped(g_mon_inspector, buf, "11px", "fg-muted");
                 }
                 if (p->description[0]) {
                         mon_add_wrapped(g_mon_inspector, p->description,
                                         "11px", "fg-muted");
                 }
-                if (p->config_path[0]) {
-                        snprintf(buf, sizeof(buf), "配置：%s", p->config_path);
-                } else {
-                        snprintf(buf, sizeof(buf), "配置：config.json 内联");
-                }
-                mon_add_wrapped(g_mon_inspector, buf, "10px", "fg-subtle");
 
                 row = mon_row();
                 ui_widget_append(g_mon_inspector, row);
@@ -8828,7 +8842,7 @@ static void mon_refresh_inspector(void)
                         g_mon_cooldown_input = mon_small_input(buf, "82px");
                         st(g_mon_cooldown_input, "margin-left", "8px");
                         ui_widget_append(row, g_mon_cooldown_input);
-                        ui_widget_append(row, make_text(" 应用设置保存", "10px",
+                        ui_widget_append(row, make_text(" 保存配置", "10px",
                                                         "fg-subtle", 0));
 
                         row = mon_row();
@@ -8871,7 +8885,7 @@ static void mon_refresh_inspector(void)
                                 strncat(buf, p->inputs[i].id,
                                         sizeof(buf) - strlen(buf) - 1);
                         }
-                        strncat(buf, ", always",
+                        strncat(buf, buf[0] ? ", always" : "always",
                                 sizeof(buf) - strlen(buf) - 1);
                         snprintf(buf2, sizeof(buf2), "输入口：%s", buf);
                         mon_add_wrapped(g_mon_inspector, buf2, "10px", "fg-subtle");
@@ -8952,8 +8966,8 @@ static void mon_make_node(mon_node_ui *node, int kind, int index, int node_index
 
         node->node = ui_create_widget(NULL);
         st(node->node, "position", "absolute");
-        mon_set_px(node->node, "left", node->x);
-        mon_set_px(node->node, "top", node->y);
+        mon_set_px(node->node, "left", node->x - g_mon_pan_x);
+        mon_set_px(node->node, "top", node->y - g_mon_pan_y);
         mon_set_px(node->node, "width", (float)node->w);
         mon_set_px(node->node, "height", (float)node->h);
         st(node->node, "box-sizing", "border-box");
@@ -9186,6 +9200,8 @@ static void mon_rebuild_graph(void)
                         g_mon_wires[i].hit = NULL;
                 }
         }
+        g_mon_pan_x = 0;
+        g_mon_pan_y = 0;
         g_mon_node_count = 0;
         g_mon_wire_count = 0;
         g_mon_out_selected = -1;
@@ -9213,6 +9229,9 @@ static void mon_rebuild_graph(void)
 static int mon_reload(void)
 {
         mon_uninstall_key_hook();
+        g_mon_interval_input = NULL;
+        g_mon_minprob_input = NULL;
+        g_mon_settings_draft = false;
         monrun_stop();
         moncfg_free(&g_moncfg);
         moncfg_init(&g_moncfg, g_exe_dir);
@@ -9223,6 +9242,9 @@ static int mon_reload(void)
         g_mon_act_edit[0] = '\0';
         g_mon_insp_scroll = 0;
         g_mon_sim_text[0] = '\0';
+        g_mon_scene_picker = false;
+        g_mon_log_runtime = false;
+        g_mon_log_open = false;
         if (g_mon_sim_popup) {
                 st(g_mon_sim_popup, "display", "none");
         }
@@ -9232,11 +9254,9 @@ static int mon_reload(void)
                         ui_text_set_content(g_mon_path_label,
                                             "配置：未找到 PC_Monitor\\config.json");
                 }
-                if (g_mon_graph) {
-                        ui_widget_empty(g_mon_wire_layer);
-                        ui_widget_empty(g_mon_nodes_layer);
-                        g_mon_node_count = 0;
-                }
+                g_moncfg.monitor_count = 0;
+                g_moncfg.executor_count = 0;
+                mon_rebuild_graph();
                 mon_refresh_inspector();
                 mon_set_status("读取失败：%s", g_moncfg.error);
                 return 0;
@@ -9263,23 +9283,6 @@ static void on_mon_reload(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)e;
         (void)arg;
         mon_reload();
-}
-
-static void on_mon_save(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        (void)w;
-        (void)e;
-        (void)arg;
-        if (!g_mon_loaded) {
-                mon_set_status("配置尚未加载。");
-                return;
-        }
-        if (moncfg_save(&g_moncfg)) {
-                g_mon_dirty = 0;
-                mon_set_status("已保存 config.json（PC_Monitor 2 秒内热重载）。");
-        } else {
-                mon_set_status("保存失败：请检查 config.json 是否可写。");
-        }
 }
 
 /* ---------------- Touch telemetry ---------------- */
@@ -9508,6 +9511,7 @@ static void build_mon_page(ui_widget_t *page)
         st(page, "height", "100%");
 
         head = ui_create_widget(NULL);
+        g_mon_head = head;
         st(head, "display", "flex");
         st(head, "flex-direction", "row");
         st(head, "align-items", "flex-start");
@@ -9526,6 +9530,7 @@ static void build_mon_page(ui_widget_t *page)
         ui_widget_append(head_left, title);
 
         head_btns = ui_create_widget(NULL);
+        g_mon_toolbar = head_btns;
         st(head_btns, "display", "flex");
         st(head_btns, "flex-direction", "row");
         st(head_btns, "align-items", "center");
@@ -9539,18 +9544,18 @@ static void build_mon_page(ui_widget_t *page)
         st(btn, "margin-right", "6px");
         st(g_mon_touch_toggle_label, "font-size", "13px");
         ui_widget_append(head_btns, btn);
+        btn = make_action_button("运行日志", on_mon_open_log, NULL, &bl);
+        st(btn, "height", "30px");
+        st(btn, "padding", "0px 10px");
+        st(btn, "margin-right", "6px");
+        if (bl) st(bl, "font-size", "13px");
+        ui_widget_append(head_btns, btn);
         btn = make_action_button("重新读取", on_mon_reload, NULL, &bl);
         st(btn, "height", "30px");
         st(btn, "padding", "0px 10px");
         if (bl) st(bl, "font-size", "13px");
         ui_widget_append(head_btns, btn);
-        btn = make_action_button("保存配置", on_mon_save, NULL, &bl);
-        st(btn, "height", "30px");
-        st(btn, "padding", "0px 10px");
-        st(btn, "margin-left", "6px");
-        if (bl) st(bl, "font-size", "13px");
-        ui_widget_append(head_btns, btn);
-        btn = make_action_button("应用设置", on_mon_apply_settings, NULL, &bl);
+        btn = make_action_button("保存配置", on_mon_apply_settings, NULL, &bl);
         st(btn, "height", "30px");
         st(btn, "padding", "0px 10px");
         st(btn, "margin-left", "6px");
@@ -9632,12 +9637,14 @@ static void build_mon_page(ui_widget_t *page)
         st(g_mon_nodes_layer, "height", "100%");
         ui_widget_append(g_mon_graph, g_mon_nodes_layer);
 
+        ui_widget_on(g_mon_graph, "click", on_mon_graph_click, NULL);
+        ui_widget_on(g_mon_graph, "mousewheel", on_mon_graph_wheel, NULL);
         ui_widget_on(g_mon_graph, "mousemove", on_mon_graph_move, NULL);
         ui_widget_on(g_mon_graph, "mouseup", on_mon_graph_up, NULL);
         ui_widget_on(g_mon_nodes_layer, "mousemove", on_mon_graph_move, NULL);
         ui_widget_on(g_mon_nodes_layer, "mouseup", on_mon_graph_up, NULL);
 
-        hint = make_text("拖动节点标题移动；点 M 输出口再点 R 输入口连接；点击连线可配置行为激活指令。",
+        hint = make_text("拖动标题移动节点 · 滚轮平移 · Shift + 滚轮横移",
                          "10px", "fg-subtle", 0);
         st(hint, "position", "absolute");
         st(hint, "left", "12px");
@@ -9684,66 +9691,66 @@ static void build_mon_page(ui_widget_t *page)
         st(g_mon_status, "white-space", "nowrap");
         ui_widget_append(page, g_mon_status);
 
-        /* 仿真日志浮窗（页面直属，最后创建以覆盖其它内容）。 */
-        g_mon_sim_popup = ui_create_widget(NULL);
+        g_mon_sim_popup = theme_box("pp-column");
         st(g_mon_sim_popup, "position", "absolute");
-        st(g_mon_sim_popup, "left", "36px");
-        st(g_mon_sim_popup, "top", "72px");
-        st(g_mon_sim_popup, "width", "590px");
-        st(g_mon_sim_popup, "height", "430px");
+        st(g_mon_sim_popup, "left", "0px");
+        st(g_mon_sim_popup, "top", "38px");
+        st(g_mon_sim_popup, "width", "100%");
+        st(g_mon_sim_popup, "height", "86%");
         st(g_mon_sim_popup, "display", "none");
-        st(g_mon_sim_popup, "flex-direction", "column");
-        st(g_mon_sim_popup, "box-sizing", "border-box");
-        set_paint(g_mon_sim_popup, "fill-surface");
-        set_paint(g_mon_sim_popup, "edge-selected");
+        st(g_mon_sim_popup, "padding", "12px");
         st(g_mon_sim_popup, "border-radius", "12px");
+        set_paint(g_mon_sim_popup, "fill-surface");
+        set_paint(g_mon_sim_popup, "edge-panel");
         set_paint(g_mon_sim_popup, "shadow-popup");
         ui_widget_append(page, g_mon_sim_popup);
 
-        {
-                ui_widget_t *bar = ui_create_widget(NULL);
-                ui_widget_t *bl = NULL;
-                ui_widget_t *box;
-                ui_widget_t *close_btn;
+        ui_widget_t *log_header = theme_box("pp-row");
+        st(log_header, "height", "38px");
+        st(log_header, "flex-shrink", "0");
+        g_mon_log_title = make_text("插件运行日志", "18px", "fg-title", 1);
+        ui_widget_add_class(g_mon_log_title, "pp-fill");
+        ui_widget_append(log_header, g_mon_log_title);
+        ui_widget_t *log_close = make_action_button("关闭", on_mon_sim_close,
+                                                    NULL, &g_mon_log_close_label);
+        st(log_close, "height", "30px");
+        ui_widget_append(log_header, log_close);
+        ui_widget_append(g_mon_sim_popup, log_header);
 
-                st(bar, "height", "40px");
-                st(bar, "width", "100%");
-                st(bar, "flex-shrink", "0");
-                st(bar, "display", "flex");
-                st(bar, "flex-direction", "row");
-                st(bar, "align-items", "center");
-                st(bar, "justify-content", "space-between");
-                st(bar, "padding", "0px 12px");
-                st(bar, "box-sizing", "border-box");
-                set_paint(bar, "bottom-divider");
-                ui_widget_append(g_mon_sim_popup, bar);
-                ui_widget_append(bar,
-                                 make_text("插件运行日志", "16px", "fg-title", 1));
-                close_btn = make_action_button("关闭", on_mon_sim_close,
-                                               NULL, &bl);
-                st(close_btn, "height", "28px");
-                st(close_btn, "padding", "0px 12px");
-                if (bl) st(bl, "font-size", "12px");
-                ui_widget_append(bar, close_btn);
-
-                box = ui_create_widget(NULL);
-                st(box, "flex-grow", "1");
-                st(box, "flex-basis", "0");
-                st(box, "min-height", "0");
-                st(box, "margin", "10px");
-                st(box, "padding", "8px");
-                st(box, "box-sizing", "border-box");
-                set_paint(box, "edge-panel");
-                st(box, "border-radius", "6px");
-                set_paint(box, "fill-raised");
-                st(box, "overflow", "hidden");
-                ui_widget_append(g_mon_sim_popup, box);
-                g_mon_sim_text_widget =
-                    make_text("尚未运行仿真。", "10px", "fg-body", 0);
-                make_wrap(g_mon_sim_text_widget);
-                st(g_mon_sim_text_widget, "width", "100%");
-                ui_widget_append(box, g_mon_sim_text_widget);
+        static const char *const filters[] = {"全部", "串口", "插件", "问题"};
+        ui_widget_t *log_tools = theme_box("pp-row");
+        st(log_tools, "margin", "5px 0 8px");
+        st(log_tools, "flex-shrink", "0");
+        for (int i = 0; i < 4; i++) {
+                g_mon_log_filters[i] = make_action_button(filters[i], on_mon_log_filter,
+                                                        (void *)(intptr_t)i, NULL);
+                st(g_mon_log_filters[i], "height", "30px");
+                st(g_mon_log_filters[i], "padding", "0px 8px");
+                st(g_mon_log_filters[i], "margin-right", "5px");
+                ui_widget_append(log_tools, g_mon_log_filters[i]);
         }
+        ui_widget_t *spacer = ui_create_widget(NULL);
+        ui_widget_add_class(spacer, "pp-fill");
+        ui_widget_append(log_tools, spacer);
+        ui_widget_t *follow = make_action_button("暂停跟随", on_mon_log_follow,
+                                                NULL, &g_mon_log_follow_label);
+        st(follow, "height", "30px");
+        ui_widget_append(log_tools, follow);
+        ui_widget_t *copy = make_action_button("复制日志", on_mon_log_copy, NULL, NULL);
+        st(copy, "height", "30px");
+        st(copy, "margin-left", "6px");
+        ui_widget_append(log_tools, copy);
+        ui_widget_append(g_mon_sim_popup, log_tools);
+
+        make_scroll_box(g_mon_sim_popup, &g_mon_log_scroll);
+        set_paint(g_mon_log_scroll.view, "fill-workspace");
+        set_paint(g_mon_log_scroll.view, "edge-panel");
+        st(g_mon_log_scroll.view, "border-radius", "8px");
+        ui_widget_on(g_mon_log_scroll.view, "mousewheel", on_mon_log_wheel, &g_mon_log_scroll);
+        g_mon_log_info = make_text("暂无日志", "12px", "fg-muted", 0);
+        st(g_mon_log_info, "margin-top", "8px");
+        st(g_mon_log_info, "flex-shrink", "0");
+        ui_widget_append(g_mon_sim_popup, g_mon_log_info);
 
         mon_refresh_inspector();
 }
@@ -9837,6 +9844,191 @@ static ui_widget_t *make_window_button(app_icon_t kind, const char *base,
         return btn;
 }
 
+static void editor_scroll_frame(void)
+{
+        static ui_widget_t *last_view;
+        static float last_height;
+        if (!g_ed_open || !g_editor_scroll.view) {
+                last_view = NULL;
+                return;
+        }
+        ui_widget_t *view = g_editor_scroll.view;
+        if (view != last_view || view->content_box.height != last_height) {
+                last_view = view;
+                last_height = view->content_box.height;
+                scroll_box_move(&g_editor_scroll, false);
+        }
+}
+
+static int bound_size(int value, int min, int max)
+{
+        return value < min ? min : value > max ? max : value;
+}
+
+static void fit_initial_window_to_display(int *width, int *height)
+{
+        HWND hwnd = app_window_hwnd();
+        MONITORINFO monitor = { .cbSize = sizeof(monitor) };
+        int max_width = 3000, max_height = 2000;
+        if (hwnd && GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
+                                    &monitor)) {
+                int dpi = app_window_dpi();
+                max_width = MulDiv(monitor.rcWork.right - monitor.rcWork.left, 96, dpi);
+                max_height = MulDiv(monitor.rcWork.bottom - monitor.rcWork.top, 96, dpi);
+        }
+        if (max_width < APP_MIN_WINDOW_WIDTH) max_width = APP_MIN_WINDOW_WIDTH;
+        if (max_height < APP_MIN_WINDOW_HEIGHT) max_height = APP_MIN_WINDOW_HEIGHT;
+        *width = bound_size(*width, APP_MIN_WINDOW_WIDTH, max_width);
+        *height = bound_size(*height, APP_MIN_WINDOW_HEIGHT, max_height);
+}
+
+static void layout_px(ui_widget_t *widget, const char *property, int value)
+{
+        char text[24];
+        snprintf(text, sizeof(text), "%dpx", value);
+        st(widget, property, text);
+}
+
+static int fit_preview_canvas(ui_widget_t *canvas, int max_side)
+{
+        if (!canvas || !canvas->parent) return 0;
+        ui_widget_t *panel = canvas->parent;
+        if (panel->content_box.width < 1 || panel->content_box.height < 1) return 0;
+        float height = panel->content_box.height;
+        for (size_t i = 0; ; i++) {
+                ui_widget_t *child = ui_widget_get_child(panel, i);
+                if (!child) break;
+                if (child != canvas && ui_widget_is_visible(child)) {
+                        height -= child->outer_box.height;
+                }
+        }
+        int side = bound_size((int)(panel->content_box.width < height ?
+                                   panel->content_box.width : height), 140, max_side);
+        if (canvas->border_box.width != (float)side ||
+            canvas->border_box.height != (float)side) {
+                layout_px(canvas, "width", side);
+                layout_px(canvas, "height", side);
+        }
+        return side;
+}
+
+static void resize_main_layout(int width, int height)
+{
+        const bool compact = width < 1020;
+        const bool short_window = height < 650;
+        const int nav_width = compact ? 132 : 196;
+        const int side_padding = compact ? 16 : 32;
+        const int top_padding = short_window ? 12 : 20;
+        const int resource_width = bound_size((width - nav_width) * 29 / 100,
+                                             compact ? 194 : 230, 300);
+        char padding[48];
+
+        layout_px(g_sidebar, "width", nav_width);
+        st(g_sidebar, "padding", compact ? "14px 8px 12px" : "20px 12px 16px");
+        for (int i = 0; i < NAV_COUNT; i++) {
+                nav_item_t *nav = &g_nav[i];
+                st(nav->btn, "padding", compact ? "0 6px" : "0 10px");
+                st(nav->label, "font-size", compact ? "13px" : "15px");
+                st(nav->marker, "margin-right", compact ? "6px" : "12px");
+                st(nav->icon, "margin-right", compact ? "6px" : "9px");
+        }
+        if (g_sidebar_editor_label) {
+                st(g_sidebar_editor_label, "font-size", compact ? "12px" : "14px");
+                ui_text_set_content(g_sidebar_editor_label, compact ? "指令编辑" : "指令编辑器");
+        }
+        snprintf(padding, sizeof(padding), "%dpx %dpx", top_padding, side_padding);
+        for (int i = 0; i < NAV_COUNT; i++) {
+                st(g_pages[i], "padding", padding);
+        }
+        st(g_pages[PAGE_MON], "padding", short_window ? "12px 14px" : "18px 20px");
+        for (int i = 0; i < 3; i++) {
+                layout_px(g_resource_panels[i], "width", resource_width);
+                layout_px(g_workspace_stats[i], "height", short_window ? 76 : 88);
+                st(g_workspace_stats[i], "padding", short_window ? "8px 12px" : "12px 16px");
+        }
+        layout_px(g_mon_inspector_view, "width",
+                  bound_size((width - nav_width) * 26 / 100, compact ? 210 : 238, 310));
+        bool stacked = width - nav_width - 28 < 620;
+        st(g_mon_head, "flex-direction", stacked ? "column" : "row");
+        st(g_mon_toolbar, "margin-left", stacked ? "0px" : "12px");
+        st(g_mon_toolbar, "margin-top", stacked ? "6px" : "0px");
+        int log_top = stacked ? 94 : 56;
+        layout_px(g_mon_sim_popup, "left", 12);
+        layout_px(g_mon_sim_popup, "top", log_top);
+        layout_px(g_mon_sim_popup, "width", width - nav_width - 24);
+        layout_px(g_mon_sim_popup, "height", height - 52 - log_top - 18);
+        layout_px(g_workspace_hero, "height", bound_size(height * 30 / 100, 160, 284));
+        int screen_size = bound_size(height * 22 / 100, 116, 210);
+        layout_px(g_workspace_screen, "width", screen_size);
+        layout_px(g_workspace_screen, "height", screen_size);
+}
+
+static void responsive_layout_frame(void)
+{
+        static uint64_t last_layout_change;
+        static int last_dpi;
+        static int last_page = -1;
+        static int inspected_preview_pixels;
+        static bool settle_pending;
+        int width, height;
+
+        if (g_editor_standalone || !g_sidebar) return;
+        app_window_get_client_size(&width, &height);
+        if (width <= 0 || height <= 0 || IsIconic(app_window_hwnd())) return;
+        int dpi = app_window_dpi();
+        uint64_t now = GetTickCount64();
+        if (width != g_layout_width || height != g_layout_height ||
+            g_active_page != last_page || dpi != last_dpi) {
+                if (width != g_layout_width || height != g_layout_height) {
+                        resize_main_layout(width, height);
+                }
+                g_layout_width = width;
+                g_layout_height = height;
+                last_dpi = dpi;
+                last_page = g_active_page;
+                last_layout_change = now;
+                settle_pending = true;
+                inspected_preview_pixels = 0;
+        }
+        if (g_active_page == PAGE_ANIM) {
+                if (g_anim_tab == 0) fit_preview_canvas(g_preview_canvas, 620);
+                else fit_preview_canvas(g_make_canvas, 570);
+        } else if (g_active_page == PAGE_RES) {
+                fit_preview_canvas(g_event_canvas, 570);
+        } else if (g_active_page == PAGE_UI) {
+                int side = fit_preview_canvas(g_ui_canvas, 620);
+                if (side > 0 && side != g_ui_canvas_side) {
+                        g_ui_canvas_side = side;
+                        last_layout_change = now;
+                }
+                int pixels = MulDiv(g_ui_canvas_side, dpi, 96);
+                if (g_ui_bitmap[0] && g_ui_sel >= 0 &&
+                    abs(pixels - g_ui_preview_pixels) >= 4 &&
+                    inspected_preview_pixels != pixels && now - last_layout_change >= 140) {
+                        inspected_preview_pixels = pixels;
+                        if (g_meter_open && g_meter_preview_valid) {
+                                render_ui_preview(g_ui_sel, &g_meter_preview);
+                        } else {
+                                render_ui(g_ui_sel);
+                        }
+                }
+        }
+        if (!settle_pending || now - last_layout_change < 140) return;
+        settle_pending = false;
+        if (g_active_page == PAGE_ANIM && g_anim_tab == 0) {
+                scroll_box_move(&g_anim_list_scroll, false);
+        } else if (g_active_page == PAGE_UI) {
+                scroll_box_move(&g_ui_list_scroll, false);
+                if (g_meter_open) g_meter_reveal_pending = true;
+        } else if (g_active_page == PAGE_RES) {
+                event_list_clamp_scroll();
+        } else if (g_active_page == PAGE_MON) {
+                mon_inspector_clamp_scroll();
+                mon_clamp_graph_pan();
+                if (g_mon_log_open) g_mon_log_scroll_pending = true;
+        }
+}
+
 void app_ui_init(void)
 {
         ui_widget_t *frame;
@@ -9875,10 +10067,7 @@ void app_ui_init(void)
                 GetPrivateProfileStringW(L"window", L"height", L"760", buf,
                                          32, g_settings_path);
                 win_h = _wtoi(buf);
-                if (win_w < 920) win_w = 920;
-                if (win_w > 3000) win_w = 3000;
-                if (win_h < 640) win_h = 640;
-                if (win_h > 2000) win_h = 2000;
+                fit_initial_window_to_display(&win_w, &win_h);
                 ui_widget_resize(ui_root(), win_w, win_h);
         }
 
@@ -9927,7 +10116,7 @@ void app_ui_init(void)
                 ui_widget_append(title_drag, brand);
         }
 
-        ui_widget_append(topbar, make_theme_button());
+        ui_widget_append(topbar, make_theme_button(&g_theme_label, &g_theme_icon));
         conn_chip = theme_box("pp-row");
         st(conn_chip, "height", "28px");
         st(conn_chip, "margin-right", "14px");
@@ -9969,6 +10158,8 @@ void app_ui_init(void)
         ui_widget_append(frame, body);
 
         sidebar = theme_box("pp-column");
+        g_sidebar = sidebar;
+        ui_widget_add_class(sidebar, "pp-sidebar");
         st(sidebar, "width", "196px");
         st(sidebar, "padding", "20px 12px 16px 12px");
         st(sidebar, "flex-shrink", "0");
@@ -10072,7 +10263,7 @@ void app_ui_init(void)
         ui_widget_append(anim_page, g_anim_make_page);
         build_anim_make(g_anim_make_page);
 
-        build_editor_window();
+        build_editor_page();
         show_anim_tab(0);
         show_page(PAGE_LOAD);
         g_frame_req = lcui_request_frame(on_frame, NULL);
@@ -10086,13 +10277,20 @@ void app_editor_init(void)
         g_editor_standalone = true;
         get_exe_dir(g_exe_dir, MAX_PATH);
         path_join(g_sdcard, MAX_PATH, g_exe_dir, L"sdcard");
-        path_join(g_preview_dir, MAX_PATH, g_exe_dir, L"preview");
-        animtools_init(g_exe_dir, err, sizeof(err));
+        wchar_t temp[MAX_PATH];
+        DWORD temp_length = GetTempPathW(MAX_PATH, temp);
+        if (temp_length > 0 && temp_length < MAX_PATH &&
+            swprintf(g_preview_dir, MAX_PATH, L"%lsPlugPetEditor-%lu", temp,
+                     (unsigned long)GetCurrentProcessId()) >= 0) {
+                CreateDirectoryW(g_preview_dir, NULL);
+        }
         espcfg_load(g_sdcard, err, sizeof(err));
 
         init_theme();
         ui_widget_set_title(ui_root(), L"指令编辑器");
-        ui_widget_resize(ui_root(), 1100, 800);
+        int width = 1100, height = 800;
+        fit_initial_window_to_display(&width, &height);
+        ui_widget_resize(ui_root(), width, height);
 
         frame = ui_create_widget(NULL);
         st(frame, "width", "100%");
@@ -10107,17 +10305,12 @@ void app_editor_init(void)
         g_frame = frame;
         set_theme_root(frame);
         g_ed_win = frame;
-        g_ed_window = NULL;
         g_ed_open = true;
-        g_ed_step = ED_STEP_KIND;
         g_ed_cmd[0] = '\0';
-        g_event_sel = 0;
+        g_ed_target = -1;
         ed_defaults();
         ed_build_chrome();
         ed_build_content();
-        if (g_ed_status) {
-                ui_text_set_content(g_ed_status, "选择指令类型。");
-        }
         g_frame_req = lcui_request_frame(on_frame, NULL);
         {
                 HWND hwnd = app_window_hwnd();
@@ -10137,12 +10330,21 @@ void app_ui_destroy(void)
                 lcui_cancel_frame(g_frame_req);
                 g_frame_req = -1;
         }
-        mon_save_window_size();
+        save_window_size(true);
+        if (g_editor_standalone && g_preview_dir[0]) {
+                anim_build_t preview = {0};
+                wcscpy(preview.esp_dir, g_preview_dir);
+                animtools_discard_build(&preview);
+        }
         mon_uninstall_key_hook();
         monrun_stop();
         moncfg_free(&g_moncfg);
         if (g_workspace_bmp[0]) {
                 DeleteFileW(g_workspace_bmp);
+        }
+        if (g_ui_bitmap[0]) DeleteFileW(g_ui_bitmap);
+        for (int i = 0; i < ESPCFG_MAX_ANIMS; i++) {
+                if (g_anim_thumbnails[i].bitmap[0]) DeleteFileW(g_anim_thumbnails[i].bitmap);
         }
         if (esp_link_is_open()) {
                 esp_link_send_line("ul:all");

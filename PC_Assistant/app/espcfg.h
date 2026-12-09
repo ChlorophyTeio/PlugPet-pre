@@ -8,7 +8,7 @@
 #include <stddef.h>
 #include <wchar.h>
 
-#define ESPCFG_MAX_ANIMS 32
+#define ESPCFG_MAX_ANIMS 16
 #define ESPCFG_MAX_UIS 16
 #define ESPCFG_EVENT_COUNT 13
 
@@ -36,6 +36,17 @@ typedef struct ui_info {
         int lv;
 } ui_info_t;
 
+#define ESPCFG_MAX_METERS 24
+typedef struct ui_meter {
+        int first_line, next_line;
+        bool arc;
+        int min, max, value;
+} ui_meter_t;
+
+int espcfg_read_meters(const ui_info_t *ui, ui_meter_t meters[ESPCFG_MAX_METERS]);
+bool espcfg_save_meter(const ui_info_t *ui, int index, const ui_meter_t *previous,
+                       int min, int max, int value, char *err, size_t cap);
+
 /* 加载/重置 sdcard；msg 返回简短结果/错误。 */
 bool espcfg_load(const wchar_t *sdcard, char *msg, size_t cap);
 bool espcfg_reset(const wchar_t *sdcard, char *msg, size_t cap);
@@ -50,7 +61,7 @@ int espcfg_ui_count(void);
 const ui_info_t *espcfg_ui(int i);
 int espcfg_find_ui(int index);
 
-/* 删除 [ui:X] 段；若描述文件只被它引用，同时删除该 txt。 */
+/* 从配置移除 UI，保留资源文件。 */
 bool espcfg_delete_ui(int ui_index, char *err, size_t cap);
 
 /* 描述文件绝对路径（dir 为空返回 false）。 */
@@ -67,13 +78,15 @@ bool espcfg_event_append(int i, const char *cmd, char *err, size_t cap);
 /* 直接覆盖某个事件的绑定值（不含外层 [event]）。 */
 bool espcfg_event_set(int i, const char *value, char *err, size_t cap);
 
-/* 把标签/尺寸/间隔写回 config.txt。 */
+/* 把播放间隔或 UI 图层写回 config.txt。 */
 bool espcfg_save_interval(int anim_index, int t, char *err, size_t cap);
 
-/* 删除动画文件夹与 config.txt 对应段。 */
+bool espcfg_save_ui_layer(int index, int layer, char *err, size_t cap);
+
+/* 从配置移除动画，保留资源文件。 */
 bool espcfg_delete_anim(int anim_index, char *err, size_t cap);
 
-/* 新增/更新一个 [anim:N] 段，返回索引，失败返回 -1。 */
+/* 新增一个 [anim:N] 段，返回索引，失败返回 -1。 */
 int espcfg_add_anim(const char *name, int frames, int w, int h, int t,
                     char *err, size_t cap);
 

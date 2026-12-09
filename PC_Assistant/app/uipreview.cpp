@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "uipreview.h"
+#include <cmath>
 
 using namespace Gdiplus;
 
@@ -33,7 +34,7 @@ struct Comp {
         Color bg = Color(255, 0, 0, 0);
         Color border = Color(255, 255, 255, 255);
         Color color = Color(255, 255, 255, 255);
-        Color ind = Color(255, 90, 163, 255);
+        Color ind = Color(255, 74, 163, 255);
         std::string text, src, align = "left", valign = "top", longmode;
         int font = 14, zoom = 100, rtc = 0;
         int minv = 0, maxv = 100, value = 0;
@@ -184,9 +185,17 @@ static bool parse_file(const wchar_t *path, std::vector<Comp> *comps,
                 if (s.empty() || s[0] == '#' || s[0] == ';') {
                         continue;
                 }
-                if (s[0] == '[' && s[s.size() - 1] == ']') {
-                        std::string kind = lower_str(
-                            trim_str(s.substr(1, s.size() - 2)));
+                if (s.compare(0, 3, "\xef\xbb\xbf") == 0) {
+                        s = trim_str(s.substr(3));
+                }
+                if (s.empty()) continue;
+                if (s[0] == '[') {
+                        size_t end = s.find(']');
+                        if (end == std::string::npos) continue;
+                        std::string kind = lower_str(trim_str(s.substr(1, end - 1)));
+                        if (kind != "ui" && kind != "rect" && kind != "label" &&
+                            kind != "image" && kind != "bar" && kind != "arc" &&
+                            kind != "line" && kind != "button") continue;
                         comps->push_back(Comp());
                         cur = &comps->back();
                         cur->kind = kind;
@@ -201,6 +210,10 @@ static bool parse_file(const wchar_t *path, std::vector<Comp> *comps,
                 }
                 std::string key = lower_str(trim_str(s.substr(0, eq)));
                 std::string val = trim_str(s.substr(eq + 1));
+                if (val.size() >= 2 && (val.front() == '"' || val.front() == '\'') &&
+                    val.front() == val.back()) {
+                        val = val.substr(1, val.size() - 2);
+                }
 
                 if (key == "x") {
                         cur->x = atoi(val.c_str());
@@ -247,15 +260,15 @@ static bool parse_file(const wchar_t *path, std::vector<Comp> *comps,
                 } else if (key == "rtc") {
                         cur->rtc = atoi(val.c_str());
                 } else if (key == "min") {
-                        cur->minv = atoi(val.c_str());
+                        cur->minv = (int)strtol(val.c_str(), NULL, 0);
                 } else if (key == "max") {
-                        cur->maxv = atoi(val.c_str());
+                        cur->maxv = (int)strtol(val.c_str(), NULL, 0);
                 } else if (key == "value") {
-                        cur->value = atoi(val.c_str());
-                } else if (key == "start_angle") {
-                        cur->start_angle = atoi(val.c_str());
-                } else if (key == "end_angle") {
-                        cur->end_angle = atoi(val.c_str());
+                        cur->value = (int)strtol(val.c_str(), NULL, 0);
+                } else if (key == "start_angle" || key == "bg_start_angle") {
+                        cur->start_angle = (int)strtol(val.c_str(), NULL, 0);
+                } else if (key == "end_angle" || key == "bg_end_angle") {
+                        cur->end_angle = (int)strtol(val.c_str(), NULL, 0);
                 } else if (key == "width") {
                         cur->stroke = atoi(val.c_str());
                 } else if (key == "rounded") {
@@ -534,15 +547,15 @@ static void draw_arc(Graphics *g, const Comp &c, float s, int opa)
         float cy = (float)c.y * s + h / 2.0f;
         float rad = (w < h ? w : h) / 2.0f - pen_w / 2.0f;
         RectF oval(cx - rad, cy - rad, rad * 2.0f, rad * 2.0f);
-        float start = (float)c.start_angle;
-        float sweep = (float)c.end_angle - start;
+        float start = (float)(c.start_angle % 360);
+        float sweep = (float)std::fmod((double)c.end_angle - c.start_angle, 360.0);
         float frac;
 
         while (sweep <= 0) {
                 sweep += 360.0f;
         }
         if (c.maxv > c.minv) {
-                frac = (float)(c.value - c.minv) / (float)(c.maxv - c.minv);
+                frac = ((double)c.value - c.minv) / ((double)c.maxv - c.minv);
         } else {
                 frac = 0;
         }
@@ -552,7 +565,7 @@ static void draw_arc(Graphics *g, const Comp &c, float s, int opa)
                 return;
         }
         {
-                Pen pen(alpha_color(c.bg, opa), pen_w);
+                Pen pen(alpha_color(c.has_bg ? c.bg : Color(255, 51, 51, 51), opa), pen_w);
                 pen.SetLineCap(LineCapFlat, LineCapFlat, DashCapFlat);
                 g->DrawArc(&pen, oval, start, sweep);
         }
@@ -619,14 +632,15 @@ static void draw_comp(Graphics *g, const Comp &c, float s, int opa,
                 float frac;
 
                 if (c.maxv > c.minv) {
-                        frac = (float)(c.value - c.minv) /
-                               (float)(c.maxv - c.minv);
+                        frac = ((double)c.value - c.minv) /
+                               ((double)c.maxv - c.minv);
                 } else {
                         frac = 0;
                 }
                 if (frac < 0) frac = 0;
                 if (frac > 1) frac = 1;
-                fill_round(g, r, rad, bg_color(c, opa));
+                Color track = c.has_bg ? c.bg : Color(255, 51, 51, 51);
+                fill_round(g, r, rad, alpha_color(track, opa));
                 if (frac > 0) {
                         fill_round(g, RectF(r.X, r.Y, r.Width * frac, r.Height),
                                    rad,
@@ -761,10 +775,10 @@ static void add_legacy_lab(std::vector<Comp> *comps, const std::wstring &lab)
 
 } // namespace
 
-extern "C" bool uipreview_render(const wchar_t *desc_path, const wchar_t *lab,
+static bool render_preview(const wchar_t *desc_path, const wchar_t *lab,
                                  const wchar_t *sdcard, int pixel_size,
                                  const wchar_t *out_bmp, char *err,
-                                 size_t cap)
+                                 size_t cap, const uipreview_meter_t *meter)
 {
         std::vector<Comp> comps;
         std::wstring sd = sdcard ? sdcard : L"";
@@ -797,6 +811,19 @@ extern "C" bool uipreview_render(const wchar_t *desc_path, const wchar_t *lab,
                 add_legacy_lab(&comps, lab);
         }
 
+        if (meter) {
+                int index = 0;
+                for (Comp &comp : comps) {
+                        if (comp.kind != "bar" && comp.kind != "arc") continue;
+                        if (index++ == meter->index) {
+                                comp.minv = meter->min;
+                                comp.maxv = meter->max;
+                                comp.value = meter->value;
+                                break;
+                        }
+                }
+        }
+
         bmp = new Bitmap(pixel_size, pixel_size, PixelFormat24bppRGB);
         if (bmp == NULL || bmp->GetLastStatus() != Ok) {
                 delete bmp;
@@ -818,4 +845,19 @@ extern "C" bool uipreview_render(const wchar_t *desc_path, const wchar_t *lab,
         ok = save_bmp(bmp, out_bmp, err, cap);
         delete bmp;
         return ok;
+}
+
+
+extern "C" bool uipreview_render(const wchar_t *desc_path, const wchar_t *lab,
+                                  const wchar_t *sdcard, int pixel_size,
+                                  const wchar_t *out_bmp, char *err, size_t cap)
+{
+        return render_preview(desc_path, lab, sdcard, pixel_size, out_bmp, err, cap, NULL);
+}
+
+extern "C" bool uipreview_render_meter(const wchar_t *desc_path, const wchar_t *sdcard,
+                                        int pixel_size, const wchar_t *out_bmp,
+                                        const uipreview_meter_t *meter, char *err, size_t cap)
+{
+        return render_preview(desc_path, NULL, sdcard, pixel_size, out_bmp, err, cap, meter);
 }

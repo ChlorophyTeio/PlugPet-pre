@@ -5,8 +5,10 @@
  * 以及把播放间隔/删除/新增动画、删除 UI 写回 config.txt。
  */
 #include "espcfg.h"
+#include "config_io.h"
 
 #include <windows.h>
+#include <limits.h>
 
 #include <ctype.h>
 #include <stdint.h>
@@ -239,142 +241,212 @@ static bool ll_insert(line_list_t *ll, int pos, const char *line)
 
 static bool read_lines(const wchar_t *path, line_list_t *ll)
 {
-        FILE *fp;
-        char buf[1024];
-
         memset(ll, 0, sizeof(*ll));
-        fp = _wfopen(path, L"rb");
+        FILE *fp = _wfopen(path, L"rb");
         if (fp == NULL) {
                 return false;
         }
-        while (fgets(buf, sizeof(buf), fp) != NULL) {
-                size_t n = strlen(buf);
-                while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) {
-                        buf[--n] = '\0';
-                }
-                if (!ll_add(ll, buf)) {
+        char *line = NULL;
+        size_t cap = 0, len = 0;
+        bool ok = true;
+        int c;
+        while ((c = fgetc(fp)) != EOF) {
+                if (c == '\0') {
+                        ok = false;
                         break;
                 }
+                if (len + 1 >= cap) {
+                        size_t next = cap ? cap * 2 : 256;
+                        char *grown = realloc(line, next);
+                        if (!grown) {
+                                ok = false;
+                                break;
+                        }
+                        line = grown;
+                        cap = next;
+                }
+                if (c != '\n') {
+                        line[len++] = (char)c;
+                        continue;
+                }
+                if (len && line[len - 1] == '\r') {
+                        len--;
+                }
+                line[len] = '\0';
+                if (!ll_add(ll, line)) {
+                        ok = false;
+                        break;
+                }
+                len = 0;
         }
+        if (ok && !ferror(fp) && len) {
+                line[len] = '\0';
+                ok = ll_add(ll, line);
+        }
+        ok = ok && !ferror(fp);
+        free(line);
         fclose(fp);
-        return true;
+        if (!ok) {
+                ll_free(ll);
+        }
+        return ok;
 }
 
 static bool write_lines(const wchar_t *path, line_list_t *ll)
 {
-        FILE *fp;
-        int i;
-
-        fp = _wfopen(path, L"wb");
-        if (fp == NULL) {
+        wchar_t temp[MAX_PATH];
+        FILE *fp = config_open_temp(path, temp);
+        if (!fp) {
                 return false;
         }
-        for (i = 0; i < ll->count; i++) {
-                fputs(ll->items[i], fp);
-                fputs("\r\n", fp);
+        for (int i = 0; i < ll->count; i++) {
+                if (fputs(ll->items[i], fp) < 0 || fputs("\r\n", fp) < 0) {
+                        break;
+                }
         }
-        fclose(fp);
+        return config_replace(fp, temp, path);
+}
+
+static const char *skip_space(const char *line)
+{
+        if (strncmp(line, "\xef\xbb\xbf", 3) == 0) {
+                line += 3;
+        }
+        return line + strspn(line, " \t");
+}
+
+static bool section_name(const char *line, char name[64])
+{
+        const char *start = skip_space(line);
+        if (*start++ != '[') {
+                return false;
+        }
+        const char *end = strchr(start, ']');
+        if (!end || end - start >= 64) {
+                return false;
+        }
+        size_t len = end - start;
+        memcpy(name, start, len);
+        name[len] = '\0';
+        char *trimmed = trim(name);
+        memmove(name, trimmed, strlen(trimmed) + 1);
         return true;
 }
 
-/* 返回 [tag:N] 段的范围 [start,end)；找不到返回 false。 */
+static int tagged_index(const char *name, const char *tag, int limit)
+{
+        size_t len = strlen(tag);
+        if (_strnicmp(name, tag, len) || name[len] != ':') {
+                return -1;
+        }
+        char *end;
+        long idx = strtol(name + len + 1, &end, 10);
+        return end != name + len + 1 && *skip_space(end) == '\0' &&
+               idx >= 0 && idx < limit ? (int)idx : -1;
+}
+
+/* Use the last section, just as the firmware overwrites earlier definitions. */
 static bool find_tagged_section(line_list_t *ll, const char *tag, int index,
                                 int *start, int *end)
 {
-        char want[32];
-        int i;
-
-        snprintf(want, sizeof(want), "[%s:%d]", tag, index);
-        for (i = 0; i < ll->count; i++) {
-                if (strcmp(trim(ll->items[i]), want) == 0) {
-                        int j;
-                        *start = i;
-                        for (j = i + 1; j < ll->count; j++) {
-                                char *t = trim(ll->items[j]);
-                                if (t[0] == '[') {
-                                        break;
-                                }
-                        }
-                        *end = j;
-                        return true;
-                }
-        }
-        return false;
-}
-
-static bool find_section(line_list_t *ll, int index, int *start, int *end)
-{
-        return find_tagged_section(ll, "anim", index, start, end);
-}
-
-static bool find_ui_section(line_list_t *ll, int index, int *start, int *end)
-{
-        return find_tagged_section(ll, "ui", index, start, end);
-}
-
-/* 删除段后检查是否还有别的 [ui:X] 引用同一 dir。 */
-static bool ui_dir_referenced(line_list_t *ll, const char *dir)
-{
-        int i;
-        bool in_ui = false;
-
-        for (i = 0; i < ll->count; i++) {
-                char *t = trim(ll->items[i]);
-
-                if (t[0] == '[') {
-                        in_ui = strncmp(t, "[ui:", 4) == 0;
+        *start = -1;
+        *end = ll->count;
+        for (int i = ll->count - 1; i >= 0; i--) {
+                char name[64];
+                if (!section_name(ll->items[i], name)) {
                         continue;
                 }
-                if (in_ui && strncmp(t, "dir=", 4) == 0 &&
-                    strcmp(trim(t + 4), dir) == 0) {
+                if (tagged_index(name, tag, INT_MAX) == index) {
+                        *start = i;
                         return true;
                 }
+                *end = i;
         }
         return false;
+}
+
+static const char *setting_value(const char *line, const char *key)
+{
+        const char *start = skip_space(line);
+        size_t n = strlen(key);
+        if (_strnicmp(start, key, n)) {
+                return NULL;
+        }
+        const char *eq = skip_space(start + n);
+        return *eq == '=' ? skip_space(eq + 1) : NULL;
+}
+
+static const char *inline_comment(const char *value)
+{
+        const char *p;
+        for (p = value; *p; p++) {
+                if ((*p == '#' || *p == ';') &&
+                    (p == value || p[-1] == ' ' || p[-1] == '\t')) {
+                        break;
+                }
+        }
+        return p;
+}
+
+static void clean_value(char *value)
+{
+        value[(size_t)(inline_comment(value) - value)] = '\0';
+        trim(value);
+        size_t n = strlen(value);
+        if (n >= 2 && (*value == '"' || *value == '\'') && value[n - 1] == *value) {
+                value[n - 1] = '\0';
+                memmove(value, value + 1, n - 1);
+        }
+}
+
+static bool set_section_number(line_list_t *ll, int start, int end,
+                               const char *key, int number, bool move_comment)
+{
+        for (int i = end - 1; i > start; i--) {
+                const char *line = ll->items[i];
+                const char *value = setting_value(line, key);
+                if (!value) {
+                        continue;
+                }
+                const char *suffix = inline_comment(value);
+                while (suffix > value && (suffix[-1] == ' ' || suffix[-1] == '\t')) {
+                        suffix--;
+                }
+                const char *comment = skip_space(suffix);
+                const char *separator = move_comment && *comment ? "\r\n" :
+                                        (suffix == value && *suffix ? " " : "");
+                size_t size = strlen(line) + 32;
+                char *updated = malloc(size);
+                if (!updated) {
+                        return false;
+                }
+                snprintf(updated, size, "%.*s%d%s%s", (int)(value - line), line,
+                         number, separator, suffix);
+                free(ll->items[i]);
+                ll->items[i] = updated;
+                return true;
+        }
+        char line[64];
+        snprintf(line, sizeof(line), "%s=%d", key, number);
+        return ll_insert(ll, end, line);
 }
 
 static int next_free_index(line_list_t *ll)
 {
-        bool used[16] = {false};
+        bool used[ESPCFG_MAX_ANIMS] = {false};
         int i;
 
         for (i = 0; i < ll->count; i++) {
-                int idx;
-                if (sscanf(trim(ll->items[i]), "[anim:%d]", &idx) == 1 &&
-                    idx >= 0 && idx < 16) {
+                char name[64];
+                int idx = section_name(ll->items[i], name) ?
+                          tagged_index(name, "anim", ESPCFG_MAX_ANIMS) : -1;
+                if (idx >= 0) {
                         used[idx] = true;
                 }
         }
-        for (i = 0; i < 16; i++) {
+        for (i = 0; i < ESPCFG_MAX_ANIMS; i++) {
                 if (!used[i]) {
                         return i;
-                }
-        }
-        return -1;
-}
-
-/* 查找 name= 对应的 anim 索引。 */
-static int find_index_by_name(line_list_t *ll, const char *name)
-{
-        int i;
-        int current = -1;
-
-        for (i = 0; i < ll->count; i++) {
-                char *t = trim(ll->items[i]);
-                int idx;
-
-                if (sscanf(t, "[anim:%d]", &idx) == 1) {
-                        current = idx;
-                        continue;
-                }
-                if (t[0] == '[') {
-                        current = -1;
-                        continue;
-                }
-                if (current >= 0 && strncmp(t, "name=", 5) == 0) {
-                        if (strcmp(trim(t + 5), name) == 0) {
-                                return current;
-                        }
                 }
         }
         return -1;
@@ -388,22 +460,6 @@ static void events_reset(void)
 
         for (i = 0; i < ESPCFG_EVENT_COUNT; i++) {
                 g_events[i].value[0] = '\0';
-        }
-}
-
-static void event_parse_line(char *s)
-{
-        int i;
-
-        for (i = 0; i < ESPCFG_EVENT_COUNT; i++) {
-                size_t n = strlen(g_events[i].key);
-
-                if (strncmp(s, g_events[i].key, n) == 0 && s[n] == '=') {
-                        snprintf(g_events[i].value,
-                                 sizeof(g_events[i].value), "%s",
-                                 trim(s + n + 1));
-                        return;
-                }
         }
 }
 
@@ -456,33 +512,38 @@ bool espcfg_is_pinned(const char *cls, int num)
 
 static void finalize_anim(anim_info_t *a)
 {
-        if (a->dir[0] == '\0') {
-                return;
+        if (!a->prefix[0]) {
+                snprintf(a->prefix, sizeof(a->prefix), "%s", path_basename(a->dir));
         }
-        if (a->prefix[0] == '\0') {
-                snprintf(a->prefix, sizeof(a->prefix), "%s",
-                         path_basename(a->dir));
-        }
-        if (a->frames < 0) {
-                a->frames = 0;
-        }
-        if (g_anim_count < ESPCFG_MAX_ANIMS) {
+        int existing = espcfg_find_anim(a->index);
+        if (existing >= 0) {
+                g_anims[existing] = *a;
+        } else if (g_anim_count < ESPCFG_MAX_ANIMS) {
                 g_anims[g_anim_count++] = *a;
         }
 }
 
 static void finalize_ui(ui_info_t *u)
 {
-        if (g_ui_count < ESPCFG_MAX_UIS) {
+        int existing = espcfg_find_ui(u->index);
+        if (existing >= 0) {
+                g_uis[existing] = *u;
+        } else if (g_ui_count < ESPCFG_MAX_UIS) {
                 g_uis[g_ui_count++] = *u;
         }
+}
+
+static int parse_value_int(const char *s, int fallback)
+{
+        char *end;
+        long v = strtol(s, &end, 0);
+        return end != s && !*end && v > INT_MIN && v < INT_MAX ? (int)v : fallback;
 }
 
 bool espcfg_load(const wchar_t *sdcard, char *msg, size_t cap)
 {
         wchar_t cfg[MAX_PATH];
-        FILE *fp;
-        char line[512];
+        line_list_t lines;
         anim_info_t cur;
         ui_info_t ucur;
         bool in_anim = false;
@@ -493,113 +554,94 @@ bool espcfg_load(const wchar_t *sdcard, char *msg, size_t cap)
         int img_count = 0;
         int font_count;
 
+        join_path(cfg, MAX_PATH, sdcard, L"config.txt");
+        if (!read_lines(cfg, &lines)) {
+                if (msg) {
+                        snprintf(msg, cap, "无法读取 sdcard/config.txt。请检查文件和目录权限。");
+                }
+                return false;
+        }
+        if (sdcard != g_sdcard) {
+                wcsncpy(g_sdcard, sdcard, MAX_PATH - 1);
+                g_sdcard[MAX_PATH - 1] = L'\0';
+        }
         g_anim_count = 0;
         g_ui_count = 0;
         memset(g_pinned_anim, 0, sizeof(g_pinned_anim));
         memset(g_pinned_img, 0, sizeof(g_pinned_img));
         memset(g_pinned_ui, 0, sizeof(g_pinned_ui));
         events_reset();
-        g_ready = false;
-        wcsncpy(g_sdcard, sdcard, MAX_PATH - 1);
-        g_sdcard[MAX_PATH - 1] = L'\0';
-
-        join_path(cfg, MAX_PATH, sdcard, L"config.txt");
-        fp = _wfopen(cfg, L"rb");
-        if (fp == NULL) {
-                if (msg) {
-                        snprintf(msg, cap, "未找到 sdcard\\config.txt。请选择「重置配置」生成基础模板。");
-                }
-                return false;
-        }
 
         memset(&cur, 0, sizeof(cur));
         memset(&ucur, 0, sizeof(ucur));
-        cur.start = 0;
-        while (fgets(line, sizeof(line), fp) != NULL) {
-                char *s = trim(line);
-                int idx;
-
-                if (s[0] == '[') {
-                        if (in_anim) {
-                                finalize_anim(&cur);
-                                memset(&cur, 0, sizeof(cur));
-                                cur.start = 0;
-                                in_anim = false;
-                        }
-                        if (in_ui) {
-                                finalize_ui(&ucur);
-                                memset(&ucur, 0, sizeof(ucur));
-                                in_ui = false;
-                        }
-                        in_event = false;
-                        in_always = false;
-                        if (sscanf(s, "[anim:%d]", &idx) == 1) {
-                                cur.index = idx;
-                                in_anim = true;
-                        } else if (sscanf(s, "[ui:%d]", &idx) == 1) {
-                                ucur.index = idx;
-                                in_ui = true;
-                        } else if (strcmp(s, "[event]") == 0) {
-                                in_event = true;
-                        } else if (strcmp(s, "[always]") == 0) {
-                                in_always = true;
-                        } else if (strncmp(s, "[img:", 5) == 0) {
-                                img_count++;
-                        }
+        for (int i = 0; i < lines.count; i++) {
+                char *s = (char *)skip_space(lines.items[i]);
+                char name[64];
+                if (section_name(s, name)) {
+                        if (in_anim) finalize_anim(&cur);
+                        if (in_ui) finalize_ui(&ucur);
+                        cur = (anim_info_t){0};
+                        cur.index = tagged_index(name, "anim", ESPCFG_MAX_ANIMS);
+                        cur.t = 100;
+                        in_anim = cur.index >= 0;
+                        ucur = (ui_info_t){0};
+                        ucur.index = tagged_index(name, "ui", ESPCFG_MAX_UIS);
+                        in_ui = ucur.index >= 0;
+                        in_event = _stricmp(name, "event") == 0;
+                        in_always = _stricmp(name, "always") == 0;
                         continue;
                 }
-                if (s[0] == '#' || s[0] == ';') {
-                        continue;
-                }
+                if (*s == '#' || *s == ';' || *s == '[') continue;
+                char *val = strchr(s, '=');
+                if (!val) continue;
+                *val++ = '\0';
+                char *key = trim(s);
+                val = trim(val);
+                clean_value(val);
                 if (in_always) {
-                        if (strncmp(s, "lab=", 4) == 0) {
-                                parse_always_list(trim(s + 4));
-                        }
+                        if (_stricmp(key, "lab") == 0) parse_always_list(val);
                 } else if (in_event) {
-                        event_parse_line(s);
+                        for (int j = 0; j < ESPCFG_EVENT_COUNT; j++) {
+                                if (_stricmp(key, g_events[j].key) == 0) {
+                                        snprintf(g_events[j].value, sizeof(g_events[j].value),
+                                                 "%s", val);
+                                        break;
+                                }
+                        }
                 } else if (in_anim) {
-                        if (strncmp(s, "name=", 5) == 0) {
-                                snprintf(cur.name, sizeof(cur.name), "%s",
-                                         trim(s + 5));
-                        } else if (strncmp(s, "dir=", 4) == 0) {
-                                snprintf(cur.dir, sizeof(cur.dir), "%s",
-                                         trim(s + 4));
-                        } else if (strncmp(s, "prefix=", 7) == 0) {
-                                snprintf(cur.prefix, sizeof(cur.prefix), "%s",
-                                         trim(s + 7));
-                        } else if (strncmp(s, "start=", 6) == 0) {
-                                cur.start = atoi(trim(s + 6));
-                        } else if (strncmp(s, "frames=", 7) == 0) {
-                                cur.frames = atoi(trim(s + 7));
-                        } else if (strncmp(s, "w=", 2) == 0) {
-                                cur.w = atoi(trim(s + 2));
-                        } else if (strncmp(s, "h=", 2) == 0) {
-                                cur.h = atoi(trim(s + 2));
-                        } else if (strncmp(s, "t=", 2) == 0) {
-                                cur.t = atoi(trim(s + 2));
+                        if (_stricmp(key, "name") == 0) {
+                                snprintf(cur.name, sizeof(cur.name), "%s", val);
+                        } else if (_stricmp(key, "dir") == 0) {
+                                snprintf(cur.dir, sizeof(cur.dir), "%s", val);
+                        } else if (_stricmp(key, "prefix") == 0) {
+                                snprintf(cur.prefix, sizeof(cur.prefix), "%s", val);
+                        } else if (_stricmp(key, "start") == 0) {
+                                cur.start = parse_value_int(val, 0);
+                        } else if (_stricmp(key, "frames") == 0) {
+                                cur.frames = parse_value_int(val, 0);
+                        } else if (_stricmp(key, "w") == 0) {
+                                cur.w = parse_value_int(val, 0);
+                        } else if (_stricmp(key, "h") == 0) {
+                                cur.h = parse_value_int(val, 0);
+                        } else if (_stricmp(key, "t") == 0) {
+                                int t = parse_value_int(val, 100);
+                                cur.t = t < 5 ? 5 : (t > 60000 ? 60000 : t);
                         }
                 } else if (in_ui) {
-                        if (strncmp(s, "name=", 5) == 0) {
-                                snprintf(ucur.name, sizeof(ucur.name), "%s",
-                                         trim(s + 5));
-                        } else if (strncmp(s, "dir=", 4) == 0) {
-                                snprintf(ucur.dir, sizeof(ucur.dir), "%s",
-                                         trim(s + 4));
-                        } else if (strncmp(s, "lab=", 4) == 0) {
-                                snprintf(ucur.lab, sizeof(ucur.lab), "%s",
-                                         trim(s + 4));
-                        } else if (strncmp(s, "lv=", 3) == 0) {
-                                ucur.lv = atoi(trim(s + 3));
+                        if (_stricmp(key, "name") == 0) {
+                                snprintf(ucur.name, sizeof(ucur.name), "%s", val);
+                        } else if (_stricmp(key, "dir") == 0 || _stricmp(key, "path") == 0) {
+                                snprintf(ucur.dir, sizeof(ucur.dir), "%s", val);
+                        } else if (_stricmp(key, "lab") == 0 || _stricmp(key, "text") == 0) {
+                                snprintf(ucur.lab, sizeof(ucur.lab), "%s", val);
+                        } else if (_stricmp(key, "lv") == 0) {
+                                ucur.lv = parse_value_int(val, ucur.lv) == 1;
                         }
                 }
         }
-        if (in_anim) {
-                finalize_anim(&cur);
-        }
-        if (in_ui) {
-                finalize_ui(&ucur);
-        }
-        fclose(fp);
+        if (in_anim) finalize_anim(&cur);
+        if (in_ui) finalize_ui(&ucur);
+        ll_free(&lines);
 
         ui_count = g_ui_count;
         {
@@ -741,32 +783,35 @@ int espcfg_find_ui(int index)
 
 bool espcfg_ui_file_path(const ui_info_t *u, wchar_t *out, size_t cap)
 {
-        wchar_t wdir[MAX_PATH];
-
-        if (u == NULL || u->dir[0] == '\0' ||
-            !u8_to_w(u->dir, wdir, MAX_PATH)) {
+        wchar_t relative[MAX_PATH];
+        if (!u || !u->dir[0] || !u8_to_w(u->dir, relative, MAX_PATH)) {
                 return false;
         }
-        return swprintf(out, cap, L"%ls\\%ls", g_sdcard, wdir) >= 0;
+        wchar_t *part = relative;
+        while (*part == L'/' || *part == L'\\') part++;
+        if (!*part || wcschr(part, L':')) return false;
+        for (const wchar_t *component = part; *component;) {
+                size_t len = wcscspn(component, L"/\\");
+                if (len == 2 && component[0] == L'.' && component[1] == L'.') return false;
+                component += len;
+                component += wcsspn(component, L"/\\");
+        }
+        int length = swprintf(out, cap, L"%ls\\%ls", g_sdcard, part);
+        return length > 0 && (size_t)length < cap;
 }
 
-static bool find_named_section(line_list_t *ll, const char *name, int *start,
+static bool find_named_section(line_list_t *ll, const char *wanted, int *start,
                                int *end)
 {
-        int i;
-
-        for (i = 0; i < ll->count; i++) {
-                if (strcmp(trim(ll->items[i]), name) == 0) {
-                        int j;
+        *end = ll->count;
+        for (int i = ll->count - 1; i >= 0; i--) {
+                char name[64];
+                if (!section_name(ll->items[i], name)) continue;
+                if (_stricmp(name, wanted) == 0) {
                         *start = i;
-                        for (j = i + 1; j < ll->count; j++) {
-                                if (trim(ll->items[j])[0] == '[') {
-                                        break;
-                                }
-                        }
-                        *end = j;
                         return true;
                 }
+                *end = i;
         }
         return false;
 }
@@ -790,7 +835,6 @@ bool espcfg_event_set(int i, const char *value, char *err, size_t cap)
         line_list_t ll;
         char want[640];
         int start, end, k;
-        size_t n;
         bool found = false;
 
         if (i < 0 || i >= ESPCFG_EVENT_COUNT) {
@@ -804,35 +848,26 @@ bool espcfg_event_set(int i, const char *value, char *err, size_t cap)
         }
         snprintf(want, sizeof(want), "%s=%s", g_events[i].key,
                  value ? value : "");
-        if (!find_named_section(&ll, "[event]", &start, &end)) {
-                if (ll.count > 0 && trim(ll.items[ll.count - 1])[0] != '\0') {
-                        ll_add(&ll, "");
-                }
-                ll_add(&ll, "[event]");
-                ll_add(&ll, want);
+        if (!find_named_section(&ll, "event", &start, &end)) {
+                found = ll_add(&ll, "") && ll_add(&ll, "[event]") && ll_add(&ll, want);
         } else {
-                n = strlen(g_events[i].key);
-                for (k = start + 1; k < end; k++) {
-                        char *t = trim(ll.items[k]);
-                        if (strncmp(t, g_events[i].key, n) == 0 &&
-                            t[n] == '=') {
-                                free(ll.items[k]);
-                                ll.items[k] = (char *)malloc(strlen(want) + 1);
-                                if (ll.items[k] == NULL) {
-                                        ll_free(&ll);
-                                        snprintf(err, cap, "内存不足。");
-                                        return false;
+                for (k = end - 1; k > start; k--) {
+                        if (setting_value(ll.items[k], g_events[i].key)) {
+                                char *replacement = _strdup(want);
+                                if (replacement) {
+                                        free(ll.items[k]);
+                                        ll.items[k] = replacement;
+                                        found = true;
                                 }
-                                strcpy(ll.items[k], want);
-                                found = true;
                                 break;
                         }
                 }
-                if (!found && !ll_insert(&ll, end, want)) {
-                        ll_free(&ll);
-                        snprintf(err, cap, "内存不足。");
-                        return false;
-                }
+                if (k == start) found = ll_insert(&ll, end, want);
+        }
+        if (!found) {
+                ll_free(&ll);
+                snprintf(err, cap, "内存不足。");
+                return false;
         }
         if (!write_lines(cfg, &ll)) {
                 ll_free(&ll);
@@ -840,7 +875,7 @@ bool espcfg_event_set(int i, const char *value, char *err, size_t cap)
                 return false;
         }
         ll_free(&ll);
-        espcfg_load(g_sdcard, err, cap);
+        if (!espcfg_load(g_sdcard, err, cap)) return false;
         snprintf(err, cap, "已更新 %s。", g_events[i].key);
         return true;
 }
@@ -884,76 +919,14 @@ bool espcfg_event_append(int i, const char *cmd, char *err, size_t cap)
         return espcfg_event_set(i, buf, err, cap);
 }
 
-bool espcfg_delete_ui(int ui_index, char *err, size_t cap)
-{
-        wchar_t cfg[MAX_PATH];
-        wchar_t file[MAX_PATH];
-        wchar_t wdir[MAX_PATH];
-        line_list_t ll;
-        int start, end, i;
-        int arr = espcfg_find_ui(ui_index);
-        const ui_info_t *u;
-        char old_name[64];
-        char old_dir[128];
-        bool can_delete_file = false;
-
-        if (arr < 0) {
-                snprintf(err, cap, "UI %d 不存在。", ui_index);
-                return false;
-        }
-        u = &g_uis[arr];
-        snprintf(old_name, sizeof(old_name), "%s", u->name);
-        snprintf(old_dir, sizeof(old_dir), "%s", u->dir);
-        join_path(cfg, MAX_PATH, g_sdcard, L"config.txt");
-        if (!read_lines(cfg, &ll)) {
-                snprintf(err, cap, "读取 config.txt 失败。");
-                return false;
-        }
-        if (!find_ui_section(&ll, ui_index, &start, &end)) {
-                ll_free(&ll);
-                snprintf(err, cap, "config.txt 中未找到 [ui:%d]。", ui_index);
-                return false;
-        }
-        for (i = start; i < end; i++) {
-                free(ll.items[i]);
-        }
-        memmove(&ll.items[start], &ll.items[end],
-                sizeof(char *) * (size_t)(ll.count - end));
-        ll.count -= end - start;
-
-        /* 只删除 sdcard/ui/ 下、没有其它 [ui:X] 引用的 txt */
-        if ((strncmp(old_dir, "ui/", 3) == 0 ||
-             strncmp(old_dir, "ui\\", 3) == 0) &&
-            strstr(old_dir, "..") == NULL &&
-            !ui_dir_referenced(&ll, old_dir)) {
-                can_delete_file = true;
-        }
-        if (!write_lines(cfg, &ll)) {
-                ll_free(&ll);
-                snprintf(err, cap, "写入 config.txt 失败。");
-                return false;
-        }
-        ll_free(&ll);
-
-        if (can_delete_file && u8_to_w(old_dir, wdir, MAX_PATH)) {
-                join_path(file, MAX_PATH, g_sdcard, wdir);
-                SetFileAttributesW(file, FILE_ATTRIBUTE_NORMAL);
-                DeleteFileW(file);
-        }
-        if (espcfg_load(g_sdcard, err, cap)) {
-                snprintf(err, cap, "已删除 [ui:%d] %s%s。", ui_index, old_name,
-                         can_delete_file ? " 及描述文件" : "");
-        }
-        return true;
-}
-
 bool espcfg_frame_path(const anim_info_t *a, int frame, wchar_t *out,
                        size_t cap)
 {
         wchar_t wdir[128];
         wchar_t wprefix[64];
 
-        if (a == NULL || !u8_to_w(a->dir, wdir, 128) ||
+        if (a == NULL || frame < 0 || frame >= a->frames || a->start > INT_MAX - frame ||
+            !a->dir[0] || !u8_to_w(a->dir, wdir, 128) ||
             !u8_to_w(a->prefix, wprefix, 64)) {
                 return false;
         }
@@ -961,118 +934,166 @@ bool espcfg_frame_path(const anim_info_t *a, int frame, wchar_t *out,
                         wprefix, a->start + frame) >= 0;
 }
 
-bool espcfg_save_interval(int anim_index, int t, char *err, size_t cap)
+static bool edit_tagged_section(const char *tag, int index, const char *key,
+                                int value, char *err, size_t cap)
 {
         wchar_t cfg[MAX_PATH];
         line_list_t ll;
-        int start, end, i;
-        bool found = false;
-        int arr = espcfg_find_anim(anim_index);
+        int start, end;
 
         join_path(cfg, MAX_PATH, g_sdcard, L"config.txt");
         if (!read_lines(cfg, &ll)) {
                 snprintf(err, cap, "读取 config.txt 失败。");
                 return false;
         }
-        if (!find_section(&ll, anim_index, &start, &end)) {
+        if (!find_tagged_section(&ll, tag, index, &start, &end)) {
                 ll_free(&ll);
-                snprintf(err, cap, "config.txt 中未找到 [anim:%d]。", anim_index);
+                snprintf(err, cap, "config.txt 中未找到 [%s:%d]。", tag, index);
                 return false;
         }
-        for (i = start + 1; i < end; i++) {
-                char *s = trim(ll.items[i]);
-                if (strncmp(s, "t=", 2) == 0) {
-                        char buf[32];
-                        snprintf(buf, sizeof(buf), "t=%d", t);
-                        free(ll.items[i]);
-                        ll.items[i] = (char *)malloc(strlen(buf) + 1);
-                        if (ll.items[i] == NULL) {
-                                ll_free(&ll);
-                                snprintf(err, cap, "内存不足。");
-                                return false;
-                        }
-                        strcpy(ll.items[i], buf);
-                        found = true;
-                        break;
-                }
-        }
-        if (!found) {
-                char buf[32];
-                snprintf(buf, sizeof(buf), "t=%d", t);
-                /* 插入到当前段末尾（下一个 [section] 之前） */
-                if (!ll_insert(&ll, end, buf)) {
+        if (key) {
+                if (!set_section_number(&ll, start, end, key, value, false)) {
                         ll_free(&ll);
                         snprintf(err, cap, "内存不足。");
                         return false;
                 }
+        } else {
+                do {
+                        for (int i = start; i < end; i++) {
+                                free(ll.items[i]);
+                        }
+                        memmove(&ll.items[start], &ll.items[end],
+                                sizeof(char *) * (size_t)(ll.count - end));
+                        ll.count -= end - start;
+                } while (find_tagged_section(&ll, tag, index, &start, &end));
         }
-        if (!write_lines(cfg, &ll)) {
-                ll_free(&ll);
-                snprintf(err, cap, "写入 config.txt 失败。");
+        bool saved = write_lines(cfg, &ll);
+        ll_free(&ll);
+        if (!saved) {
+                snprintf(err, cap, "无法写回 config.txt，请检查文件是否正在使用。");
                 return false;
         }
-        ll_free(&ll);
-        if (arr >= 0) {
-                g_anims[arr].t = t;
+        return espcfg_load(g_sdcard, err, cap);
+}
+
+bool espcfg_save_interval(int index, int interval, char *err, size_t cap)
+{
+        if (interval < 5 || interval > 60000) {
+                snprintf(err, cap, "播放间隔须为 5–60000 ms。");
+                return false;
         }
-        snprintf(err, cap, "已保存 [anim:%d] 播放间隔 t=%d ms。", anim_index, t);
+        if (!edit_tagged_section("anim", index, "t", interval, err, cap)) {
+                return false;
+        }
+        snprintf(err, cap, "已保存播放间隔 %d ms。", interval);
         return true;
 }
 
-bool espcfg_delete_anim(int anim_index, char *err, size_t cap)
+bool espcfg_save_ui_layer(int index, int layer, char *err, size_t cap)
 {
-        wchar_t cfg[MAX_PATH];
-        wchar_t folder[MAX_PATH];
-        wchar_t wdir[MAX_PATH];
-        line_list_t ll;
-        int start, end, i;
-        int arr = espcfg_find_anim(anim_index);
-        const anim_info_t *a;
-        char old_name[64];
+        if (layer < 0 || layer > 1) {
+                snprintf(err, cap, "图层必须为 0 或 1。");
+                return false;
+        }
+        return edit_tagged_section("ui", index, "lv", layer, err, cap);
+}
 
-        if (arr < 0) {
-                snprintf(err, cap, "动画 %d 不存在。", anim_index);
-                return false;
-        }
-        a = &g_anims[arr];
-        snprintf(old_name, sizeof(old_name), "%s", a->name);
-        join_path(cfg, MAX_PATH, g_sdcard, L"config.txt");
-        if (!read_lines(cfg, &ll)) {
-                snprintf(err, cap, "读取 config.txt 失败。");
-                return false;
-        }
-        if (!find_section(&ll, anim_index, &start, &end)) {
-                ll_free(&ll);
-                snprintf(err, cap, "config.txt 中未找到 [anim:%d]。", anim_index);
-                return false;
-        }
-        for (i = start; i < end; i++) {
-                free(ll.items[i]);
-        }
-        memmove(&ll.items[start], &ll.items[end],
-                sizeof(char *) * (size_t)(ll.count - end));
-        ll.count -= end - start;
-        if (!write_lines(cfg, &ll)) {
-                ll_free(&ll);
-                snprintf(err, cap, "写入 config.txt 失败。");
-                return false;
-        }
-        ll_free(&ll);
+bool espcfg_delete_anim(int index, char *err, size_t cap)
+{
+        return edit_tagged_section("anim", index, NULL, 0, err, cap);
+}
 
-        /* 只删除 sdcard 下的 anim/ 子目录 */
-        if (strncmp(a->dir, "anim/", 5) == 0 ||
-            strncmp(a->dir, "anim\\", 5) == 0) {
-                if (strstr(a->dir, "..") == NULL &&
-                    u8_to_w(a->dir, wdir, MAX_PATH)) {
-                        join_path(folder, MAX_PATH, g_sdcard, wdir);
-                        delete_tree(folder);
+bool espcfg_delete_ui(int index, char *err, size_t cap)
+{
+        return edit_tagged_section("ui", index, NULL, 0, err, cap);
+}
+
+static int find_meters(line_list_t *ll, ui_meter_t meters[ESPCFG_MAX_METERS])
+{
+        int count = 0;
+        for (int i = 0; i < ll->count && count < ESPCFG_MAX_METERS; i++) {
+                char name[64];
+                if (!section_name(ll->items[i], name)) continue;
+                bool arc = _stricmp(name, "arc") == 0;
+                if (!arc && _stricmp(name, "bar") != 0) continue;
+                ui_meter_t *meter = &meters[count++];
+                *meter = (ui_meter_t){.first_line = i, .arc = arc, .max = 100};
+                int j = i + 1;
+                for (; j < ll->count && !section_name(ll->items[j], name); j++) {
+                        const char *keys[] = {"min", "max", "value"};
+                        int *values[] = {&meter->min, &meter->max, &meter->value};
+                        for (int k = 0; k < 3; k++) {
+                                const char *value = setting_value(ll->items[j], keys[k]);
+                                if (value) {
+                                        char text[64];
+                                        snprintf(text, sizeof(text), "%s", value);
+                                        clean_value(text);
+                                        *values[k] = parse_value_int(text, *values[k]);
+                                        break;
+                                }
+                        }
                 }
+                meter->next_line = j;
+                i = j - 1;
         }
-        if (espcfg_load(g_sdcard, err, cap)) {
-                snprintf(err, cap, "已删除 [anim:%d] %s 及对应文件夹。",
-                         anim_index, old_name);
+        return count;
+}
+
+int espcfg_read_meters(const ui_info_t *ui, ui_meter_t meters[ESPCFG_MAX_METERS])
+{
+        wchar_t path[MAX_PATH];
+        line_list_t ll;
+        if (!espcfg_ui_file_path(ui, path, MAX_PATH) || !read_lines(path, &ll)) {
+                return -1;
         }
-        return true;
+        int count = find_meters(&ll, meters);
+        ll_free(&ll);
+        return count;
+}
+
+bool espcfg_save_meter(const ui_info_t *ui, int index, const ui_meter_t *previous,
+                       int min, int max, int value, char *err, size_t cap)
+{
+        wchar_t path[MAX_PATH];
+        line_list_t ll;
+        ui_meter_t meters[ESPCFG_MAX_METERS];
+        if (min >= max || value < min || value > max) {
+                snprintf(err, cap, "仪表需要最小值 < 最大值，当前值须在范围内。");
+                return false;
+        }
+        if (!espcfg_ui_file_path(ui, path, MAX_PATH) || !read_lines(path, &ll)) {
+                snprintf(err, cap, "无法读取 UI 描述文件。");
+                return false;
+        }
+        int count = find_meters(&ll, meters);
+        if (index < 0 || index >= count ||
+            meters[index].first_line != previous->first_line ||
+            meters[index].next_line != previous->next_line ||
+            meters[index].arc != previous->arc ||
+            meters[index].min != previous->min || meters[index].max != previous->max ||
+            meters[index].value != previous->value) {
+                ll_free(&ll);
+                snprintf(err, cap, "仪表在外部发生了变更，请重新打开设置。");
+                return false;
+        }
+        int first = meters[index].first_line, end = meters[index].next_line;
+        const char *keys[] = {"min", "max", "value"};
+        int values[] = {min, max, value};
+        bool ok = true;
+        for (int i = 0; i < 3; i++) {
+                int old_count = ll.count;
+                if (!set_section_number(&ll, first, end, keys[i], values[i], true)) {
+                        ok = false;
+                        break;
+                }
+                end += ll.count - old_count;
+        }
+        ok = ok && write_lines(path, &ll);
+        ll_free(&ll);
+        if (!ok) {
+                snprintf(err, cap, "写入仪表设置失败，请检查文件权限。");
+        }
+        return ok;
 }
 
 int espcfg_add_anim(const char *name, int frames, int w, int h, int t,
@@ -1090,43 +1111,21 @@ int espcfg_add_anim(const char *name, int frames, int w, int h, int t,
                 return -1;
         }
 
-        index = find_index_by_name(&ll, name);
-        if (index >= 0) {
-                int start, end, i;
-                if (find_section(&ll, index, &start, &end)) {
-                        for (i = start; i < end; i++) {
-                                free(ll.items[i]);
-                        }
-                        memmove(&ll.items[start], &ll.items[end],
-                                sizeof(char *) * (size_t)(ll.count - end));
-                        ll.count -= end - start;
-                }
-        } else {
-                index = next_free_index(&ll);
-        }
+        index = next_free_index(&ll);
         if (index < 0) {
                 ll_free(&ll);
-                snprintf(err, cap, "没有空闲的 [anim:X] 索引（0..15）。");
+                snprintf(err, cap, "没有空闲的动画编号（0–15）。");
                 return -1;
         }
-
-        if (ll.count > 0 && trim(ll.items[ll.count - 1])[0] != '\0') {
-                ll_add(&ll, "");
-        }
         snprintf(section, sizeof(section), "[anim:%d]", index);
-        ll_add(&ll, section);
-        snprintf(line, sizeof(line), "name=%s", name);
-        ll_add(&ll, line);
-        snprintf(line, sizeof(line), "dir=anim/%s", name);
-        ll_add(&ll, line);
-        snprintf(line, sizeof(line), "frames=%d", frames);
-        ll_add(&ll, line);
-        snprintf(line, sizeof(line), "w=%d", w);
-        ll_add(&ll, line);
-        snprintf(line, sizeof(line), "h=%d", h);
-        ll_add(&ll, line);
-        snprintf(line, sizeof(line), "t=%d", t);
-        ll_add(&ll, line);
+        snprintf(line, sizeof(line),
+                 "name=%s\r\ndir=anim/%s\r\nframes=%d\r\nw=%d\r\nh=%d\r\nt=%d",
+                 name, name, frames, w, h, t);
+        if (!ll_add(&ll, "") || !ll_add(&ll, section) || !ll_add(&ll, line)) {
+                ll_free(&ll);
+                snprintf(err, cap, "内存不足。");
+                return -1;
+        }
 
         if (!write_lines(cfg, &ll)) {
                 ll_free(&ll);

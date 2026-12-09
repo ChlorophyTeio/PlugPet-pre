@@ -65,7 +65,10 @@ typedef struct moncfg_plugin {
         char config_json[MONCFG_CFG_MAX];    /* 实际传给 init 的配置（独立文件优先） */
         char config_path[MONCFG_PATH_MAX];   /* <name>_config.json（UTF-8），没有则为空 */
         wchar_t config_path_w[512];
-        int metadata_ok;                     /* DLL + manifest 是否可用 */
+        int api_ready;                       /* ABI 和角色检查结果 */
+        uint32_t tick_interval_ms;
+        int can_reconfigure;
+        char config_error[MONCFG_DESC_MAX];
         char metadata_error[MONCFG_DESC_MAX];
         int input_count;
         moncfg_port inputs[MONCFG_MAX_PORTS];
@@ -154,14 +157,20 @@ moncfg_plugin *moncfg_find_executor(moncfg *cfg, const char *name);
 /* 已知模式的中文短标签（typing/browsing/game/watching/always）。 */
 const char *moncfg_mode_label(const char *mode);
 
-/* 仿真：scenario 0=打字、1=观影、2=浏览。返回 1 成功，0 失败。
- * out 中写入多行中文日志（含插件实际发送的串口指令）。 */
-int moncfg_simulate(moncfg *cfg, int scenario, char *out, size_t out_cap);
+typedef enum moncfg_scene {
+        MONCFG_SCENE_TYPING,
+        MONCFG_SCENE_WATCHING,
+        MONCFG_SCENE_BROWSING,
+        MONCFG_SCENE_IDLE,
+        MONCFG_SCENE_COUNT
+} moncfg_scene;
 
-/* 单插件仿真：kind='M' 只跑该 M 的分析并打印概率；kind='R' 直接启用
- * 该 R 并模拟其输入/串口输出。节点上的播放按钮使用此接口。 */
-int moncfg_simulate_plugin(moncfg *cfg, char kind, const char *name,
-                           char *out, size_t out_cap);
+const char *moncfg_scene_name(moncfg_scene scene);
+
+/* kind='M' 分析概率，kind='R' 执行回调，kind=0 联调当前 M/R 绑定。
+ * 串口输出由模拟宿主记录。返回 1 成功、0 失败，具体信息写入 out。 */
+int moncfg_simulate(moncfg *cfg, char kind, const char *name,
+                    moncfg_scene scene, char *out, size_t out_cap);
 
 #ifdef __cplusplus
 }

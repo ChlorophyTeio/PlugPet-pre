@@ -223,6 +223,19 @@ static void ui_server_on_window_resize(ptk_event_t *e, void *arg)
 
 static void ui_server_on_window_dpi_changed(ptk_event_t *e, void *arg)
 {
+        ui_connection_t *conn = ui_server_find_connection(NULL, e->window);
+
+        if (conn && conn->state == UI_CONNECTION_STATE_INITIALIZED) {
+                int width = ptk_window_get_width(e->window);
+                int height = ptk_window_get_height(e->window);
+
+                conn->updater->metrics.dpi = (float)e->dpi_change.dpi;
+                float scale = css_metrics_actual_scale(&conn->updater->metrics);
+                if (width > 0 && height > 0 && scale > 0) {
+                        ui_widget_resize(conn->widget, width / scale, height / scale);
+                        ui_widget_mark_dirty_rect(conn->widget, NULL, UI_BOX_TYPE_GRAPH_BOX);
+                }
+        }
         ui_refresh_style();
 }
 

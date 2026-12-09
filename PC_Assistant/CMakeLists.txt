@@ -172,7 +172,7 @@ file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${PCASSIST_ROOT}/app/*.c
 add_executable(PC_Assistant ${APP_SOURCES})
 target_include_directories(PC_Assistant PRIVATE
     ${PCASSIST_ROOT}/../PC_Patch/include)
-target_link_libraries(PC_Assistant PRIVATE lcui comdlg32 gdiplus shell32)
+target_link_libraries(PC_Assistant PRIVATE lcui comdlg32 gdiplus shell32 windowscodecs ole32 miniz)
 
 set_target_properties(PC_Assistant PROPERTIES
     WIN32_EXECUTABLE TRUE

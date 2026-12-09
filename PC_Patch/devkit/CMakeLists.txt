@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.16)
+project(PlugPetPluginExamples LANGUAGES C)
+
+if(NOT WIN32)
+    message(FATAL_ERROR "Build with a Windows compiler or Windows cross-toolchain.")
+endif()
+
+foreach(plugin IN ITEMS m_fullscreen_demo r_ram_demo)
+    add_library(${plugin} SHARED ${plugin}.c plugin.def)
+    target_include_directories(${plugin} PRIVATE ../include)
+    set_target_properties(${plugin} PROPERTIES PREFIX "")
+    target_compile_features(${plugin} PRIVATE c_std_11)
+    if(MSVC)
+        target_compile_options(${plugin} PRIVATE /utf-8)
+    elseif(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+        target_link_options(${plugin} PRIVATE -static-libgcc)
+    endif()
+endforeach()

@@ -143,8 +143,8 @@ static LRESULT CALLBACK frame_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
                 MONITORINFO monitor = { sizeof(monitor) };
                 UINT dpi = window_dpi(hwnd);
 
-                info->ptMinTrackSize.x = (LONG)MulDiv(920, dpi, 96);
-                info->ptMinTrackSize.y = (LONG)MulDiv(640, dpi, 96);
+                info->ptMinTrackSize.x = MulDiv(APP_MIN_WINDOW_WIDTH, dpi, 96);
+                info->ptMinTrackSize.y = MulDiv(APP_MIN_WINDOW_HEIGHT, dpi, 96);
                 if (GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST),
                                     &monitor)) {
                         info->ptMaxPosition.x = monitor.rcWork.left - monitor.rcMonitor.left;

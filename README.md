@@ -14,7 +14,7 @@
 
 ---
 
-构建验证、已知问题和修改优先级见[项目检查](document/项目检查.md)。
+构建验证和实机验收见[项目检查](document/项目检查.md)，功能变更见[更新日志](CHANGELOG.md)。
 
 ## 插件化架构
 
@@ -307,8 +307,8 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 .venv\Scripts\python.exe utils\sprite2img.py sheet.png temp\sprite test --frame 72x81 --interval 100
 ```
 
-Python 环境为项目 `.venv`（需 Pillow）。PC_Assistant 的动画制作页已内置
-GIF / 图片序列导出，可直接生成 `.espimg` 并写入 `config.txt`。
+命令行脚本使用项目 `.venv` 和 Pillow。PC_Assistant 的动画制作页可独立
+导入 GIF、PNG/JPEG/BMP 等格式，生成 `.espimg` 并写入 `config.txt`。
 
 ---
 
@@ -318,7 +318,7 @@ GIF / 图片序列导出，可直接生成 `.espimg` 并写入 `config.txt`。
 |---|---|
 | **工作区** | 加载 `release/sdcard/config.txt`，查看动画、界面与触摸事件的数量，打开工作目录 |
 | **动画助手** | 按 240×240 等比预览、悬停首帧、改间隔保存、删除动画；GIF / 图片序列导出 `.espimg` 并追加 `[anim:X]` |
-| **UI 预览** | 用 GDI+ 渲染 `ui/*.txt` 的控件，重载或删除界面 |
+| **UI 预览** | 预览 `ui/*.txt`，编辑仪表范围及当前值，切换图层 |
 | **触摸事件** | 编辑 13 个事件的 D/U/B/O 指令，通过预览框按钮模拟触摸 |
 | **监控助手** | M/R 节点图形化连线、插件配置和运行、行为激活设置、ESP32 自动连接与 `ml` 真机测试 |
 | **联调检查** | 检查配置文件和资源引用，查看监控配置与当前串口连接 |
