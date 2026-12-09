@@ -1,21 +1,26 @@
 @echo off
-setlocal
-REM PlugPet resource sync over UART (run from cmd.exe).
-REM Selective: skip files whose size and CRC match the connected device.
-REM usage: DL_SD.bat [COMx] [-Full]
-set "PORT=%~1"
-if "%PORT%"=="" set "PORT=COM6"
-
-if /I "%~2"=="-Full" (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0DL_SD.ps1" -Port "%PORT%" -Full
-) else (
-    powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0DL_SD.ps1" -Port "%PORT%"
+setlocal EnableExtensions DisableDelayedExpansion
+if /I "%~1"=="/?" goto usage
+if /I "%~1"=="--help" goto usage
+where /q powershell.exe
+if errorlevel 1 (
+    >&2 echo [DL_SD] Windows PowerShell was not found.
+    exit /b 1
 )
+if not exist "%~dp0DL_SD.ps1" (
+    >&2 echo [DL_SD] Missing "%~dp0DL_SD.ps1".
+    exit /b 1
+)
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "%~dp0DL_SD.ps1" %*
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (
-    echo.
-    echo [DL_SD] FAILED ^(exit %RC%^). Check that %PORT% is free and the board is running.
+    >&2 echo [DL_SD] Failed ^(exit %RC%^).
     exit /b %RC%
 )
 echo [DL_SD] Resource sync completed.
+exit /b 0
+
+:usage
+echo Usage: %~nx0 [COM-port] [-Full] [-Source "folder"] [-Baud number] [-ChunkSize number]
+echo The default port is COM6. Unchanged resources are skipped unless -Full is passed.
 exit /b 0

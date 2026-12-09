@@ -1,0 +1,6 @@
+#ifndef PCASSIST_RESOURCE_H
+#define PCASSIST_RESOURCE_H
+
+#define IDI_PLUGPET 101
+
+#endif

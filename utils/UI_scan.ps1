@@ -14,14 +14,27 @@
     powershell ... -Port COM6 -Start 0 -End 6 -IntervalMs 2000
 #>
 
+[CmdletBinding()]
 param(
+    [ValidatePattern('^(COM[1-9][0-9]*)?$')]
     [string]$Port = "COM6",
-    [int]$Start = 0,
-    [int]$End = 6,
-    [int]$IntervalMs = 2000
+    [ValidatePattern('^(0*[0-7])?$')]
+    [string]$Start = "0",
+    [ValidatePattern('^(0*[0-7])?$')]
+    [string]$End = "6",
+    [ValidateRange(1, 2147483647)]
+    [int]$IntervalMs = 2000,
+    [switch]$NoPause
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $Port) { $Port = "COM6" }
+$first = if ($Start) { [int]$Start } else { 0 }
+$last = if ($End) { [int]$End } else { 6 }
+if ($first -gt $last) {
+    Write-Error "Start must be less than or equal to End." -ErrorAction Continue
+    exit 2
+}
 $script:sp = $null
 $script:rx = ""
 $script:lastDetail = ""
@@ -121,10 +134,10 @@ try {
     if (-not $bound) {
         throw "no bk:esp reply on $Port (port busy or firmware not running?)"
     }
-    Write-Host "[UI_scan] bound to $Port, scanning ui $Start..$End every ${IntervalMs} ms"
+    Write-Host "[UI_scan] bound to $Port, scanning ui $first..$last every ${IntervalMs} ms"
 
     # ---- scan: load -> read RAM (peak) -> unload ----------------------
-    for ($i = $Start; $i -le $End; $i++) {
+    for ($i = $first; $i -le $last; $i++) {
         Start-Sleep -Milliseconds $IntervalMs
         Send-Line ("su:{0}" -f $i)
         Start-Sleep -Milliseconds 150
@@ -144,7 +157,9 @@ try {
         Start-Sleep -Milliseconds 100
     }
     Write-Host "[UI_scan] done. Last page left loaded for inspection." -ForegroundColor Green
-    [void](Read-Host "[UI_scan] press Enter to exit")
+    if (-not $NoPause) {
+        [void](Read-Host "[UI_scan] press Enter to exit")
+    }
 } catch {
     Write-Host "[UI_scan] ERROR: $($_.Exception.Message)" -ForegroundColor Red
     $exitCode = 1

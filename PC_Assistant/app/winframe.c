@@ -6,6 +6,7 @@
  * 标题栏由 ui.c 里的自绘顶栏承担。
  */
 #include "winframe.h"
+#include "resource.h"
 
 #include <stdbool.h>
 
@@ -19,6 +20,8 @@
 static HWND main_hwnd;
 static WNDPROC old_wndproc;
 static bool subclassed;
+static HICON large_icon;
+static HICON small_icon;
 
 static BOOL CALLBACK find_lcui_window(HWND hwnd, LPARAM data)
 {
@@ -160,6 +163,33 @@ static LRESULT CALLBACK frame_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
         return CallWindowProcW(old_wndproc, hwnd, msg, wparam, lparam);
 }
 
+static void set_window_icons(HWND hwnd)
+{
+        HINSTANCE instance = GetModuleHandleW(NULL);
+        const wchar_t *icon = MAKEINTRESOURCEW(IDI_PLUGPET);
+
+        if (!large_icon) {
+                large_icon = (HICON)LoadImageW(instance, icon, IMAGE_ICON,
+                                              GetSystemMetrics(SM_CXICON),
+                                              GetSystemMetrics(SM_CYICON), 0);
+        }
+        if (!small_icon) {
+                small_icon = (HICON)LoadImageW(instance, icon, IMAGE_ICON,
+                                              GetSystemMetrics(SM_CXSMICON),
+                                              GetSystemMetrics(SM_CYSMICON), 0);
+        }
+        if (large_icon) SendMessageW(hwnd, WM_SETICON, ICON_BIG, (LPARAM)large_icon);
+        if (small_icon) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, (LPARAM)small_icon);
+}
+
+void app_window_release_icons(void)
+{
+        if (large_icon) DestroyIcon(large_icon);
+        if (small_icon) DestroyIcon(small_icon);
+        large_icon = NULL;
+        small_icon = NULL;
+}
+
 void app_window_merge_titlebar(void)
 {
         HWND hwnd = app_window_hwnd();
@@ -191,6 +221,7 @@ void app_window_merge_titlebar(void)
         SetWindowPos(hwnd, NULL, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
                          SWP_FRAMECHANGED);
+        set_window_icons(hwnd);
 }
 
 void app_window_get_client_size(int *width, int *height)

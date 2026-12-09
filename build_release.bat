@@ -1,64 +1,129 @@
 @echo off
-rem Build the Windows assistant, plugin host and four plugins.
-setlocal
-set "OUT=%~f1"
-cd /d "%~dp0"
-set "ROOT=%CD%"
-if not defined OUT set "OUT=%ROOT%\release"
-set "MON=%OUT%\PC_Monitor"
+setlocal EnableExtensions DisableDelayedExpansion
+if /I "%~1"=="/?" goto usage
+if /I "%~1"=="--help" goto usage
+if not "%~2"=="" goto bad_args
 
-call :plugin "M_patch\Activity Monitor" "M_patch\activity" m_activity.dll activity_config.json
-if errorlevel 1 goto fail
-call :plugin "M_patch\Watching Monitor" "M_patch\watching" m_watching.dll watching_config.json
-if errorlevel 1 goto fail
-call :plugin "R_patch\Letter Rain" "R_patch\letter_rain" letter_rain.dll letter_rain_config.json
-if errorlevel 1 goto fail
-call :plugin "R_patch\Coin Rain" "R_patch\coin_rain" coin_rain.dll coin_rain_config.json
-if errorlevel 1 goto fail
-call :build "%ROOT%\PC_Monitor"
-if errorlevel 1 goto fail
-copy /Y "%ROOT%\PC_Monitor\main.exe" "%MON%\main.exe" >nul
-if errorlevel 1 goto fail
-if not exist "%MON%\config.json" (
-    copy /Y "%ROOT%\release\PC_Monitor\config.json" "%MON%\config.json" >nul
-    if errorlevel 1 goto fail
+set "OUT=%~f1"
+if not defined OUT for %%I in ("%~dp0release") do set "OUT=%%~fI"
+set "MON=%OUT%\PC_Monitor"
+where /q cmake.exe
+if errorlevel 1 (
+    >&2 echo [FAIL] cmake.exe was not found. Add CMake and MinGW-w64 to PATH.
+    exit /b 1
 )
-if /I not "%OUT%"=="%ROOT%\release" (
-    if not exist "%OUT%\sdcard\" (
-        xcopy "%ROOT%\release\sdcard\*" "%OUT%\sdcard\" /E /I /Y /Q >nul
-        if errorlevel 1 goto fail
+set "MAKE_EXE=mingw32-make.exe"
+where /q "%MAKE_EXE%"
+if errorlevel 1 (
+    set "MAKE_EXE=make.exe"
+    where /q make.exe
+    if errorlevel 1 (
+        >&2 echo [FAIL] GNU Make was not found. Add MinGW-w64 to PATH.
+        exit /b 1
     )
 )
-call "%ROOT%\PC_Assistant\build.bat" "%OUT%"
-if errorlevel 1 goto fail
+
+pushd "%~dp0"
+if errorlevel 1 exit /b 1
+set "ROOT=%CD%"
+set "STEP=Build plugins"
+call :plugins build
+if not "%ERRORLEVEL%"=="0" goto fail
+set "STEP=Build PC_Monitor"
+call :build "%ROOT%\PC_Monitor"
+if not "%ERRORLEVEL%"=="0" goto fail
+set "STEP=Build PC_Assistant"
+call "%ROOT%\PC_Assistant\build.bat" "%ROOT%\PC_Assistant\release"
+if not "%ERRORLEVEL%"=="0" goto fail
+
+set "STEP=Prepare release directory"
+if not exist "%MON%\." (
+    mkdir "%MON%"
+    if errorlevel 1 goto fail
+)
+set "STEP=Publish plugins"
+call :plugins publish
+if not "%ERRORLEVEL%"=="0" goto fail
+
+set "STEP=Publish PC_Monitor"
+call :copy_file "%ROOT%\PC_Monitor\main.exe" "%MON%\main.exe"
+if not "%ERRORLEVEL%"=="0" goto fail
+call :seed "%ROOT%\release\PC_Monitor\config.json" "%MON%\config.json"
+if not "%ERRORLEVEL%"=="0" goto fail
+set "STEP=Publish PC_Assistant"
+call :copy_file "%ROOT%\PC_Assistant\release\PC_Assistant.exe" "%OUT%\PC_Assistant.exe"
+if not "%ERRORLEVEL%"=="0" goto fail
+set "STEP=Seed release resources"
+call :seed "%ROOT%\release\README.md" "%OUT%\README.md"
+if not "%ERRORLEVEL%"=="0" goto fail
+if exist "%OUT%\sdcard\." goto done
+if /I "%OUT%"=="%ROOT%\release" goto done
+xcopy "%ROOT%\release\sdcard\*" "%OUT%\sdcard" /E /I /Y /Q >nul
+if not "%ERRORLEVEL%"=="0" goto fail
+
+:done
 echo [OK] Release assembled at "%OUT%"
+popd
 exit /b 0
 
+:plugins
+call :plugin "%~1" "M_patch\Activity Monitor" "M_patch\activity" m_activity.dll activity_config.json
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+call :plugin "%~1" "M_patch\Watching Monitor" "M_patch\watching" m_watching.dll watching_config.json
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+call :plugin "%~1" "R_patch\Letter Rain" "R_patch\letter_rain" letter_rain.dll letter_rain_config.json
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+call :plugin "%~1" "R_patch\Coin Rain" "R_patch\coin_rain" coin_rain.dll coin_rain_config.json
+exit /b %ERRORLEVEL%
+
 :plugin
-set "SOURCE=%ROOT%\PC_Patch\%~1"
-set "DEST=%MON%\%~2"
-call :build "%SOURCE%"
-if errorlevel 1 exit /b 1
-if not exist "%DEST%\" (
+set "SOURCE=%ROOT%\PC_Patch\%~2"
+if /I "%~1"=="build" goto build_plugin
+set "DEST=%MON%\%~3"
+if not exist "%DEST%\." (
     mkdir "%DEST%"
     if errorlevel 1 exit /b 1
 )
-copy /Y "%SOURCE%\%~3" "%DEST%\%~3" >nul
-if errorlevel 1 exit /b 1
-if not exist "%DEST%\%~4" (
-    copy /Y "%SOURCE%\%~4" "%DEST%\%~4" >nul
-    if errorlevel 1 exit /b 1
-)
-exit /b 0
+call :copy_file "%SOURCE%\%~4" "%DEST%\%~4"
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+call :seed "%SOURCE%\%~5" "%DEST%\%~5"
+exit /b %ERRORLEVEL%
+
+:build_plugin
+call :build "%SOURCE%"
+exit /b %ERRORLEVEL%
 
 :build
-pushd "%~1"
-if errorlevel 1 exit /b 1
-make SHELL=cmd.exe
+echo [build] "%~1"
+"%MAKE_EXE%" -C "%~1" SHELL=cmd.exe
+exit /b %ERRORLEVEL%
+
+:seed
+if exist "%~2" exit /b 0
+call :copy_file "%~1" "%~2"
+exit /b %ERRORLEVEL%
+
+:copy_file
+if not exist "%~1" (
+    >&2 echo [FAIL] Missing file "%~1".
+    exit /b 1
+)
+if /I "%~f1"=="%~f2" exit /b 0
+copy /Y "%~1" "%~2" >nul
+exit /b %ERRORLEVEL%
+
+:fail
 set "RC=%ERRORLEVEL%"
+>&2 echo [FAIL] %STEP% ^(exit %RC%^).
 popd
 exit /b %RC%
 
-:fail
-echo [FAIL] Build or release assembly failed.
-exit /b 1
+:bad_args
+>&2 echo [FAIL] Expected at most one output directory.
+call :usage
+exit /b 2
+
+:usage
+echo Usage: %~nx0 [output-directory]
+echo Defaults to release. Existing monitor settings, plugin settings and sdcard content are preserved.
+exit /b 0

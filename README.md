@@ -5,16 +5,154 @@
 > - 本项目在开发与 README 编写过程中使用了 AI 辅助。
 > - 上位机图形界面基于 [LCUI](https://github.com/lc-soft/LCUI) 开发。
 
-一个把**插件化设计**带进 ESP32 桌宠的项目：设备端固件由 SD 卡配置驱动，PC 端用 **M/R 插件宿主**识别用户行为并实时下发指令，配套图形化助手完成动画、UI、事件与监控配置。
+一个把**插件化设计**带进 ESP32 桌宠的项目：设备端固件读取 TF 卡或板载 Flash 的资源配置，PC 端用 **M/R 插件宿主**识别用户行为并实时下发指令，配套图形化助手完成动画、UI、事件与监控配置。
 
-- **设备端**：ESP32-S3 N16R8 + ST7789 240×240 + SD 卡，LVGL 8.4
+- **设备端**：ESP32-S3 N16R8 + ST7789 240×240，支持 TF 卡或板载资源，使用 LVGL 8.4
 - **PC 端**：Win32 插件宿主（监控 M / 执行 R）+ LCUI 开发调试助手
 - **核心思路**：设备只管“显示 + 执行指令”，行为识别与响应全部做成可插拔
   的 DLL；改动画/UI 不用重新编译，改行为不用重新烧录
 
 ---
 
-构建验证和实机验收见[项目检查](document/项目检查.md)，功能变更见[更新日志](CHANGELOG.md)。
+[接线与烧录](#快速上手) · [上位机使用说明](PC_Assistant/README.md) · [固件与串口指令](ESP_drive/README.md) · [更新日志](CHANGELOG.md)
+
+构建验证和实机验收见[项目检查](document/项目检查.md)。
+
+Windows 下可以运行 `push_git.bat` 将当前提交推送到两个 GitHub 仓库。先自行提交要发布的文件，再运行脚本。`push_git.bat pre` 只推送到 `yukModule/PlugPet:pre`，`push_git.bat main` 只推送到 `ChlorophyTeio/PlugPet-pre:main`。Git 使用本机登录状态，并按普通推送规则检查远端分支。
+
+## 快速上手
+
+### 1. 开发板和接线
+
+| 手上的开发板 | PlatformIO 环境 | 资源介质 |
+|---|---|---|
+| ESP32-S3 N16R8，16 MB Flash / 8 MB PSRAM | `esp32s3_n16r8` | FAT32 TF 卡，或板载 Flash 的 12 MiB `petdata` |
+| ESP32-WROOM-32，4 MB Flash / 无 PSRAM | `esp32_wroom32` | 板载 Flash 的 2.5 MiB `petdata`，使用轻量示例 |
+
+断电接线。开发板可用 USB 供电，屏幕和卡座按下表取 3.3 V，所有 GND 共地。
+表中的数字是开发板丝印上的 **GPIO 号**。第一次可以只接 USB 验证烧录和串口，再接屏幕、触摸电极和 TF 卡。
+
+#### ST7789 屏幕
+
+适用 **WLK1501SPI-8P、240×240、SPI** 屏幕模块。按模块的丝印逐根接线。
+
+| 屏幕引脚 | ESP32-S3 N16R8 | ESP32-WROOM-32 | 用途 |
+|---|---|---|---|
+| GND | GND | GND | 电源地 |
+| VCC | 3V3 | 3V3 | 模块供电 |
+| SCL / SCK | GPIO12 | GPIO18 | SPI 时钟 |
+| SDA / MOSI | GPIO11 | GPIO23 | SPI 数据 |
+| RES / RST | GPIO8 | GPIO25 | 屏幕复位 |
+| DC | GPIO9 | GPIO22 | 指令与数据选择 |
+| CS | GPIO10 | GPIO21 | SPI 片选，低电平有效 |
+| BL / BLK | GPIO3 | GPIO26 | 背光使能，高电平点亮 |
+
+WLK1501 的接口资料标注为 3.3 V 供电时 U3 不装、J1 短接。J1 是**屏幕模块上的供电选择焊盘**，请先核对手上模块版本和已装的器件，再选供电方式。CS 由表中 GPIO 控制。
+
+#### 触摸电极和 TF 卡
+
+| 触摸电极 | ESP32-S3 N16R8 | ESP32-WROOM-32 |
+|---|---|---|
+| 左 | GPIO4（T4） | GPIO27（T7） |
+| 中 | GPIO5（T5） | GPIO33（T8） |
+| 右 | GPIO6（T6） | GPIO32（T9） |
+
+每个输入接一片独立的电极，例如外壳内侧的铜箔。开机校准时先松手。飞线尽量短，并避开屏幕时钟、SD 时钟与天线。
+
+ESP32-S3 的 TF 卡使用 **4 位 SDMMC**。卡座应引出 CMD 与四条 DAT 信号。
+
+| TF 卡信号 | ESP32-S3 N16R8 |
+|---|---|
+| CLK | GPIO15 |
+| CMD | GPIO16 |
+| DAT0 | GPIO17 |
+| DAT1 | GPIO18 |
+| DAT2 | GPIO21 |
+| DAT3 | GPIO14 |
+| VDD / GND | 3V3 / GND |
+
+CMD 和 DAT0–DAT3 各用约 10 kΩ 上拉到 3V3。卡座已经带上拉时可沿用。
+[Espressif SD 卡上拉说明](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/sd_pullup_requirements.html)
+
+完整的 GPIO 定义见 [board_pins.h](ESP_drive/main/board_pins.h)。
+
+#### USB 转串口
+
+板上有 CH340N、CP210x 等 USB 转串口芯片时，直接用数据线接它对应的 USB 口。DevKitC-1 有两个 USB 口时，使用标注 **UART** 的口。固件运行时通过 **UART0、115200 8N1** 与 PC 通信。
+[ESP32-S3 DevKitC-1 指南](https://docs.espressif.com/projects/esp-dev-kits/en/latest/esp32s3/esp32-s3-devkitc-1/user_guide_v1.1.html)
+
+使用外置 USB 转 TTL 时，选择 **3.3 V 逻辑电平**。开发板单独供电时，适配器只接下表三根线。
+
+| USB 转 TTL | ESP32-S3 N16R8 | ESP32-WROOM-32 |
+|---|---|---|
+| TXD | RX / GPIO44 | RX / GPIO3 |
+| RXD | TX / GPIO43 | TX / GPIO1 |
+| GND | GND | GND |
+
+### 2. Windows 烧录
+
+1. 安装 VS Code 的 **PlatformIO IDE** 扩展，打开仓库里的 `ESP_drive/` 文件夹。
+2. 用数据线连接开发板。在 PlatformIO 终端执行 `pio device list`，记下新增的 COM 口。烧录前关闭占用该端口的监视器、上位机连接或插件宿主。
+3. 在 **Project Tasks** 里展开正确的板型，依次点 **Build → Upload → Monitor**。首次烧录使用 **Upload**，一并写入引导程序和分区表。
+
+也可在 `ESP_drive/` 的 PlatformIO 终端执行。以下以 S3 和 `COM7` 为例，WROOM-32 将环境名改为 `esp32_wroom32`。
+
+```powershell
+pio device list
+pio run -e esp32s3_n16r8
+pio run -e esp32s3_n16r8 -t upload --upload-port COM7
+pio device monitor -e esp32s3_n16r8 --port COM7 --echo --eol LF
+```
+
+- **停在 `Connecting…`**：CH340N 手动下载版可按住 **BOOT**，轻按并松开 **RESET/EN**，再松开 **BOOT**，然后重试 Upload。ESP32-S3 下载时 GPIO46 应悬空或保持低电平。烧完若还停在下载模式，松开 BOOT 后单按 RESET 重启。
+  [Espressif 下载模式说明](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/advanced-topics/boot-mode-selection.html)
+- **没有 COM 口**：在设备管理器确认插拔时是否出现新串口，再排查数据线、USB 口和板载转串口驱动。
+- **编译报 `No module named 'idf_component_manager'`**：按构建日志确认虚拟环境路径，见 [PlatformIO 常见错误](ESP_drive/README.md#windows-首次配置缺少组件管理器)。原生 ESP-IDF 用户可用 [固件目录里的批处理](ESP_drive/README.md#原生-esp-idf)。
+
+### 3. 准备资源并验证设备
+
+- **S3 用 TF 卡**：把 `release/sdcard/` 内的文件和子目录复制到 FAT32 卡根目录，使卡根目录直接包含 `config.txt`、`anim/` 和 `ui/`。断电插卡后再开机。
+- **没有 TF 卡**：启动日志会显示是否挂载了 `petdata`。关闭串口监视器，在仓库根目录打开命令提示符（CMD）同步资源。首次可用 `-Full`。日常省略该参数即可按文件比较 CRC32，传输缺失或变化的文件。
+
+如果之前在上位机重置过工作区，先确认 `release/sdcard/` 里有要同步的配置和素材。测试项目示例可使用完整发布包里的 `sdcard/`。
+
+```bat
+:: ESP32-S3 首次同步示例素材
+utils\DL_SD.bat COM7 -Full
+
+:: WROOM-32 使用轻量触摸示例
+utils\DL_SD.bat COM7 -Source "ESP_drive\examples\wroom32_touch" -Full
+```
+
+同步成功后固件会重读配置，回复 `bk:sdv`。可以在串口终端以 115200 8N1、行尾 LF 逐条输入下列指令，按 Enter 发送。
+
+| 发送 | 预期结果 |
+|---|---|
+| `cn:esp` | 回复 `bk:esp`，确认运行串口可用 |
+| `cn:touch` | 回复 `bk:touch`，可核对三路基线和按下状态 |
+| `sa:0` | 加载 S3 示例配置时播放第 0 组动画 |
+
+如果串口可用、S3 已加载动画且屏幕仍黑，先查 3V3、GND、BL 和 CS 的接线。使用长杜邦线时，可缩短 SPI 走线，或将 `board_pins.h` 的 S3 屏幕时钟从 80 MHz 降到 40 MHz 后重新编译测试。
+
+### 4. 打开 Windows 上位机
+
+1. 打开 [PC_Assistant.exe](release/PC_Assistant.exe)，进入 **工作区 → 加载配置**。应用使用同级的 `sdcard/` 和 `PC_Monitor/`，使用发布包时请保留这两个目录。
+2. 在 **监控助手**填入实际 COM 口，点 **连接ESP32**。串口一次只由一个程序打开，连接前先关闭终端或独立的 `PC_Monitor/main.exe`。
+3. 确认设备能连接后，可在 **动画助手**导入 GIF 并导出资源，在 **触摸事件**或**指令编辑器**编排动作。资源改动可再运行 `DL_SD.bat` 同步。
+
+需要长期运行 M/R 插件时，关闭上位机的串口连接，再在 `release/PC_Monitor/` 下运行：
+
+```bat
+main.exe
+main.exe --plugin-selftest
+main.exe --demo HELLO
+main.exe --demo-watch
+```
+
+`main.exe` 默认自动扫描 COM 口并握手，按 Ctrl+C 退出。`--plugin-selftest`
+可离线检查插件。`--demo HELLO` 和 `--demo-watch` 用于有设备连接时测试字母雨和金币雨。
+
+---
 
 ## 插件化架构
 
@@ -125,101 +263,19 @@ PlugPet/
 │     ├─ anim/                7 组 .espimg 动画
 │     ├─ ui/                  7 个描述型界面（clock / sysinfo / 测试页）
 │     └─ img/  fonts/  sys/   预留图片、LVGL 字体盘、系统文件
-├─ build_release.bat          一键编译 4 个插件 + 宿主并装配
+├─ build_release.bat          构建上位机、宿主和 4 个插件并装配
 ├─ LICENSE                    Apache-2.0
 └─ README.md
 ```
 
 ---
 
-## 快速上手
-
-### 1. 烧录固件
-
-1. 在 VS Code 安装 **PlatformIO IDE** 扩展，用 **打开文件夹**打开 `ESP_drive/`。
-2. 在 PlatformIO 的 **Project Tasks → esp32s3_n16r8** 选择 **Build**。首次编译会下载 ESP-IDF、工具链和 LVGL。
-3. 用 USB 连接开发板，关闭占用 COM 口的上位机或串口工具，选择 **Upload** 烧录，再用 **Monitor** 查看日志（115200）。
-
-也可以在 `ESP_drive/` 的 PlatformIO 终端运行。把 `COM7` 替换成实际端口。
-
-```sh
-pio run
-pio device list
-pio run -t upload --upload-port COM7
-pio device monitor --port COM7
-```
-
-CH340N 板若无法自动进入下载模式，按住 **BOOT**，按一下 **RESET**，松开 **BOOT** 后再上传。原生 ESP-IDF 的编译方式和产物位置见 [固件文档](ESP_drive/README.md#编译--烧录--监视)。
-
-临时使用普通 ESP32-WROOM-32 时，选 **esp32_wroom32**。该环境使用独立 pinout 和轻量资源，接线与测试见 [WROOM-32 说明](ESP_drive/README.md#临时使用-esp32-wroom-32)。
-
-### 2. 准备设备资源
-
-没有 TF 卡时，从 VS Code 用 **Upload** 烧录一次新固件和分区表。设备会挂载板载 Flash 中的 12 MiB 资源分区。重启并关闭串口监视后，在仓库根目录运行：
-
-```bat
-utils\DL_SD.bat COM7 -Full
-```
-
-把 `COM7` 换成 CH340N 的实际端口。首次同步约需 8 分钟，随后设备会重新加载配置。以后更新同一台设备可省略 `-Full`，切换介质或设备后再次使用 `-Full`。
-
-插有可挂载的 FAT32 TF 卡时，固件优先使用 TF 卡。可直接把 `release/sdcard/` 的内容复制到卡根目录：
-
-```
-/config.txt
-/anim/neco_idle/neco_idle_0..9.espimg
-/anim/neco_fly/...
-/ui/clock.txt ...
-```
-
-设备上电读取 `config.txt`；改动后发 `sr` 即可热重载，**无需重新烧录**。
-日常更新推荐选择性热更新（只传 CRC 变化的文件，不清空 SD）：
-
-```bat
-utils\DL_SD.bat COM6
-```
-
-脚本默认以 `release\sdcard\` 为源目录（找不到时回退仓库根 `sdcard\`），
-同步前查询当前设备上各文件的大小和 CRC32，只有缺失或内容不同的文件才会传输。
-`-Full` 跳过比较并重传全部文件。旧固件会执行全量传输。
-
-### 3. 运行 PC_Monitor
-
-发布包里已装配好，直接双击或命令行运行：
-
-```bat
-cd release\PC_Monitor
-main.exe                 :: 常驻运行，Ctrl+C 退出
-main.exe --plugin-selftest
-main.exe --demo HELLO    :: 真机联调：注入按键
-main.exe --demo-watch    :: 真机联调：模拟全屏观影
-```
-
-宿主会自动扫描 COM 口并用 `cn:esp → bk:esp` 握手绑定设备；串口被
-UartAssist 等占用时打印 `cannot open` 但继续运行。
-
-默认行为：
-
-| 识别到的行为 | 启用的 R | 效果 |
-|---|---|---|
-| 连续打字（5 s 内 ≥ 3 键） | `letter_rain` | 屏幕掉落字母 |
-| 全屏播放（播放器/浏览器等） | `coin_rain` | 掉落金色圆形白字金币 |
-
-### 4. 运行 PC_Assistant
-
-```bat
-release\PC_Assistant.exe
-```
-
-首次进入先点 **工作区 → 加载配置**。也可以直接打开 **联调检查**查看
-所需文件和串口状态。助手读写程序目录下的 `sdcard\`，改完再用
-`DL_SD.bat` 同步到设备。
-
-### 5. 从源码构建
+## Windows 从源码构建
 
 ```bat
 :: 编译上位机、宿主及 4 个插件，输出到 release\
 build_release.bat
+build_release.bat "D:\PlugPet 发布"
 
 :: 单独构建 PC_Monitor（从 Git Bash 调用时需显式指定 SHELL）
 cd PC_Monitor
@@ -229,6 +285,9 @@ make SHELL=cmd.exe
 cd PC_Assistant
 build.bat
 ```
+
+发布脚本先构建上位机、宿主和插件，再更新输出目录。已有的插件配置、
+监控配置和 `sdcard` 会保留。各批处理入口用 `--help` 查看参数。
 
 ---
 

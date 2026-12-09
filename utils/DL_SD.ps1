@@ -22,7 +22,9 @@
     powershell -NoProfile -ExecutionPolicy Bypass -File utils\DL_SD.ps1 -Port COM6
 #>
 
+[CmdletBinding()]
 param(
+    [ValidatePattern('^(COM[1-9][0-9]*)?$')]
     [string]$Port = "COM6",
     [string]$Source = "",
     [int]$Baud = 115200,
@@ -32,6 +34,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+if (-not $Port) { $Port = "COM6" }
 
 if (-not $Source) {
     # SD content lives in release\sdcard; keep the old repo-root sdcard as fallback.

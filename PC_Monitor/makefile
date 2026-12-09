@@ -15,12 +15,11 @@ OBJS    := $(patsubst %.cpp,$(OBJDIR)/%.o,$(notdir $(SRCS)))
 
 #================  标志  =====================
 CFLAGS  := -O2 -Wall -g
-INCS    := -I$(INCDIR) -I..\\PC_Patch\\include
+INCS    := -I$(INCDIR) -I../PC_Patch/include
 LIBS    := -luser32 -ladvapi32 -static-libgcc -static-libstdc++
 
 #================  默认目标  =================
 all: $(TARGET)
-	@$(MAKE) clean
 
 #================  链接  =====================
 $(TARGET): $(OBJS)
@@ -28,10 +27,10 @@ $(TARGET): $(OBJS)
 
 #================  编译  =====================
 $(OBJDIR)/%.o: $(SRCDIR)/%.cpp | $(OBJDIR)
-	$(CC) $(CFLAGS) $(INCS) -c $< -o $@
+	$(CC) $(CFLAGS) $(INCS) -MMD -MP -c $< -o $@
 
 $(OBJDIR)/main.o: main.cpp | $(OBJDIR)
-	$(CC) $(CFLAGS) $(INCS) -c $< -o $@
+	$(CC) $(CFLAGS) $(INCS) -MMD -MP -c $< -o $@
 
 $(OBJDIR):
 	@if not exist $(OBJDIR) $(MKDIR) $(OBJDIR)
@@ -43,5 +42,7 @@ run: all
 #================  清理（含目录）  ===========
 clean:
 	@if exist $(OBJDIR) $(RM) $(OBJDIR)
+
+-include $(OBJS:.o=.d)
 
 .PHONY: all clean run

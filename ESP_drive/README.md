@@ -5,15 +5,17 @@
 即可热重载，无需重新烧录。
 
 触发方式：串口命令（后续可由 PC 监控软件转发）；已兼容 PC 端
-`cn esp` → `bk esp\n` 握手，可被现有上位机扫描绑定。
+`cn:esp` → `bk:esp` 握手，可被现有上位机扫描绑定。
+
+屏幕、触摸电极、TF 卡和串口的引脚见 [根目录接线表](../README.md#1-开发板和接线)。
 
 ## 资源目录（TF 卡或板载 Flash）
 
-固件优先挂载 FAT32 TF 卡。没有可挂载的卡时，会使用板载 Flash 的 12 MiB
-`petdata` 分区。两种介质都使用相同的目录和 UART0 同步协议，启动日志会显示实际挂载的介质。
+ESP32-S3 固件优先挂载 FAT32 TF 卡。没有可挂载的卡时，会使用板载 Flash 的
+12 MiB `petdata` 分区。两种介质都使用相同的目录和 UART0 同步协议，启动日志会显示实际挂载的介质。
 
 无卡首次使用时，用 PlatformIO 的 **Upload** 烧录固件和分区表，启动后
-关闭串口监视器，在仓库根目录运行 `utils\DL_SD.bat COM7 -Full`，把 `COM7`
+关闭串口监视器，在仓库根目录运行 `.\utils\DL_SD.bat COM7 -Full`，把 `COM7`
 换成实际端口。首次会自动初始化空白的 `petdata` 分区，已写入的资源断电后保留。
 
 串口同步会查询当前介质中的文件大小和 CRC32，因此换板、换卡或清空 Flash 后仍会识别缺失的文件。
@@ -187,10 +189,10 @@ sa:1,0,0,,2,0,b    播放 2 次后返回 "sa:1 over"，继续播放
 日志。首次编译会自动安装工具链和 LVGL 8.4.0。
 
 ```sh
-pio run                                # 编译
+pio run -e esp32s3_n16r8                           # 编译
 pio device list                        # 查看串口
-pio run -t upload --upload-port COM7   # 把 COM7 换成实际端口
-pio device monitor --port COM7         # 115200
+pio run -e esp32s3_n16r8 -t upload --upload-port COM7  # 把 COM7 换成实际端口
+pio device monitor -e esp32s3_n16r8 --port COM7       # 115200
 ```
 
 - 编译产物位于 `.pio/build/esp32s3_n16r8/`。`firmware.bin` 是应用镜像。首次烧录请使用 **Upload**，它也会写入 bootloader 和分区表。
@@ -237,12 +239,11 @@ WROOM-32 触摸计数比基线下降至少 5% 时判按下，降幅回到 2% 以
 | ST7789 SPI | SCK → GPIO18，MOSI → GPIO23，CS → GPIO21，DC → GPIO22，RST → GPIO25，BL → GPIO26 |
 | 屏幕供电 | GND 共地，VCC 接 3V3 |
 
-WROOM-32 环境使用 2.5 MiB 板载资源分区。关闭串口监视后，可在仓库根目录用下方
-PowerShell 命令上传 `examples/wroom32_touch` 测试配置。这个配置只用文本，
+WROOM-32 环境使用 2.5 MiB 板载资源分区。关闭串口监视后，可在仓库根目录运行下方命令上传 `examples/wroom32_touch` 测试配置。这个配置只用文本，
 适合无 PSRAM 的开发板。完整的 S3 示例资源和大动画需要为 WROOM-32 重新裁剪。
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\utils\DL_SD.ps1 -Port COM7 -Source .\ESP_drive\examples\wroom32_touch -Full
+.\utils\DL_SD.bat COM7 -Source "ESP_drive\examples\wroom32_touch" -Full
 ```
 
 ### 逐路触摸阈值
@@ -267,8 +268,12 @@ middle=7,3
 ```bat
 build.bat
 flash.bat COM7
+flash.bat COM7 115200
 monitor.bat COM7
 ```
+
+没有 `sdkconfig` 时，`build.bat` 初始化 ESP32-S3 配置。已有配置时按配置
+继续增量构建。烧录默认波特率为 `460800`，连接不稳时可用第二个参数调整。
 
 实测（COM6，按功能指令表）：
 

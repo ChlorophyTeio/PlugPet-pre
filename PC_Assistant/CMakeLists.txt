@@ -20,7 +20,7 @@ if(WIN32)
     add_compile_definitions(UNICODE _UNICODE)
 endif()
 
-add_compile_options(
+set(PCASSIST_C_WARNINGS
     -Wall
     -Wextra
     -Wno-unused-parameter
@@ -34,6 +34,7 @@ add_compile_options(
     -Wno-error=implicit-int
     "-D__FUNCTIONW__=L\"(lcui)\""
 )
+add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX>:${PCASSIST_C_WARNINGS}>")
 
 # ---------------------------------------------------------------------------
 # LCUI 头文件目录
@@ -170,6 +171,14 @@ file(GLOB APP_SOURCES CONFIGURE_DEPENDS ${PCASSIST_ROOT}/app/*.c
     ${PCASSIST_ROOT}/app/*.cpp)
 
 add_executable(PC_Assistant ${APP_SOURCES})
+if(WIN32)
+    enable_language(RC)
+    target_sources(PC_Assistant PRIVATE ${PCASSIST_ROOT}/app/plugpet.rc)
+    set_source_files_properties(${PCASSIST_ROOT}/app/plugpet.rc PROPERTIES
+        OBJECT_DEPENDS "${PCASSIST_ROOT}/app/plugpet.ico;${PCASSIST_ROOT}/app/resource.h")
+    target_include_directories(PC_Assistant PRIVATE
+        "$<$<COMPILE_LANGUAGE:RC>:${PCASSIST_ROOT}/app>")
+endif()
 target_include_directories(PC_Assistant PRIVATE
     ${PCASSIST_ROOT}/../PC_Patch/include)
 target_link_libraries(PC_Assistant PRIVATE lcui comdlg32 gdiplus shell32 windowscodecs ole32 miniz)

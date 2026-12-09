@@ -1,15 +1,22 @@
 @echo off
-rem Usage: flash.bat [COM port], defaults to COM6.
-setlocal
-where idf.py >nul 2>&1
-if errorlevel 1 (
-    echo Open an ESP-IDF Command Prompt or run the ESP-IDF export.bat first.
-    exit /b 1
+setlocal EnableExtensions DisableDelayedExpansion
+if /I "%~1"=="/?" goto usage
+if /I "%~1"=="--help" goto usage
+if not "%~3"=="" (
+    >&2 echo [FAIL] Expected a serial port and an optional baud rate.
+    call :usage
+    exit /b 2
 )
-pushd "%~dp0" || exit /b 1
 set "PORT=%~1"
+set "BAUD=%~2"
 if not defined PORT set "PORT=COM6"
-idf.py -p "%PORT%" -b 460800 flash
-set "RESULT=%errorlevel%"
-popd
-exit /b %RESULT%
+if not defined BAUD set "BAUD=460800"
+
+echo [flash] Port "%PORT%", baud "%BAUD%"
+call "%~dp0idf-run.bat" -p "%PORT%" -b "%BAUD%" flash
+exit /b %ERRORLEVEL%
+
+:usage
+echo Usage: %~nx0 [COM-port] [baud]
+echo Defaults: COM6 and 460800.
+exit /b 0

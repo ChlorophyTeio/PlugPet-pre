@@ -40,6 +40,8 @@ build.bat
 release\PC_Assistant.exe
 ```
 
+- Windows EXE 内嵌多尺寸 PlugPet 图标，用于资源管理器、任务栏和独立指令编辑器。资源源文件为 `app/plugpet.ico`。
+- 可用 `build.bat "D:\PlugPet 发布"` 指定输出目录。设定 `CMAKE_BUILD_PARALLEL_LEVEL` 可调整并行任务数。
 - 使用 MinGW Makefiles；`build.bat` 执行
   `cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release`
   与 `cmake --build build -j 8`，成功后把 exe 复制到

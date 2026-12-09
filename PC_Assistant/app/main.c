@@ -32,5 +32,6 @@ int main(int argc, char **argv)
         exit_code = lcui_run();
         app_ui_destroy();
         lcui_destroy();
+        app_window_release_icons();
         return exit_code;
 }

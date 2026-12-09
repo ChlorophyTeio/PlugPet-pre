@@ -9,7 +9,9 @@ release/
   preview/              运行时把 .espimg 转成的 BMP 预览缓存（可随时清空）
 ```
 
-运行根目录的 `build_release.bat` 可重新构建。可传入一个空目录，生成独立的发布副本。
+运行根目录的 `build_release.bat` 可重新构建。传入输出目录可生成独立的发布副本，
+例如 `build_release.bat "D:\PlugPet 发布"`。已有的监控配置、插件配置和 `sdcard`
+会保留。
 
 ## 使用
 
@@ -22,5 +24,12 @@ release/
    **重载**会重新读取配置，**移除**只移除配置段。
 5. 打开 **联调检查**确认资源文件和串口状态，再把 `sdcard\` 内容同步到设备
    （仓库根目录 `utils\DL_SD.bat`，默认 COM6）。
+
+串口工具也可接受完整参数，例如：
+
+```bat
+utils\DL_SD.bat COM7 -Source "D:\桌宠资源" -Full
+utils\UI_scan.bat COM7 0 6 -IntervalMs 1000 -NoPause
+```
 
 > 工具的“重置配置”会删除本目录的 `sdcard\` 并重建基础模板，请确认无重要文件。
