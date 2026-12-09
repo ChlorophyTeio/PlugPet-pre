@@ -180,7 +180,8 @@ utils\DL_SD.bat COM6
 ```
 
 脚本默认以 `release\sdcard\` 为源目录（找不到时回退仓库根 `sdcard\`），
-用 `utils\.dl_sd_manifest.txt` 记录已传输文件，只发送 CRC/大小变化的文件。
+同步前查询当前设备上各文件的大小和 CRC32，只有缺失或内容不同的文件才会传输。
+`-Full` 跳过比较并重传全部文件。旧固件会执行全量传输。
 
 ### 3. 运行 PC_Monitor
 
@@ -217,7 +218,7 @@ release\PC_Assistant.exe
 ### 5. 从源码构建
 
 ```bat
-:: 4 个插件 + 宿主 + 装配
+:: 编译上位机、宿主及 4 个插件，输出到 release\
 build_release.bat
 
 :: 单独构建 PC_Monitor（从 Git Bash 调用时需显式指定 SHELL）

@@ -462,6 +462,8 @@ static ui_widget_t *g_mon_sim_text_widget;
 static ui_widget_t *g_mon_conn_label;
 static ui_widget_t *g_mon_conn_status;
 static toggle_btn_t *g_mon_conn_toggle;
+static ui_widget_t *g_mon_port_input;
+static char g_mon_manual_port[64];
 static int g_mon_auto_tried;
 static char g_mon_wire_sel[MONCFG_NAME_MAX];
 static char g_mon_act_edit[MONCFG_NAME_MAX];
@@ -488,6 +490,7 @@ static bool g_mon_touch_open;
 static uint64_t g_mon_touch_probe;
 
 static void mon_touch_frame(void);
+static void mon_update_conn_ui(void);
 static void mon_runtime_frame(void);
 static void mon_uninstall_key_hook(void);
 
@@ -1466,6 +1469,13 @@ static void on_frame(uint64_t timestamp, void *data)
         event_frame_tick(timestamp);
         ed_frame_tick(timestamp);
         mon_poll_drag();
+        static uint64_t last_serial_check;
+        if (timestamp - last_serial_check >= 1000) {
+                last_serial_check = timestamp;
+                if (!esp_link_check()) {
+                        mon_update_conn_ui();
+                }
+        }
         mon_runtime_frame();
         mon_touch_frame();
         if (g_win_max_icon) {
@@ -8289,26 +8299,35 @@ static void mon_auto_connect(int full_scan)
         }
         MultiByteToWideChar(CP_UTF8, 0, preferred, -1, wpreferred, 64);
 
+        bool connected;
         if (full_scan) {
-                if (esp_link_connect_auto(wpreferred, msg, sizeof(msg))) {
-                        WideCharToMultiByte(CP_UTF8, 0, esp_link_port(), -1,
-                                            actual, 64, NULL, NULL);
-                        mon_save_port(actual);
-                        mon_set_status("ESP32 已连接：%s（cn:esp/bk:esp）。节点仿真的 ml 指令将发送到设备。",
-                                       msg);
+                if (g_mon_port_input) {
+                        read_input_u8(g_mon_port_input, g_mon_manual_port,
+                                      sizeof(g_mon_manual_port));
+                }
+                if (g_mon_manual_port[0]) {
+                        wchar_t port[64];
+                        MultiByteToWideChar(CP_UTF8, 0, g_mon_manual_port, -1, port, 64);
+                        if (!esp_link_valid_com(port)) {
+                                mon_set_status("请输入 COM 口编号，例如 COM45，留空可自动查找。");
+                                return;
+                        }
+                        connected = esp_link_probe(port, msg, sizeof(msg), 1600);
+                } else {
+                        connected = esp_link_connect_auto(wpreferred, msg, sizeof(msg));
+                }
+                if (connected) {
+                        mon_set_status("%s。节点仿真的 ml 指令将发送到设备。", msg);
                 } else {
                         mon_set_status("连接失败：%s", msg);
                 }
         } else {
-                /* 进入页面时先快速尝试上次的 COM 口，失败则等用户点按钮全量扫描。 */
-                if (esp_link_open(wpreferred, msg, sizeof(msg)) &&
-                    esp_link_handshake_ms(msg, sizeof(msg), 600)) {
-                        WideCharToMultiByte(CP_UTF8, 0, esp_link_port(), -1,
-                                            actual, 64, NULL, NULL);
-                        mon_save_port(actual);
-                } else {
-                        esp_link_close();
-                }
+                connected = esp_link_probe(wpreferred, msg, sizeof(msg), 600);
+        }
+        if (connected) {
+                WideCharToMultiByte(CP_UTF8, 0, esp_link_port(), -1,
+                                    actual, 64, NULL, NULL);
+                mon_save_port(actual);
         }
         mon_update_conn_ui();
 }
@@ -8675,6 +8694,11 @@ static void mon_refresh_inspector(void)
         if (g_mon_inspector == NULL) {
                 return;
         }
+        if (g_mon_port_input) {
+                read_input_u8(g_mon_port_input, g_mon_manual_port,
+                              sizeof(g_mon_manual_port));
+                g_mon_port_input = NULL;
+        }
         ui_widget_empty(g_mon_inspector);
         g_mon_action_count = 0;
         g_mon_toggle_count = 0;
@@ -8700,9 +8724,11 @@ static void mon_refresh_inspector(void)
         g_mon_conn_status = make_text("未连接", "10px", "fg-subtle", 0);
         st(g_mon_conn_status, "white-space", "nowrap");
         ui_widget_append(row, g_mon_conn_status);
-        mon_add_wrapped(g_mon_inspector,
-                        "顶部「连接ESP32」用 cn:esp 自动扫描 COM 口并握手；连接后插件运行产生的 ml 指令会实时发送到设备。",
-                        "10px", "fg-subtle");
+        g_mon_port_input = make_text_input(g_mon_manual_port, "100%", "COM 口 · 留空自动查找");
+        st(g_mon_port_input, "height", "29px");
+        st(g_mon_port_input, "font-size", "12px");
+        st(g_mon_port_input, "margin-top", "4px");
+        ui_widget_append(g_mon_inspector, g_mon_port_input);
         mon_update_conn_ui();
 
         title = make_text("全局设置", "16px", "fg-title", 1);
@@ -9275,7 +9301,12 @@ static void show_touch_sample(touch_view_t view, const esp_touch_sample_t *sampl
         static const char *names[ESP_TOUCH_CHANNELS] = { "左触摸", "中触摸", "右触摸" };
         char text[128];
 
-        if (view == TOUCH_LIVE) {
+        if (view == TOUCH_LIVE && sample->per_channel) {
+                snprintf(text, sizeof(text), "按下/松开 · 左 %d/%d%% · 中 %d/%d%% · 右 %d/%d%%",
+                         sample->channels[0].press_pct, sample->channels[0].release_pct,
+                         sample->channels[1].press_pct, sample->channels[1].release_pct,
+                         sample->channels[2].press_pct, sample->channels[2].release_pct);
+        } else if (view == TOUCH_LIVE) {
                 snprintf(text, sizeof(text), "实时 · 按下 ≥%d%% · 松开 <%d%%",
                          sample->press_pct, sample->release_pct);
         } else {
@@ -9307,7 +9338,7 @@ static void show_touch_sample(touch_view_t view, const esp_touch_sample_t *sampl
                 set_paint(card->badge, pressed ? "fill-good" : "fill-raised");
                 if (calibrated) {
                         snprintf(text, sizeof(text), "变化 %+.1f%%", delta);
-                        bar = delta * 50.0 / sample->press_pct;
+                        bar = delta * 50.0 / channel->press_pct;
                         if (bar < 0) bar = 0;
                         if (bar > 100) bar = 100;
                 } else {
@@ -9371,7 +9402,9 @@ static void mon_touch_frame(void)
                 /* An old device can print a help screen for an unknown query. */
                 uint64_t interval = view == TOUCH_NO_REPLY ? 2500 : 250;
                 if (now - last_request >= interval) {
-                        esp_link_send_line("cn:touch");
+                        bool extended = sample->per_channel ||
+                            (!sample->received_ms && now - g_mon_touch_probe < 750);
+                        esp_link_send_line(extended ? "cn:touch,channels" : "cn:touch");
                         last_request = now;
                 }
         } else {

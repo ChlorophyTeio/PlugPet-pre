@@ -26,7 +26,7 @@ PC_Assistant/
   third_party/             freetype / expat / miniz
   style/左边栏按钮样式.css  左侧按钮的参考样式
   CMakeLists.txt
-  build.bat                配置 + 编译，并复制到 ..\test\E_Ass
+  build.bat                配置 + 编译，并复制到 ..\release
   release/PC_Assistant.exe
 ```
 
@@ -43,8 +43,8 @@ release\PC_Assistant.exe
 - 使用 MinGW Makefiles；`build.bat` 执行
   `cmake -S . -B build -G "MinGW Makefiles" -DCMAKE_BUILD_TYPE=Release`
   与 `cmake --build build -j 8`，成功后把 exe 复制到
-  `..\test\E_Ass\PC_Assistant.exe`。
-- 发布目录 `test\E_Ass\`：`PC_Assistant.exe` + `sdcard\`（工作副本）+
+  `..\release\PC_Assistant.exe`。
+- 发布目录 `release\`：`PC_Assistant.exe` + `sdcard\`（工作副本）+
   `pcassistant.ini`（上次选择路径）。工具始终读写本目录的 `sdcard\`。
 - 产物为 Windows GUI 程序（无控制台窗口）。
 
@@ -162,9 +162,9 @@ release\PC_Assistant.exe
 
 ### 监控助手配置（M/R 图形化）
 
-进入页面时自动读取 `test\E_Ass\PC_Monitor\config.json`、各插件目录下的
+进入页面时自动读取 `release\PC_Monitor\config.json`、各插件目录下的
 `<name>_config.json` 和 DLL 的 `plugin_api`（ABI v4 manifest）。
-`test\E_Ass\PC_Monitor` 由根目录 `build_release.bat` 与 `test\E_Mon` 同步。
+根目录 `build_release.bat` 将助手、宿主和插件装配到 `release\`。
 
 - **M 节点**：一个“模式输出”口，右侧圆形端口；节点体显示可输出的模式，
   已连接时显示 `→ 目标 R`。
@@ -210,10 +210,9 @@ release\PC_Assistant.exe
   面板每 250 ms 更新左、中、右电极的 GPIO、原始计数、滤波计数、开机基线、变化百分比和按下状态。
   百分比使用滤波计数，并按固件判定触摸的方向计算，细线表示按下阈值。显示值是传感器计数，单位不是 pF。
   关闭面板或离开监控助手会停止请求。
-- **ESP32 真实测试**：顶部「连接ESP32」按钮用 **cn 协议自动连接**：
-  先试上次/默认 COM 口，再按 COM1..COM32 扫描；每个口发送 `cn:esp`，
-  收到 `bk:esp` 即连接（不要求手动输入串口）。进入页面首次会自动尝试
-  上次/默认口。连接成功显示“已连接 COMx”，按钮变为「断开ESP32」。
+- **ESP32 真实测试**。在右侧端口框填写 `COM45` 等串口号，再点击顶部「连接ESP32」。
+  留空时先试记忆的端口，然后枚举 Windows 当前注册的 COM 口。发送 `cn:esp` 并收到
+  `bk:esp` 后显示已连接。逐路阈值可在固件的 `config.txt` 内通过 `[touch]` 设置。
   - 串口 115200 8N1，禁用 DTR/RTS（不触发 CH343 复位）。
   - 运行日志中会显示设备回传（`[ESP] ...`），`等待串口` 用它做匹配。
 

@@ -1,12 +1,15 @@
-# test\E_Ass — PC_Assistant 发布目录
+# PlugPet Windows 发布目录
 
 ```
-E_Ass/
+release/
   PC_Assistant.exe      由 PC_Assistant\build.bat 生成并复制
+  PC_Monitor/           插件宿主、配置和四个 DLL
   pcassistant.ini       上次文件选择目录（自动生成，可删除）
   sdcard/               工具读写的工作副本（config.txt + anim/img/ui/fonts/sys）
   preview/              运行时把 .espimg 转成的 BMP 预览缓存（可随时清空）
 ```
+
+运行根目录的 `build_release.bat` 可重新构建。可传入一个空目录，生成独立的发布副本。
 
 ## 使用
 

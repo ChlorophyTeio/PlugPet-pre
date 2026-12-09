@@ -45,6 +45,10 @@ int esp_link_handshake_ms(char *msg, size_t msg_cap, int total_ms);
  * 触摸应答由连接层缓存，普通串口消费者继续读取其它应答。 */
 int esp_link_read_line(char *buf, size_t cap, int timeout_ms);
 
+int esp_link_valid_com(const wchar_t *name);
+int esp_link_probe(const wchar_t *port, char *msg, size_t msg_cap, int timeout_ms);
+int esp_link_check(void);
+
 enum { ESP_TOUCH_CHANNELS = 3 };
 
 typedef struct {
@@ -53,6 +57,8 @@ typedef struct {
         uint32_t filtered;
         uint32_t baseline;
         int pressed;
+        int press_pct;
+        int release_pct;
 } esp_touch_channel_t;
 
 typedef struct {
@@ -60,6 +66,7 @@ typedef struct {
         int press_pct;
         int release_pct;
         int direction;
+        int per_channel;
         esp_touch_channel_t channels[ESP_TOUCH_CHANNELS];
 } esp_touch_sample_t;
 

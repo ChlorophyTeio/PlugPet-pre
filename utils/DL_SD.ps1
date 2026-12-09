@@ -3,18 +3,17 @@
   ------------------------------------------------------------------
   Flow:
     cn:esp -> bk:esp   bind port
-    cn:sdr -> bk:vsd   device stops playback, releases caches, KEEPS existing files
+    cn:sdr -> bk:vsd,crc   pause playback and prepare storage
+    fc:<rel> -> fc:<size>,<crc32hex> or fc:missing
     md:<rel>  -> md:ok create directory (source sdcard\ folder)
     fw:<rel>,<size>,<crc32hex>
-              -> fw:go device opens the file; host then writes <size> raw bytes
-              -> fw:ok device verified CRC and closed the file (fw:err = retry)
-    cn:sdd -> bk:sdv   device exits update mode and reloads config.txt
+              -> fw:go device opens a staging file; host then writes <size> raw bytes
+              -> fw:ok device verified CRC and committed the file (fw:err = retry)
+    cn:sdd -> bk:sdv or bk:sdconfigerr after reloading config.txt
 
-  Only files whose content (size + CRC32) differs from the local manifest
-  (utils\.dl_sd_manifest.txt, written after each successful upload) are sent.
-  Files not sent are left untouched.
-  Use -Full for the first sync after changing devices or storage.
-  (Files deleted locally are NOT removed from the device.)
+  The device checks file size and CRC on its mounted storage before skipping
+  unchanged files. -Full sends every file. Older firmware also gets every file.
+  Existing device files that are absent from the source are left in place.
 
   Source defaults to <repo>\release\sdcard (fallback: <repo>\sdcard).
   Override with -Source <dir>.
@@ -28,7 +27,7 @@ param(
     [string]$Source = "",
     [int]$Baud = 115200,
     [int]$ChunkSize = 4096,
-    [string]$Manifest = "",
+    [string]$Manifest = "", # Accepted for compatibility with older scripts
     [switch]$Full
 )
 
@@ -55,8 +54,11 @@ if (-not (Test-Path -LiteralPath $Source -PathType Container)) {
     exit 2
 }
 $root = (Resolve-Path -LiteralPath $Source).Path.TrimEnd('\', '/')
-if (-not $Manifest) {
-    $Manifest = Join-Path $PSScriptRoot ".dl_sd_manifest.txt"
+if ($Manifest) {
+    Write-Verbose "Local manifests are no longer used."
+}
+if ($ChunkSize -lt 1 -or $Baud -lt 1) {
+    throw "ChunkSize and Baud must be positive."
 }
 
 $script:sp = $null
@@ -93,101 +95,37 @@ function Send-Line([string]$line) {
     $script:sp.BaseStream.Flush()
 }
 
-# Search the RX stream for $token (ESP logs are interleaved with replies).
-function Wait-Token([string]$token, [int]$timeoutSec) {
-    $deadline = [DateTime]::Now.AddSeconds($timeoutSec)
-    while ($true) {
-        $idx = $script:rx.IndexOf($token)
-        if ($idx -ge 0) {
-            $script:rx = $script:rx.Substring($idx + $token.Length)
-            return $true
+# Match whole reply lines. Firmware logs may repeat the same token.
+function Wait-Reply([string]$pattern, [int]$timeoutSec) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    while ($clock.Elapsed.TotalSeconds -lt $timeoutSec) {
+        $script:rx += $script:sp.ReadExisting()
+        while (($idx = $script:rx.IndexOf("`n")) -ge 0) {
+            $line = $script:rx.Substring(0, $idx).TrimEnd("`r")
+            $script:rx = $script:rx.Substring($idx + 1)
+            if ($line -cmatch $pattern) { return $line }
         }
-        if ([DateTime]::Now -ge $deadline) {
-            return $false
-        }
-        if ($script:sp.BytesToRead -gt 0) {
-            $script:rx += $script:sp.ReadExisting()
-        } else {
-            Start-Sleep -Milliseconds 15
-        }
-        if ($script:rx.Length -gt 262144) {
-            $script:rx = $script:rx.Substring($script:rx.Length - 65536)
-        }
+        if ($script:rx.Length -gt 4096) { $script:rx = "" }
+        Start-Sleep -Milliseconds 15
     }
+    return $null
 }
 
 function Get-RelPath([string]$full, [string]$base) {
     return $full.Substring($base.Length).TrimStart('\', '/').Replace('\', '/')
 }
 
-# Manifest: line = "<crc32hex> <size> <relative/path>"
-function Read-Manifest([string]$path) {
-    $map = @{}
-    if (-not (Test-Path -LiteralPath $path)) {
-        return $map
-    }
-    foreach ($line in (Get-Content -LiteralPath $path -Encoding ASCII)) {
-        if ($line.Trim() -eq "" -or $line.StartsWith("#")) { continue }
-        $parts = $line -split ' ', 3
-        if ($parts.Count -eq 3) {
-            $map[$parts[2]] = @{ Crc = $parts[0].ToLower(); Size = [long]$parts[1] }
-        }
-    }
-    return $map
-}
-
-function Write-Manifest($map, [string]$path) {
-    $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add("# ESP_desk DL_SD manifest v1: <crc32hex> <size> <relative/path>")
-    foreach ($k in ($map.Keys | Sort-Object)) {
-        $lines.Add(("{0} {1} {2}" -f $map[$k].Crc, $map[$k].Size, $k))
-    }
-    [IO.File]::WriteAllLines($path, $lines, (New-Object Text.ASCIIEncoding))
-}
-
-# ---- 1. scan local files and decide what to send ------------------------
-$manifestMap = @{}
-if (-not $Full) {
-    $manifestMap = Read-Manifest $Manifest
-}
-
 $dirs = @(Get-ChildItem -LiteralPath $root -Recurse -Directory)
 $files = @(Get-ChildItem -LiteralPath $root -Recurse -File)
-$localSet = @{}
-$toSend = New-Object System.Collections.Generic.List[object]
-$unchanged = 0
-
-foreach ($f in $files) {
-    $rel = Get-RelPath $f.FullName $root
-    $localSet[$rel] = $true
-    $bytes = [IO.File]::ReadAllBytes($f.FullName)
-    $crc = [Crc32]::Compute($bytes).ToString("x8")
-    $entry = $manifestMap[$rel]
-    if ($entry -and $entry.Crc -eq $crc -and
-        $entry.Size -eq [long]$bytes.Length) {
-        $unchanged++
-        continue
+foreach ($entry in ($dirs + $files)) {
+    $rel = Get-RelPath $entry.FullName $root
+    if ($rel -cmatch '[^ -~]|[:,]' -or $rel.Length -ge 152 -or
+        $rel -match '[. ](/|$)|\.\.|^ppsync\.(new|bak|txn)(/|$)') {
+        throw "Unsupported device resource path: $rel"
     }
-    $toSend.Add([pscustomobject]@{
-        Rel = $rel; Bytes = $bytes; Crc = $crc; Size = [long]$bytes.Length
-    })
 }
-$removed = @($manifestMap.Keys | Where-Object { -not $localSet.ContainsKey($_) })
-
-$sendBytes = 0
-foreach ($item in $toSend) { $sendBytes += $item.Size }
 
 Write-Host ("[DL_SD] source: {0}" -f $root)
-Write-Host ("[DL_SD] changed={0} unchanged={1} removed-locally={2}, {3:N0} B to send" -f `
-    $toSend.Count, $unchanged, $removed.Count, $sendBytes) -ForegroundColor Cyan
-if ($removed.Count -gt 0) {
-    Write-Host "[DL_SD] note: files removed locally stay on the device (no delete command)." -ForegroundColor Yellow
-}
-
-if ($toSend.Count -eq 0) {
-    Write-Host "[DL_SD] already up to date, nothing to send." -ForegroundColor Green
-    exit 0
-}
 
 try {
     $serial = New-Object System.IO.Ports.SerialPort $Port, $Baud, "None", 8, "One"
@@ -207,45 +145,58 @@ try {
 
 $exitCode = 0
 try {
-    # ---- 2. bind -------------------------------------------------------
     $bound = $false
     for ($i = 0; $i -lt 20; $i++) {
         Send-Line "cn:esp"
-        if (Wait-Token "bk:esp" 1) { $bound = $true; break }
+        if (Wait-Reply '^bk:esp$' 1) { $bound = $true; break }
     }
     if (-not $bound) {
         throw "no bk:esp reply on $Port (port busy or firmware not running?)"
     }
     Write-Host "[DL_SD] bound to $Port"
 
-    # ---- 3. prepare ----------------------------------------------------
     Send-Line "cn:sdr"
-    if (-not (Wait-Token "bk:vsd" 40)) {
-        throw "device did not reply bk:vsd (check the resource storage mount)"
+    $ready = Wait-Reply '^bk:(vsd(?:,crc)?|err)$' 40
+    if (-not $ready -or $ready -eq "bk:err") {
+        throw "device could not prepare resource storage"
     }
-    Write-Host ("[DL_SD] device ready (bk:vsd, selective), sending {0} file(s)..." -f `
-        $toSend.Count)
+    $supportsCrc = $ready -eq "bk:vsd,crc"
+    if (-not $supportsCrc) {
+        Write-Host "[DL_SD] older firmware: sending all files; config reload status may be unavailable." -ForegroundColor Yellow
+    }
 
     foreach ($d in $dirs) {
         $rel = Get-RelPath $d.FullName $root
         Send-Line "md:$rel"
-        if (-not (Wait-Token "md:ok" 5)) {
+        if ((Wait-Reply '^md:(ok|err)$' 5) -ne "md:ok") {
             throw "mkdir failed on device: $rel"
         }
     }
 
-    # ---- 4. transfer changed files -------------------------------------
     $sw = [Diagnostics.Stopwatch]::StartNew()
-    $done = 0
+    $sent = 0
     $sentBytes = 0
-    foreach ($item in $toSend) {
-        $done++
-        $bytes = $item.Bytes
-        Send-Line ("fw:{0},{1},{2}" -f $item.Rel, $item.Size, $item.Crc)
-        if (-not (Wait-Token "fw:go" 10)) {
-            throw "device refused file: $($item.Rel)"
+    $unchanged = 0
+    foreach ($file in $files) {
+        $rel = Get-RelPath $file.FullName $root
+        $bytes = [IO.File]::ReadAllBytes($file.FullName)
+        $crc = [Crc32]::Compute($bytes).ToString("x8")
+        if ($supportsCrc -and -not $Full) {
+            Send-Line "fc:$rel"
+            $checksum = Wait-Reply '^fc:(missing|err|[0-9]+,[0-9a-f]{8})$' 20
+            if (-not $checksum -or $checksum -eq "fc:err") {
+                throw "could not read device checksum: $rel"
+            }
+            if ($checksum -eq ("fc:{0},{1}" -f $bytes.Length, $crc)) {
+                $unchanged++
+                continue
+            }
         }
 
+        Send-Line ("fw:{0},{1},{2}" -f $rel, $bytes.Length, $crc)
+        if ((Wait-Reply '^fw:(go|err)$' 10) -ne "fw:go") {
+            throw "device refused file: $rel"
+        }
         $off = 0
         while ($off -lt $bytes.Length) {
             $n = [Math]::Min($ChunkSize, $bytes.Length - $off)
@@ -253,37 +204,30 @@ try {
             $off += $n
         }
         $serial.BaseStream.Flush()
-
-        if (-not (Wait-Token "fw:ok" 60)) {
-            throw "no fw:ok for $($item.Rel) (transfer aborted on device; CRC or timeout)"
+        if ((Wait-Reply '^fw:(ok|err)$' 60) -ne "fw:ok") {
+            throw "device could not commit file: $rel"
         }
-        # Only record files the device confirmed (CRC verified)
-        $manifestMap[$item.Rel] = @{ Crc = $item.Crc; Size = $item.Size }
-        $sentBytes += $item.Size
-        $pct = if ($sendBytes -gt 0) { 100.0 * $sentBytes / $sendBytes } else { 100 }
-        Write-Host ("[{0,3}/{1}] {2}  ({3:N0} B)  {4,5:N1}%" -f `
-            $done, $toSend.Count, $item.Rel, $item.Size, $pct)
+        $sent++
+        $sentBytes += $bytes.Length
+        Write-Host ("[{0,3}/{1}] {2}  ({3:N0} B)" -f ($sent + $unchanged), $files.Count, $rel, $bytes.Length)
     }
 
-    # ---- 5. finish (device reloads config) -----------------------------
     Send-Line "cn:sdd"
-    if (-not (Wait-Token "bk:sdv" 60)) {
-        throw "device did not reply bk:sdv (config reload failed?)"
+    $result = Wait-Reply '^bk:(sdv|sdconfigerr|err)$' 60
+    if ($result -eq "bk:sdconfigerr") {
+        throw "files transferred, but the device could not load config.txt"
     }
-    $sw.Stop()
+    if ($result -ne "bk:sdv") {
+        throw "device did not confirm configuration reload"
+    }
     $secs = [Math]::Max($sw.Elapsed.TotalSeconds, 0.001)
-    $msg = "[DL_SD] done: {0} file(s), {1:N0} B in {2:N1}s ({3:N1} KB/s), unchanged={4}" -f `
-        $toSend.Count, $sentBytes, $secs, ($sentBytes / 1024 / $secs), $unchanged
+    $msg = "[DL_SD] done: {0} file(s), {1:N0} B in {2:N1}s, device verified unchanged={3}" -f `
+        $sent, $sentBytes, $secs, $unchanged
     Write-Host $msg -ForegroundColor Green
 } catch {
     Write-Host "[DL_SD] ERROR: $($_.Exception.Message)" -ForegroundColor Red
-    Write-Host ("[DL_SD] resource sync may be incomplete. Re-run (selective will resume); " +
-                "if the port is stuck, press RESET.") -ForegroundColor Yellow
     $exitCode = 1
 } finally {
-    try { $serial.Close() } catch { }
-    # Persist progress for confirmed files (also after errors)
-    try { Write-Manifest $manifestMap $Manifest } catch { }
+    $serial.Dispose()
 }
-
 exit $exitCode

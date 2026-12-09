@@ -18,8 +18,8 @@
  *   ul:<class>,<num>   卸载资源；ul:all 卸载全部非常驻资源
  *   cn:ram     查询 PSRAM 占用，应答 "bk:ram,<百分比>"
  *   cn:esp     握手，应答 "bk:esp"（兼容旧写法 "cn esp" -> "bk esp"）
- *   cn:sdr     SD 热更新准备（选择性）：停播、释放缓存、**保留 SD 文件**，应答 "bk:vsd"
- *   cn:sdd     SD 热更新结束：退出更新模式、重载 config，应答 "bk:sdv"
+ *   cn:sdr     SD 热更新准备（选择性）：停播、释放缓存、**保留 SD 文件**，应答 "bk:vsd,crc"
+ *   cn:sdd     SD 热更新结束：退出更新模式、重载 config，应答 "bk:sdv" 或 "bk:sdconfigerr"
  *   fw:<相对路径>,<字节数>   热更新期间接收文件；设备回 "fw:go" 后主机发原始
  *              字节，写完回 "fw:ok"（失败 "fw:err"）
  *   md:<相对目录>            热更新期间创建目录，回 "md:ok"/"md:err"
@@ -214,6 +214,27 @@ enum {
 #endif
 #define TOUCH_DEBOUNCE       4     /* 中值滤波后连续 4 次（约 80ms）确认 */
 #define TOUCH_MEDIAN         5     /* 5 点中值滤波，去掉单次尖峰噪声 */
+
+typedef struct {
+    uint8_t press;
+    uint8_t release;
+} touch_threshold_t;
+
+#define TOUCH_DEFAULT {TOUCH_ACTIVE_PCT, TOUCH_RELEASE_PCT}
+static const touch_threshold_t s_touch_defaults[EVT_BTN_COUNT] = {
+    TOUCH_DEFAULT, TOUCH_DEFAULT, TOUCH_DEFAULT,
+};
+static touch_threshold_t s_touch_thresholds[EVT_BTN_COUNT] = {
+    TOUCH_DEFAULT, TOUCH_DEFAULT, TOUCH_DEFAULT,
+};
+static portMUX_TYPE s_touch_lock = portMUX_INITIALIZER_UNLOCKED;
+
+static void touch_set_thresholds(const touch_threshold_t thresholds[EVT_BTN_COUNT])
+{
+    portENTER_CRITICAL(&s_touch_lock);
+    memcpy(s_touch_thresholds, thresholds, sizeof(s_touch_thresholds));
+    portEXIT_CRITICAL(&s_touch_lock);
+}
 
 /* 描述型 UI（[ui:X] dir=ui/clock.txt） */
 #define SYS_UI_MAX_PARTS      24     /* 单个 UI 最多控件数 */
@@ -489,7 +510,7 @@ static bool s_play_back;
 static bool s_play_reported;
 
 static bool s_uart_ready;
-static volatile bool s_sd_updating;     /* 热更新模式：只接受 fw:/md:/cn:sdd */
+static volatile bool s_sd_updating;     /* 热更新模式：接收 fw:/md:/fc: */
 
 /* LVGL */
 static lv_disp_t *s_lv_disp;
@@ -527,7 +548,8 @@ static int s_rtc_label_count;
 
 /* 前向声明 */
 static bool sd_mount(void);
-static void system_reload(void);
+static bool system_reload(void);
+static bool sd_update_recover(void);
 static void anim_frame_path(const anim_cfg_t *a, int frame, char *out, size_t out_size);
 static void anim_cache_release(int idx);
 static void anim_cache_release_all(void);
@@ -873,6 +895,7 @@ static bool sd_mount_locked(void)
         err = sd_mount_once(20000);
     }
     if (err == ESP_OK) {
+        sd_update_recover();
         s_sd_mounted = true;
         ESP_LOGI(TAG, "SD mounted at %s", SD_MOUNT_POINT);
         sdmmc_card_print_info(stdout, s_sd_card);
@@ -883,6 +906,7 @@ static bool sd_mount_locked(void)
 #endif
     esp_err_t flash_err = resource_flash_mount(SD_MOUNT_POINT);
     if (flash_err == ESP_OK) {
+        sd_update_recover();
         s_sd_mounted = true;
         ESP_LOGI(TAG, "Internal Flash (petdata) mounted at %s", SD_MOUNT_POINT);
         return true;
@@ -2668,6 +2692,7 @@ enum {
     SEC_IMG,
     SEC_UI,
     SEC_EVENT,
+    SEC_TOUCH,
 };
 
 static const char *const s_event_keys[EVT_COUNT] = {
@@ -2876,6 +2901,9 @@ static bool sys_config_load(void)
 
     memset(&s_cfg, 0, sizeof(s_cfg));
 
+    touch_threshold_t thresholds[EVT_BTN_COUNT];
+    memcpy(thresholds, s_touch_defaults, sizeof(thresholds));
+    bool has_section = false;
     int section = SEC_NONE;
     int anim_idx = -1;
     int img_idx = -1;
@@ -2909,6 +2937,8 @@ static bool sys_config_load(void)
                 section = SEC_ALWAYS;
             } else if (ascii_ieq(sec, "event")) {
                 section = SEC_EVENT;
+            } else if (ascii_ieq(sec, "touch")) {
+                section = SEC_TOUCH;
             } else if (ascii_ieq_n(sec, "anim:", 5)) {
                 long idx = parse_int_or(sec + 5, -1);
                 if (idx >= 0 && idx < SYS_MAX_ANIMS) {
@@ -2941,6 +2971,7 @@ static bool sys_config_load(void)
             } else {
                 ESP_LOGW(TAG, "unknown section [%s]", sec);
             }
+            has_section |= section != SEC_NONE;
             continue;
         }
 
@@ -3038,6 +3069,26 @@ static bool sys_config_load(void)
                     u->lv = lv;
                 }
             }
+        } else if (section == SEC_TOUCH) {
+            const char *keys[EVT_BTN_COUNT] = {"left", "middle", "right"};
+            for (int i = 0; i < EVT_BTN_COUNT; i++) {
+                if (!ascii_ieq(key, keys[i])) {
+                    continue;
+                }
+                char *comma = strchr(val, ',');
+                long press, release;
+                if (comma != NULL) {
+                    *comma++ = '\0';
+                }
+                if (comma != NULL && parse_long_dec(trim_ws(val), &press) &&
+                    parse_long_dec(trim_ws(comma), &release) &&
+                    release >= 1 && press > release && press <= 100) {
+                    thresholds[i] = (touch_threshold_t){press, release};
+                } else {
+                    ESP_LOGW(TAG, "[touch] %s expects 1 <= release < press <= 100", key);
+                }
+                break;
+            }
         } else if (section == SEC_EVENT) {
             int id = event_id_by_key(key);
             if (id < 0) {
@@ -3047,7 +3098,12 @@ static bool sys_config_load(void)
             }
         }
     }
+    bool read_ok = !ferror(fp);
     fclose(fp);
+    if (!read_ok || !has_section) {
+        ESP_LOGE(TAG, "config unreadable or missing a recognized section");
+        return false;
+    }
 
     for (int i = 0; i < SYS_MAX_ANIMS; i++) {
         anim_cfg_t *a = &s_cfg.anims[i];
@@ -3139,6 +3195,7 @@ static bool sys_config_load(void)
     }
     s_cfg.always_count = kept;
 
+    touch_set_thresholds(thresholds);
     s_cfg.loaded = true;
     ESP_LOGI(TAG, "config loaded: %d anim(s), %d img(s), %d ui(s), bg=0x%06lX, "
              "mirror=%s, always=%d",
@@ -4467,12 +4524,141 @@ static bool sd_update_rel_valid(const char *rel)
     if (strstr(rel, "..") != NULL) {
         return false;
     }
+    const char *end = rel + strcspn(rel, "/");
+    if (end - rel == 10 && ascii_ieq_n(rel, "ppsync.", 7) &&
+        (ascii_ieq_n(rel + 7, "new", 3) || ascii_ieq_n(rel + 7, "bak", 3) ||
+         ascii_ieq_n(rel + 7, "txn", 3))) {
+        return false;
+    }
     for (const char *p = rel; *p != '\0'; p++) {
-        if (*p == '\\' || *p == ':' || (unsigned char)*p < 0x20) {
+        if (*p == '\\' || *p == ':' || *p == ',' || (unsigned char)*p < 0x20 ||
+            ((*p == '.' || *p == ' ') && (p[1] == '/' || p[1] == '\0'))) {
             return false;
         }
     }
     return true;
+}
+
+/* Only one file is transferred at a time. Keep the journal and staging
+ * files on the same FAT volume as the destination. */
+#define SYNC_NEW SD_MOUNT_POINT "/ppsync.new"
+#define SYNC_BAK SD_MOUNT_POINT "/ppsync.bak"
+#define SYNC_TXN SD_MOUNT_POINT "/ppsync.txn"
+
+static bool sd_update_remove(const char *path)
+{
+    return unlink(path) == 0 || errno == ENOENT;
+}
+
+static bool sd_update_close(FILE *fp)
+{
+    bool synced = fflush(fp) == 0 && fsync(fileno(fp)) == 0;
+    return fclose(fp) == 0 && synced;
+}
+
+static bool sd_update_recover(void)
+{
+    struct stat st;
+    bool has_backup = stat(SYNC_BAK, &st) == 0;
+    if (!has_backup && errno != ENOENT) {
+        return false;
+    }
+    if (has_backup) {
+        char rel[SYS_PATH_MAX];
+        FILE *fp = fopen(SYNC_TXN, "rb");
+        size_t len = fp != NULL ? fread(rel, 1, sizeof(rel), fp) : 0;
+        bool valid = fp != NULL && !ferror(fp) && len > 1 &&
+                     len < sizeof(rel) && rel[len - 1] == '\n';
+        if (fp != NULL) {
+            fclose(fp);
+        }
+        if (valid) {
+            rel[len - 1] = '\0';
+            valid = strlen(rel) == len - 1 && sd_update_rel_valid(rel);
+        }
+        if (!valid) {
+            ESP_LOGE(TAG, "Resource update recovery: invalid journal; backup retained");
+            return false;
+        }
+
+        char path[SYS_PATH_MAX + 16];
+        snprintf(path, sizeof(path), SD_MOUNT_POINT "/%s", rel);
+        if (stat(path, &st) == 0) {
+            if (!S_ISREG(st.st_mode) || !sd_update_remove(SYNC_BAK)) {
+                return false;
+            }
+        } else if (errno != ENOENT || rename(SYNC_BAK, path) != 0) {
+            ESP_LOGE(TAG, "Resource update recovery: could not restore %s", rel);
+            return false;
+        }
+    }
+    return sd_update_remove(SYNC_NEW) && sd_update_remove(SYNC_TXN);
+}
+
+static bool sd_update_commit(const char *path, const char *rel)
+{
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        return errno == ENOENT && rename(SYNC_NEW, path) == 0;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        return false;
+    }
+
+    FILE *journal = fopen(SYNC_TXN, "wb");
+    if (journal == NULL) {
+        return false;
+    }
+    bool wrote_path = fprintf(journal, "%s\n", rel) > 0;
+    if (!sd_update_close(journal) || !wrote_path || rename(path, SYNC_BAK) != 0) {
+        return false;
+    }
+    return rename(SYNC_NEW, path) == 0;
+}
+
+/* fc:<path> returns the checksum of the file on the mounted volume. */
+static void sd_update_fingerprint(char *arg)
+{
+    char *rel = trim_ws(arg);
+    char path[SYS_PATH_MAX + 16];
+    struct stat st;
+    normalize_rel_path(rel);
+    if (!sd_update_rel_valid(rel)) {
+        sd_reply("fc:err\n");
+        return;
+    }
+    snprintf(path, sizeof(path), SD_MOUNT_POINT "/%s", rel);
+    if (stat(path, &st) != 0) {
+        sd_reply(errno == ENOENT ? "fc:missing\n" : "fc:err\n");
+        return;
+    }
+    if (!S_ISREG(st.st_mode) || st.st_size > SD_UPDATE_FILE_MAX) {
+        sd_reply("fc:err\n");
+        return;
+    }
+    FILE *fp = fopen(path, "rb");
+    if (fp == NULL) {
+        sd_reply("fc:err\n");
+        return;
+    }
+
+    uint8_t buf[1024];
+    uint32_t crc = 0xFFFFFFFFu;
+    size_t total = 0;
+    size_t count;
+    while ((count = fread(buf, 1, sizeof(buf), fp)) != 0) {
+        crc = img_crc32_update(crc, buf, count);
+        total += count;
+    }
+    bool ok = !ferror(fp) && total == (size_t)st.st_size;
+    fclose(fp);
+    if (!ok) {
+        sd_reply("fc:err\n");
+        return;
+    }
+    char reply[48];
+    snprintf(reply, sizeof(reply), "fc:%zu,%08x\n", total, (unsigned)~crc);
+    sd_reply(reply);
 }
 
 /* mkdir -p（rel 为相对路径，已通过校验） */
@@ -4603,9 +4789,13 @@ static void sd_update_receive(char *arg)
         sd_reply("fw:err\n");
         return;
     }
-    FILE *fp = fopen(path, "wb");
+    if (!sd_update_recover()) {
+        sd_reply("fw:err\n");
+        return;
+    }
+    FILE *fp = fopen(SYNC_NEW, "wb");
     if (fp == NULL) {
-        ESP_LOGE(TAG, "SD update: open %s failed: %s", path, strerror(errno));
+        ESP_LOGE(TAG, "SD update: open staging file failed: %s", strerror(errno));
         sd_reply("fw:err\n");
         return;
     }
@@ -4695,7 +4885,7 @@ static void sd_update_rx_run(const uint8_t *pre, size_t pre_len)
             ok = false;
         }
     }
-    if (fclose(rx->fp) != 0) {
+    if (!sd_update_close(rx->fp)) {
         ok = false;
     }
     rx->fp = NULL;
@@ -4709,6 +4899,13 @@ static void sd_update_rx_run(const uint8_t *pre, size_t pre_len)
         }
     }
     if (ok) {
+        ok = sd_update_commit(rx->path, rx->rel);
+    }
+    if (!sd_update_recover()) {
+        ESP_LOGE(TAG, "SD update: replacement recovery pending");
+        ok = false;
+    }
+    if (ok) {
         ESP_LOGI(TAG, "SD update: %s ok (%ld B, %u ms)", rx->rel, rx->size,
                  (unsigned)(anim_now_ms() - t0));
         sd_reply("fw:ok\n");
@@ -4719,17 +4916,22 @@ static void sd_update_rx_run(const uint8_t *pre, size_t pre_len)
 }
 
 /*
- * cn:sdr：停止播放、释放资源，回 bk:vsd。
+ * cn:sdr：停止播放、释放资源，回 bk:vsd,crc。
  * 选择性更新：**保留 SD 上已有文件**，只覆盖主机随后发送的文件。
  */
 static void sd_update_begin(void)
 {
     if (s_sd_updating) {
-        ESP_LOGW(TAG, "SD hot update already active");
+        sd_reply("bk:vsd,crc\n");
         return;
     }
     if (!sd_mount()) {
         ESP_LOGE(TAG, "Resource update: storage not mounted");
+        sd_reply("bk:err\n");
+        return;
+    }
+
+    if (!sd_update_recover()) {
         sd_reply("bk:err\n");
         return;
     }
@@ -4752,10 +4954,10 @@ static void sd_update_begin(void)
 
     s_sd_updating = true;
     ESP_LOGI(TAG, "SD hot update: ready for files (selective)");
-    sd_reply("bk:vsd\n");
+    sd_reply("bk:vsd,crc\n");
 }
 
-/* cn:sdd：退出热更新、重载配置，回 bk:sdv */
+/* cn:sdd：退出热更新并回报配置加载结果 */
 static void sd_update_end(void)
 {
     if (!s_sd_updating) {
@@ -4765,13 +4967,12 @@ static void sd_update_end(void)
     }
     s_sd_updating = false;
     ESP_LOGI(TAG, "SD hot update: files received, reloading config");
-    system_reload();
-    sd_reply("bk:sdv\n");
+    sd_reply(system_reload() ? "bk:sdv\n" : "bk:sdconfigerr\n");
 }
 
 /* ============================ 系统动作 ============================ */
 
-static void system_reload(void)
+static bool system_reload(void)
 {
     anim_job_abort(false);
     anim_stop_playing(true);
@@ -4781,6 +4982,7 @@ static void system_reload(void)
     ui_delete_dynamic();
 
     if (!sys_config_load()) {
+        touch_set_thresholds(s_touch_defaults);
         ESP_LOGE(TAG, "config not loaded; showing background only");
         memset(&s_cfg, 0, sizeof(s_cfg));
         s_cfg.loaded = false;
@@ -4793,7 +4995,7 @@ static void system_reload(void)
             ui_refresh();
         }
         print_config_list();
-        return;
+        return false;
     }
 
     /* 屏幕硬镜像（ST7789 MADCTL）；sr 后按新配置重新应用 */
@@ -4813,13 +5015,15 @@ static void system_reload(void)
     lv_fs_selftest();
     ui_debug_stats();
     print_config_list();
+    return true;
 }
 
 static void sys_cmd_apply(const sys_cmd_t *cmd)
 {
-    /* 热更新期间 SD 内容正在被替换：只处理结束/查看类指令 */
+    /* Hot update permits a resumed session, completion, and status queries. */
     if (s_sd_updating && cmd->type != SYS_CMD_SD_END &&
-        cmd->type != SYS_CMD_LIST && cmd->type != SYS_CMD_RAM) {
+        cmd->type != SYS_CMD_SD_BEGIN && cmd->type != SYS_CMD_LIST &&
+        cmd->type != SYS_CMD_RAM) {
         ESP_LOGW(TAG, "SD hot update in progress; command ignored");
         return;
     }
@@ -5052,7 +5256,6 @@ typedef struct {
     bool pressed;
 } touch_sample_t;
 
-static portMUX_TYPE s_touch_lock = portMUX_INITIALIZER_UNLOCKED;
 static touch_sample_t s_touch_snapshot[EVT_BTN_COUNT];
 
 #if CONFIG_IDF_TARGET_ESP32
@@ -5062,13 +5265,15 @@ static touch_sample_t s_touch_snapshot[EVT_BTN_COUNT];
 #endif
 
 /* One reply for all three electrodes. Serialize outside the critical section. */
-static void touch_report(void)
+static void touch_report(bool include_thresholds)
 {
     touch_sample_t snapshot[EVT_BTN_COUNT];
     char reply[192];
+    touch_threshold_t thresholds[EVT_BTN_COUNT];
 
     portENTER_CRITICAL(&s_touch_lock);
     memcpy(snapshot, s_touch_snapshot, sizeof(snapshot));
+    memcpy(thresholds, s_touch_thresholds, sizeof(thresholds));
     portEXIT_CRITICAL(&s_touch_lock);
 
     int used = snprintf(reply, sizeof(reply), "bk:touch,%d,%d,%d",
@@ -5083,6 +5288,16 @@ static void touch_report(void)
             return;
         }
         used += n;
+    }
+    if (include_thresholds) {
+        for (int i = 0; i < EVT_BTN_COUNT; i++) {
+            int n = snprintf(reply + used, sizeof(reply) - used, ",%u,%u",
+                             thresholds[i].press, thresholds[i].release);
+            if (n < 0 || n >= (int)sizeof(reply) - used - 1) {
+                return;
+            }
+            used += n;
+        }
     }
     reply[used++] = '\n';
     uart_write_bytes(UART_INPUT_PORT, reply, used);
@@ -5149,6 +5364,10 @@ static void touch_task(void *arg)
     }
 
     while (true) {
+        touch_threshold_t thresholds[EVT_BTN_COUNT];
+        portENTER_CRITICAL(&s_touch_lock);
+        memcpy(thresholds, s_touch_thresholds, sizeof(thresholds));
+        portEXIT_CRITICAL(&s_touch_lock);
         for (int i = 0; i < EVT_BTN_COUNT; i++) {
             uint32_t raw = 0;
             uint32_t med;
@@ -5169,9 +5388,9 @@ static void touch_task(void *arg)
                 continue;
             }
             pct = ((int64_t)med - b) * TOUCH_DIRECTION * 100;
-            if (pct >= (int64_t)b * TOUCH_ACTIVE_PCT) {
+            if (pct >= (int64_t)b * thresholds[i].press) {
                 if (db[i] < TOUCH_DEBOUNCE) db[i]++;
-            } else if (pct < (int64_t)b * TOUCH_RELEASE_PCT) {
+            } else if (pct < (int64_t)b * thresholds[i].release) {
                 if (db[i] > -TOUCH_DEBOUNCE) db[i]--;
             }
             if (!pressed[i] && db[i] >= TOUCH_DEBOUNCE) {
@@ -5247,7 +5466,8 @@ static void print_help(void)
     printf("pl:anim,<n> | pl:img,<n> | pl:ui,<n>       preload resource\n");
     printf("ul:anim,<n> | ul:img,<n> | ul:ui,<n> | ul:all   unload (incl. ml)\n");
     printf("cn:ram -> bk:ram,<pct> | cn:esp -> bk:esp | cn:touch -> touch readings\n");
-    printf("cn:sdr -> bk:vsd (selective, keep files) | cn:sdd -> bk:sdv\n");
+    printf("cn:sdr -> bk:vsd,crc | fc:<path> -> fc:<size>,<crc>\n");
+    printf("cn:sdd -> bk:sdv or bk:sdconfigerr\n");
     printf("  fw:<relpath>,<size>[,crc32] (pc sends bytes) | md:<reldir>\n");
     printf("su:<idx>[,<lv>] show UI (lv 0=below anim / 1=above)\n");
     printf("ef:1,rtc / ef:0,rtc RTC refresh\n");
@@ -5469,13 +5689,16 @@ static void handle_line(char *line)
     }
 
     /* 热更新文件传输（仅 cn:sdr 之后有效；fw: 会转入原始字节接收） */
-    if (ascii_ieq_n(s, "fw:", 3) || ascii_ieq_n(s, "md:", 3)) {
+    if (ascii_ieq_n(s, "fw:", 3) || ascii_ieq_n(s, "md:", 3) ||
+        ascii_ieq_n(s, "fc:", 3)) {
         if (!s_sd_updating) {
             ESP_LOGW(TAG, "%.3s ignored: SD hot update not active", s);
             return;
         }
         if (ascii_ieq_n(s, "fw:", 3)) {
             sd_update_receive(s + 3);
+        } else if (ascii_ieq_n(s, "fc:", 3)) {
+            sd_update_fingerprint(s + 3);
         } else {
             sd_update_mkdir(s + 3);
         }
@@ -5497,8 +5720,8 @@ static void handle_line(char *line)
             ESP_LOGI(TAG, "cmd: cn:ram");
             return;
         }
-        if (ascii_ieq(arg, "touch")) {
-            touch_report();
+        if (ascii_ieq(arg, "touch") || ascii_ieq(arg, "touch,channels")) {
+            touch_report(ascii_ieq(arg, "touch,channels"));
             return;
         }
         if (ascii_ieq(arg, "sdr")) {

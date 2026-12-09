@@ -1,79 +1,64 @@
 @echo off
-rem Build PC_Monitor + M/R plugins and assemble the release in test\E_Mon.
-rem Layout: M_patch/<name>/ and R_patch/<name>/ each hold the DLL + <name>_config.json.
+rem Build the Windows assistant, plugin host and four plugins.
 setlocal
-set "SHELL=cmd.exe"
+set "OUT=%~f1"
 cd /d "%~dp0"
+set "ROOT=%CD%"
+if not defined OUT set "OUT=%ROOT%\release"
+set "MON=%OUT%\PC_Monitor"
 
-echo [1/5] build M plugin (Activity Monitor)...
-pushd "PC_Patch\M_patch\Activity Monitor"
-make SHELL=cmd.exe
+call :plugin "M_patch\Activity Monitor" "M_patch\activity" m_activity.dll activity_config.json
 if errorlevel 1 goto fail
-popd
-
-echo [2/5] build M plugin (Watching Monitor)...
-pushd "PC_Patch\M_patch\Watching Monitor"
-make SHELL=cmd.exe
+call :plugin "M_patch\Watching Monitor" "M_patch\watching" m_watching.dll watching_config.json
 if errorlevel 1 goto fail
-popd
-
-echo [3/5] build R plugin (Letter Rain)...
-pushd "PC_Patch\R_patch\Letter Rain"
-make SHELL=cmd.exe
+call :plugin "R_patch\Letter Rain" "R_patch\letter_rain" letter_rain.dll letter_rain_config.json
 if errorlevel 1 goto fail
-popd
-
-echo [4/5] build R plugin (Coin Rain)...
-pushd "PC_Patch\R_patch\Coin Rain"
-make SHELL=cmd.exe
+call :plugin "R_patch\Coin Rain" "R_patch\coin_rain" coin_rain.dll coin_rain_config.json
 if errorlevel 1 goto fail
-popd
-
-echo [5/5] build PC_Monitor...
-pushd "PC_Monitor"
-make SHELL=cmd.exe
+call :build "%ROOT%\PC_Monitor"
 if errorlevel 1 goto fail
-popd
-
-if not exist "test\E_Mon\M_patch\activity" mkdir "test\E_Mon\M_patch\activity"
-if not exist "test\E_Mon\M_patch\watching" mkdir "test\E_Mon\M_patch\watching"
-if not exist "test\E_Mon\R_patch\letter_rain" mkdir "test\E_Mon\R_patch\letter_rain"
-if not exist "test\E_Mon\R_patch\coin_rain" mkdir "test\E_Mon\R_patch\coin_rain"
-
-copy /Y "PC_Monitor\main.exe" "test\E_Mon\main.exe" >nul
-copy /Y "PC_Patch\M_patch\Activity Monitor\m_activity.dll" "test\E_Mon\M_patch\activity\m_activity.dll" >nul
-copy /Y "PC_Patch\M_patch\Watching Monitor\m_watching.dll" "test\E_Mon\M_patch\watching\m_watching.dll" >nul
-copy /Y "PC_Patch\R_patch\Letter Rain\letter_rain.dll" "test\E_Mon\R_patch\letter_rain\letter_rain.dll" >nul
-copy /Y "PC_Patch\R_patch\Coin Rain\coin_rain.dll" "test\E_Mon\R_patch\coin_rain\coin_rain.dll" >nul
-
-rem 首次装配时复制配置模板；已存在则保留用户修改
-if not exist "test\E_Mon\M_patch\activity\activity_config.json" copy "PC_Patch\M_patch\Activity Monitor\activity_config.json" "test\E_Mon\M_patch\activity\activity_config.json" >nul
-if not exist "test\E_Mon\M_patch\watching\watching_config.json" copy "PC_Patch\M_patch\Watching Monitor\watching_config.json" "test\E_Mon\M_patch\watching\watching_config.json" >nul
-if not exist "test\E_Mon\R_patch\letter_rain\letter_rain_config.json" copy "PC_Patch\R_patch\Letter Rain\letter_rain_config.json" "test\E_Mon\R_patch\letter_rain\letter_rain_config.json" >nul
-if not exist "test\E_Mon\R_patch\coin_rain\coin_rain_config.json" copy "PC_Patch\R_patch\Coin Rain\coin_rain_config.json" "test\E_Mon\R_patch\coin_rain\coin_rain_config.json" >nul
-
-rem PC_Assistant 的监控助手配置也读取 test\E_Ass\PC_Monitor；同步 exe/DLL
-if exist "test\E_Ass" (
-    if not exist "test\E_Ass\PC_Monitor\M_patch\activity" mkdir "test\E_Ass\PC_Monitor\M_patch\activity"
-    if not exist "test\E_Ass\PC_Monitor\M_patch\watching" mkdir "test\E_Ass\PC_Monitor\M_patch\watching"
-    if not exist "test\E_Ass\PC_Monitor\R_patch\letter_rain" mkdir "test\E_Ass\PC_Monitor\R_patch\letter_rain"
-    if not exist "test\E_Ass\PC_Monitor\R_patch\coin_rain" mkdir "test\E_Ass\PC_Monitor\R_patch\coin_rain"
-    copy /Y "PC_Monitor\main.exe" "test\E_Ass\PC_Monitor\main.exe" >nul
-    copy /Y "PC_Patch\M_patch\Activity Monitor\m_activity.dll" "test\E_Ass\PC_Monitor\M_patch\activity\m_activity.dll" >nul
-    copy /Y "PC_Patch\M_patch\Watching Monitor\m_watching.dll" "test\E_Ass\PC_Monitor\M_patch\watching\m_watching.dll" >nul
-    copy /Y "PC_Patch\R_patch\Letter Rain\letter_rain.dll" "test\E_Ass\PC_Monitor\R_patch\letter_rain\letter_rain.dll" >nul
-    copy /Y "PC_Patch\R_patch\Coin Rain\coin_rain.dll" "test\E_Ass\PC_Monitor\R_patch\coin_rain\coin_rain.dll" >nul
-    if not exist "test\E_Ass\PC_Monitor\config.json" copy "test\E_Mon\config.json" "test\E_Ass\PC_Monitor\config.json" >nul
-    if not exist "test\E_Ass\PC_Monitor\M_patch\activity\activity_config.json" copy "test\E_Mon\M_patch\activity\activity_config.json" "test\E_Ass\PC_Monitor\M_patch\activity\activity_config.json" >nul
-    if not exist "test\E_Ass\PC_Monitor\M_patch\watching\watching_config.json" copy "test\E_Mon\M_patch\watching\watching_config.json" "test\E_Ass\PC_Monitor\M_patch\watching\watching_config.json" >nul
-    if not exist "test\E_Ass\PC_Monitor\R_patch\letter_rain\letter_rain_config.json" copy "test\E_Mon\R_patch\letter_rain\letter_rain_config.json" "test\E_Ass\PC_Monitor\R_patch\letter_rain\letter_rain_config.json" >nul
-    if not exist "test\E_Ass\PC_Monitor\R_patch\coin_rain\coin_rain_config.json" copy "test\E_Mon\R_patch\coin_rain\coin_rain_config.json" "test\E_Ass\PC_Monitor\R_patch\coin_rain\coin_rain_config.json" >nul
+copy /Y "%ROOT%\PC_Monitor\main.exe" "%MON%\main.exe" >nul
+if errorlevel 1 goto fail
+if not exist "%MON%\config.json" (
+    copy /Y "%ROOT%\release\PC_Monitor\config.json" "%MON%\config.json" >nul
+    if errorlevel 1 goto fail
 )
-
-echo.
-echo [OK] release ready: test\E_Mon (mirrored to test\E_Ass\PC_Monitor)
+if /I not "%OUT%"=="%ROOT%\release" (
+    if not exist "%OUT%\sdcard\" (
+        xcopy "%ROOT%\release\sdcard\*" "%OUT%\sdcard\" /E /I /Y /Q >nul
+        if errorlevel 1 goto fail
+    )
+)
+call "%ROOT%\PC_Assistant\build.bat" "%OUT%"
+if errorlevel 1 goto fail
+echo [OK] Release assembled at "%OUT%"
 exit /b 0
 
+:plugin
+set "SOURCE=%ROOT%\PC_Patch\%~1"
+set "DEST=%MON%\%~2"
+call :build "%SOURCE%"
+if errorlevel 1 exit /b 1
+if not exist "%DEST%\" (
+    mkdir "%DEST%"
+    if errorlevel 1 exit /b 1
+)
+copy /Y "%SOURCE%\%~3" "%DEST%\%~3" >nul
+if errorlevel 1 exit /b 1
+if not exist "%DEST%\%~4" (
+    copy /Y "%SOURCE%\%~4" "%DEST%\%~4" >nul
+    if errorlevel 1 exit /b 1
+)
+exit /b 0
+
+:build
+pushd "%~1"
+if errorlevel 1 exit /b 1
+make SHELL=cmd.exe
+set "RC=%ERRORLEVEL%"
+popd
+exit /b %RC%
+
 :fail
-echo [FAIL] build failed
+echo [FAIL] Build or release assembly failed.
 exit /b 1

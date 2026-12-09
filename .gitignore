@@ -47,5 +47,7 @@ CLAUDE.md
 .vscode/
 
 # ---------- PC 侧本地状态 ----------
-# DL_SD 记录“设备上已传输文件”的清单，与具体 SD 卡绑定
+# 旧版 DL_SD 的本地清单
 utils/.dl_sd_manifest.txt
+/release/pcassistant.ini
+/release/preview/

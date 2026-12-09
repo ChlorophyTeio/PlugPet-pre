@@ -1,7 +1,7 @@
 @echo off
 setlocal
 REM PlugPet resource sync over UART (run from cmd.exe).
-REM Selective: only files whose size+CRC changed since the last run are sent.
+REM Selective: skip files whose size and CRC match the connected device.
 REM usage: DL_SD.bat [COMx] [-Full]
 set "PORT=%~1"
 if "%PORT%"=="" set "PORT=COM6"

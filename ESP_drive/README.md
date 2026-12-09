@@ -16,6 +16,10 @@
 关闭串口监视器，在仓库根目录运行 `utils\DL_SD.bat COM7 -Full`，把 `COM7`
 换成实际端口。首次会自动初始化空白的 `petdata` 分区，已写入的资源断电后保留。
 
+串口同步会查询当前介质中的文件大小和 CRC32，因此换板、换卡或清空 Flash 后仍会识别缺失的文件。
+固件会先暂存并校验每个文件，再通过备份和事务记录替换旧文件。空间需能同时容纳旧文件和本次暂存的单个文件。
+同步结束时，配置可加载才返回 `bk:sdv`。读取失败或未识别到配置段时返回 `bk:sdconfigerr`。
+
 用 TF 卡时，可以把仓库的 `release/sdcard/` 内容复制到卡根目录。两种介质的文件布局如下。
 
 ```
@@ -240,6 +244,20 @@ PowerShell 命令上传 `examples/wroom32_touch` 测试配置。这个配置只�
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\utils\DL_SD.ps1 -Port COM7 -Source .\ESP_drive\examples\wroom32_touch -Full
 ```
+
+### 逐路触摸阈值
+
+默认值为 WROOM-32 按下 5%、松开 2%，S3 按下 15%、松开 5%。在资源目录的
+`config.txt` 中可按需覆盖某一路。每行依次填写按下百分比和松开百分比，要求
+`1 ≤ 松开 < 按下 ≤ 100`。例如，左路沿用 5% / 2%，中路调成 7% / 3%。
+
+```ini
+[touch]
+left=5,2
+middle=7,3
+```
+
+省略的通道使用板型默认值。同步配置后，在 Windows 上位机的「触摸监控」查看三路实际阈值。
 
 ### 原生 ESP-IDF
 

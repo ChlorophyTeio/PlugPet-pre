@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static HANDLE s_port = INVALID_HANDLE_VALUE;
@@ -116,6 +117,22 @@ static int receive_touch_reply(const char *line)
                 channel->baseline = baseline;
                 line += used;
         }
+        int extended = *line != '\0';
+        for (int i = 0; i < ESP_TOUCH_CHANNELS; i++) {
+                esp_touch_channel_t *channel = &sample.channels[i];
+                channel->press_pct = sample.press_pct;
+                channel->release_pct = sample.release_pct;
+                if (extended) {
+                        if (sscanf(line, ",%d,%d%n", &channel->press_pct,
+                                   &channel->release_pct, &used) != 2 ||
+                            channel->release_pct < 1 || channel->press_pct > 100 ||
+                            channel->press_pct <= channel->release_pct) {
+                                return 1;
+                        }
+                        line += used;
+                }
+        }
+        sample.per_channel = extended;
         if (*line == '\0') {
                 sample.received_ms = GetTickCount64();
                 s_touch_sample = sample;
@@ -327,36 +344,75 @@ int esp_link_handshake(char *msg, size_t msg_cap)
         return esp_link_handshake_ms(msg, msg_cap, 1600);
 }
 
+int esp_link_valid_com(const wchar_t *name)
+{
+        if (_wcsnicmp(name, L"COM", 3) != 0 ||
+            name[3] < L'1' || name[3] > L'9') {
+                return 0;
+        }
+        size_t digits = wcsspn(name + 3, L"0123456789");
+        return digits <= 9 && name[3 + digits] == L'\0';
+}
+
+int esp_link_probe(const wchar_t *port, char *msg, size_t msg_cap, int timeout_ms)
+{
+        if (esp_link_open(port, msg, msg_cap) &&
+            esp_link_handshake_ms(msg, msg_cap, timeout_ms)) {
+                return 1;
+        }
+        esp_link_close();
+        return 0;
+}
+
+int esp_link_check(void)
+{
+        COMSTAT status;
+        DWORD errors;
+        if (!esp_link_is_open() || ClearCommError(s_port, &errors, &status)) {
+                return 1;
+        }
+        esp_link_close();
+        return 0;
+}
+
 int esp_link_connect_auto(const wchar_t *preferred, char *msg, size_t msg_cap)
 {
-        wchar_t port[32];
-        int i;
-        char err[128];
+        if (preferred && esp_link_valid_com(preferred) &&
+            esp_link_probe(preferred, msg, msg_cap, 600)) {
+                return 1;
+        }
 
-        if (msg && msg_cap) msg[0] = '\0';
-        if (preferred && preferred[0]) {
-                if (esp_link_open(preferred, err, sizeof(err)) &&
-                    esp_link_handshake_ms(msg, msg_cap, 500)) {
-                        return 1;
+        DWORD capacity = 4096;
+        wchar_t *ports = NULL;
+        for (; capacity <= 65536; capacity *= 2) {
+                ports = malloc(capacity * sizeof(*ports));
+                if (!ports) {
+                        break;
                 }
-                esp_link_close();
+                if (QueryDosDeviceW(NULL, ports, capacity)) {
+                        break;
+                }
+                DWORD error = GetLastError();
+                free(ports);
+                ports = NULL;
+                if (error != ERROR_INSUFFICIENT_BUFFER) {
+                        break;
+                }
         }
-        for (i = 1; i <= 32; i++) {
-                swprintf(port, 32, L"COM%d", i);
-                if (preferred && wcscmp(port, preferred) == 0) {
-                        continue;
+        int found = 0;
+        if (ports) {
+                for (const wchar_t *port = ports; *port; port += wcslen(port) + 1) {
+                        if (esp_link_valid_com(port) &&
+                            (!preferred || _wcsicmp(port, preferred) != 0) &&
+                            esp_link_probe(port, msg, msg_cap, 600)) {
+                                found = 1;
+                                break;
+                        }
                 }
-                if (!esp_link_open(port, err, sizeof(err))) {
-                        continue;
-                }
-                if (esp_link_handshake_ms(msg, msg_cap, 450)) {
-                        return 1;
-                }
-                esp_link_close();
+                free(ports);
         }
-        if (msg && msg_cap) {
-                snprintf(msg, msg_cap,
-                         "未找到 ESP32（已尝试 COM1..COM32，cn:esp 无响应）");
+        if (!found && msg && msg_cap) {
+                snprintf(msg, msg_cap, "未发现响应的 ESP32，可手动输入 COM 口后重试");
         }
-        return 0;
+        return found;
 }

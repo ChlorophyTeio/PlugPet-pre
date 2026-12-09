@@ -11,7 +11,7 @@ Win32 控制台程序：全局键盘监听 + 串口绑定 + **M/R 插件宿主**
   `bindings` 绑定的 R 插件；然后进入该 M 插件的 `cooldown_ms`（默认 10s）
   冷却。冷却期间不分析、不切换，已启用的 R 继续执行。
 
-发布版位于 `../test/E_Mon/`，由根目录 `build_release.bat` 装配。
+发布版位于 `../release/PC_Monitor/`，由根目录 `build_release.bat` 装配。
 
 ## 结构
 
@@ -58,7 +58,7 @@ main.exe --demo-watch       :: 真机联调：强制全屏观影 → Coin Rain
 
 ```bat
 cd ..
-build_release.bat           :: 编译 4 个插件 + 宿主并复制到 test\E_Mon
+build_release.bat           :: 装配助手、宿主和 4 个插件到 release\
 ```
 
 ## config.json
