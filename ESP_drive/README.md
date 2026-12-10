@@ -118,8 +118,8 @@ h=24
 | `help` / `?` | 命令帮助 |
 
 触摸应答是 `bk:touch,<按下阈值%>,<松开阈值%>,<方向>,...`。后续按左、中、右顺序
-各返回一组 `GPIO,原始计数,中值滤波计数,开机基线,按下状态`。方向为 WROOM-32 的
-`-1` 或 S3 的 `1`，按下状态为 `0` 或 `1`，基线为 `0` 表示尚无有效校准。
+各返回一组 `GPIO,原始计数,中值滤波计数,开机基线,按下状态`。方向为 `1`，表示触摸时
+计数上升。按下状态为 `0` 或 `1`，基线为 `0` 表示尚无有效校准。
 
 `sa` 字段：
 
@@ -202,7 +202,7 @@ pio device monitor -e esp32s3_n16r8 --port COM7       # 115200
 ```
 
 - 编译产物位于 `.pio/build/esp32s3_n16r8/`。`firmware.bin` 是应用镜像。首次烧录请使用 **Upload**，它也会写入 bootloader 和分区表。
-- `platformio.ini` 固定 espressif32 6.11.0 和 ESP-IDF 5.4.2。`boards/plugpet_n16r8.json` 定义 16 MB Flash，`sdkconfig.defaults` 启用 Octal PSRAM。引脚集中在 `main/board_pins.h`。
+- `platformio.ini` 固定 espressif32 6.11.0 和 ESP-IDF 5.4.2。`boards/plugpet_n16r8.json` 定义 16 MB Flash，`sdkconfig.defaults.esp32s3` 启用 Octal PSRAM。引脚集中在 `main/board_pins.h`。
 - CH340N 板若上传停在 `Connecting…`，先关闭串口监视，再按住 BOOT、按一下 RESET、松开 BOOT 后上传。烧录完成后若未自动重启，再按一下 RESET。
 
 #### Windows 首次配置缺少组件管理器
@@ -220,51 +220,19 @@ $idfPython = "$env:USERPROFILE\.platformio\penv\.espidf-5.4.2\Scripts\python.exe
 `Could NOT find Git` 是单独的警告。可在 Windows 终端用 `git --version` 检查
 Git 是否在 PATH 中。安装 Git 或改完 PATH 后，完全退出并重开 VS Code。
 
-### 临时使用 ESP32-WROOM-32
-
-按常见的 **4 MB Flash、无 PSRAM** 的 WROOM-32 开发板配置。在 PlatformIO
-明确选择 **Project Tasks → esp32_wroom32 → Upload**。命令行也可指定环境，
-将 `COM7` 换成实际端口。
-
-```sh
-pio run -e esp32_wroom32 -t upload --upload-port COM7
-pio device monitor -e esp32_wroom32 --port COM7
-```
-
-切换环境后，如果底部工具栏弹出 `Cannot read properties of undefined (reading 'id')`，
-可运行上面的命令并显式指定环境和 COM 口。在 VS Code 命令面板执行
-**Developer: Reload Window** 可重新加载扩展任务。
-
-UART0 仍用开发板的 USB 串口，115200。可先只接三个电极，开机校准时松手，
-串口日志会打印各通道的基线和 `DOWN`/`UP`。接了屏幕也可用随附配置显示触摸状态。
-WROOM-32 触摸计数比基线下降至少 5% 时判按下，降幅回到 2% 以下时判松开。
-
-| 外设 | 接线 |
-|---|---|
-| 左、中、右触摸电极 | GPIO27（T7）、GPIO33（T8）、GPIO32（T9） |
-| ST7789 SPI | SCK → GPIO18，MOSI → GPIO23，CS → GPIO21，DC → GPIO22，RST → GPIO25，BL → GPIO26 |
-| 屏幕供电 | GND 共地，VCC 接 3V3 |
-
-WROOM-32 环境使用 2.5 MiB 板载资源分区。关闭串口监视后，可在仓库根目录运行下方命令上传 `examples/wroom32_touch` 测试配置。这个配置只用文本，
-适合无 PSRAM 的开发板。完整的 S3 示例资源和大动画需要为 WROOM-32 重新裁剪。
-
-```powershell
-.\utils\DL_SD.bat COM7 -Source "ESP_drive\examples\wroom32_touch" -Full
-```
-
 ### 逐路触摸阈值
 
-默认值为 WROOM-32 按下 5%、松开 2%，S3 按下 15%、松开 5%。在资源目录的
+默认按下阈值为 15%，松开阈值为 5%。在资源目录的
 `config.txt` 中可按需覆盖某一路。每行依次填写按下百分比和松开百分比，要求
-`1 ≤ 松开 < 按下 ≤ 100`。例如，左路沿用 5% / 2%，中路调成 7% / 3%。
+`1 ≤ 松开 < 按下 ≤ 100`。下例把左路调到 12% / 4%，中路调到 18% / 6%。
 
 ```ini
 [touch]
-left=5,2
-middle=7,3
+left=12,4
+middle=18,6
 ```
 
-省略的通道使用板型默认值。同步配置后，在 Windows 上位机的「触摸监控」查看三路实际阈值。
+省略的通道使用默认值。同步配置后，在 Windows 上位机的「触摸监控」查看三路实际阈值。
 
 ### 原生 ESP-IDF
 

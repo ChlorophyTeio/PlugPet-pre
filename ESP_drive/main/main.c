@@ -127,7 +127,7 @@ static const char *TAG = "sys";
 #define LCD_HOST            SPI2_HOST
 #define LCD_H_RES           240
 #define LCD_V_RES           240
-#define LCD_DRAW_PIXELS     (LCD_H_RES * LCD_DRAW_LINES)
+#define LCD_DRAW_PIXELS     (LCD_H_RES * LCD_V_RES)
 #define LCD_INVERT_COLOR    1
 #define LCD_RGB_ELEMENT_ORDER   LCD_RGB_ELEMENT_ORDER_RGB
 #define LCD_X_GAP           0
@@ -156,15 +156,9 @@ static const char *TAG = "sys";
 #define SYS_MAX_CACHED_FRAMES 64
 #define MIRROR_MODE_COUNT     4   /* bit0=x, bit1=y */
 #define SYS_MAX_ALWAYS        32  /* [always] 最多条目数 */
-#if CONFIG_IDF_TARGET_ESP32
-#define IMG_MAX_DATA_SIZE     (32u * 1024)
-#define SYS_ANIM_CACHE_MAX    (48u * 1024)
-#define IMAGE_MEMORY_CAPS     (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
-#else
 #define IMG_MAX_DATA_SIZE     (4u * 1024 * 1024)
 #define SYS_ANIM_CACHE_MAX    (6u * 1024 * 1024)
 #define IMAGE_MEMORY_CAPS     (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
-#endif
 
 /* 后台预加载分片：每次只做一小步，保证动画播放不被长时间阻塞 */
 #define ANIM_JOB_IO_CHUNK     2048   /* 每步从 SD 读取的字节数 */
@@ -205,13 +199,8 @@ enum {
 
 /* 触摸阈值与采样 */
 #define TOUCH_POLL_MS        20
-#if CONFIG_IDF_TARGET_ESP32
-#define TOUCH_ACTIVE_PCT      5
-#define TOUCH_RELEASE_PCT     2
-#else
 #define TOUCH_ACTIVE_PCT     15
 #define TOUCH_RELEASE_PCT     5
-#endif
 #define TOUCH_DEBOUNCE       4     /* 中值滤波后连续 4 次（约 80ms）确认 */
 #define TOUCH_MEDIAN         5     /* 5 点中值滤波，去掉单次尖峰噪声 */
 
@@ -478,9 +467,7 @@ static esp_lcd_panel_handle_t s_lcd_panel;
 static SemaphoreHandle_t s_lcd_done_sem;
 static uint16_t *s_lcd_fb;          /* LVGL 输出缓冲（面板大端字节序） */
 
-#if BOARD_HAS_SDMMC
 static sdmmc_card_t *s_sd_card;
-#endif
 static bool s_sd_mounted;
 static SemaphoreHandle_t s_sd_mutex;
 
@@ -515,9 +502,7 @@ static volatile bool s_sd_updating;     /* 热更新模式：接收 fw:/md:/fc: 
 /* LVGL */
 static lv_disp_t *s_lv_disp;
 static lv_obj_t *s_anim_img;        /* 当前动画的 lv_img 控件 */
-#if LCD_DRAW_LINES == LCD_V_RES
 static bool s_ui_dirty;
-#endif
 static esp_timer_handle_t s_lv_tick_timer;
 
 /* RTC（ef:1,rtc + cn:rtc,...）：每秒刷新 rtc=1 的描述型文本 */
@@ -852,7 +837,6 @@ static bool lcd_draw(int x1, int y1, int x2, int y2, const void *pixels)
 
 /* ================================ SD 卡 ================================ */
 
-#if BOARD_HAS_SDMMC
 static esp_err_t sd_mount_once(uint32_t freq_khz)
 {
     sdmmc_host_t host = SDMMC_HOST_DEFAULT();
@@ -879,15 +863,12 @@ static esp_err_t sd_mount_once(uint32_t freq_khz)
                                    &mount_cfg, &s_sd_card);
 }
 
-#endif
-
 static bool sd_mount_locked(void)
 {
     if (s_sd_mounted) {
         return true;
     }
 
-#if BOARD_HAS_SDMMC
     esp_err_t err = sd_mount_once(SD_SDIO_FREQ_KHZ);
     if (err != ESP_OK && SD_SDIO_FREQ_KHZ > 20000) {
         ESP_LOGW(TAG, "SD mount at %lu kHz failed (%s), retry at 20000 kHz",
@@ -903,7 +884,6 @@ static bool sd_mount_locked(void)
     }
 
     ESP_LOGW(TAG, "SD unavailable (%s), trying internal Flash", esp_err_to_name(err));
-#endif
     esp_err_t flash_err = resource_flash_mount(SD_MOUNT_POINT);
     if (flash_err == ESP_OK) {
         sd_update_recover();
@@ -1165,13 +1145,9 @@ static bool img_prepare(img_buf_t *b, int w, int h, bool mirror_x, bool mirror_y
 static void ui_flush_cb(lv_disp_drv_t *drv, const lv_area_t *area,
                         lv_color_t *color_p)
 {
-#if LCD_DRAW_LINES == LCD_V_RES
     (void)area;
     (void)color_p;
     s_ui_dirty = true;
-#else
-    lcd_draw(area->x1, area->y1, area->x2 + 1, area->y2 + 1, color_p);
-#endif
     lv_disp_flush_ready(drv);
 }
 
@@ -1183,12 +1159,10 @@ static void ui_tick_cb(void *arg)
 
 static void ui_flush_pending(void)
 {
-#if LCD_DRAW_LINES == LCD_V_RES
     if (s_ui_dirty) {
         lcd_draw(0, 0, LCD_H_RES, LCD_V_RES, s_lcd_fb);
         s_ui_dirty = false;
     }
-#endif
 }
 
 static void ui_refresh(void)
@@ -2410,7 +2384,6 @@ static void ui_show_index(int idx, bool lv_set, int lv)
                  (unsigned)lv_obj_get_index(s_anim_img));
     }
 
-#if LCD_DRAW_LINES == LCD_V_RES
     if (u->from_file) {
         lv_area_t a;
         lv_obj_get_coords(u->obj, &a);
@@ -2428,7 +2401,6 @@ static void ui_show_index(int idx, bool lv_set, int lv)
         ESP_LOGI(TAG, "ui check[%d]: (%d,%d)-(%d,%d), nonblack=%d sum=%08x",
                  idx, a.x1, a.y1, a.x2, a.y2, inside, (unsigned)sum);
     }
-#endif
     ui_log_mem("su");
 }
 
@@ -2624,7 +2596,7 @@ static void ui_init(void)
     disp_drv.ver_res = LCD_V_RES;
     disp_drv.flush_cb = ui_flush_cb;
     disp_drv.draw_buf = &draw_buf;
-    disp_drv.full_refresh = LCD_DRAW_LINES == LCD_V_RES;
+    disp_drv.full_refresh = 1;
     s_lv_disp = lv_disp_drv_register(&disp_drv);
     if (s_lv_disp == NULL) {
         ESP_LOGE(TAG, "LVGL display register failed");
@@ -2651,7 +2623,6 @@ static void ui_init(void)
 /* 自检：统计每个 [ui:X] 覆盖区域内的非黑像素，确认标签实际渲染 */
 static void ui_debug_stats(void)
 {
-#if LCD_DRAW_LINES == LCD_V_RES
     if (s_lv_disp == NULL) {
         return;
     }
@@ -2679,7 +2650,6 @@ static void ui_debug_stats(void)
         ESP_LOGI(TAG, "ui check[%d]: '%s' (%d,%d)-(%d,%d), nonblack=%d",
                  i, u->lab, a.x1, a.y1, a.x2, a.y2, inside);
     }
-#endif
 }
 
 /* ============================ 配置解析 ============================ */
@@ -5258,11 +5228,7 @@ typedef struct {
 
 static touch_sample_t s_touch_snapshot[EVT_BTN_COUNT];
 
-#if CONFIG_IDF_TARGET_ESP32
-#define TOUCH_DIRECTION (-1)
-#else
 #define TOUCH_DIRECTION 1
-#endif
 
 /* One reply for all three electrodes. Serialize outside the critical section. */
 static void touch_report(bool include_thresholds)
@@ -5305,14 +5271,7 @@ static void touch_report(bool include_thresholds)
 
 static esp_err_t touch_read(touch_pad_t pad, uint32_t *value)
 {
-#if CONFIG_IDF_TARGET_ESP32
-    uint16_t raw = 0;
-    esp_err_t err = touch_pad_read(pad, &raw);
-    *value = raw;
-    return err;
-#else
     return touch_pad_read_raw_data(pad, value);
-#endif
 }
 
 /* 5 点中值滤波：抑制单次采样尖峰，避免误判 UP */
@@ -5429,26 +5388,16 @@ static int touch_input_init(void)
         ESP_LOGW(TAG, "touch_pad_init failed: %s", esp_err_to_name(err));
         return -1;
     }
-#if CONFIG_IDF_TARGET_ESP32
-    ESP_RETURN_ON_ERROR(touch_pad_set_fsm_mode(TOUCH_FSM_MODE_TIMER), TAG,
-                        "touch timer mode failed");
-#endif
     for (int i = 0; i < EVT_BTN_COUNT; i++) {
-#if CONFIG_IDF_TARGET_ESP32
-        err = touch_pad_config(s_touch_pads[i], 0);
-#else
         err = touch_pad_config(s_touch_pads[i]);
-#endif
         if (err != ESP_OK) {
             ESP_LOGW(TAG, "touch_pad_config(GPIO%d) failed: %s",
                      s_touch_gpios[i], esp_err_to_name(err));
             return -1;
         }
     }
-#if !CONFIG_IDF_TARGET_ESP32
     touch_pad_set_fsm_mode(TOUCH_FSM_MODE_TIMER);
     touch_pad_fsm_start();
-#endif
     ESP_LOGI(TAG, "touch ready: L=GPIO%d M=GPIO%d R=GPIO%d (poll %dms, down=%d%%, up<%d%%)",
              TOUCH_GPIO_LEFT, TOUCH_GPIO_MIDDLE, TOUCH_GPIO_RIGHT,
              TOUCH_POLL_MS, TOUCH_ACTIVE_PCT, TOUCH_RELEASE_PCT);
@@ -6411,13 +6360,9 @@ void app_main(void)
     printf("\n\n===== " CONFIG_IDF_TARGET " PlugPet =====\n");
     printf("LCD  : ST7789 240x240 SCLK=%d MOSI=%d CS=%d DC=%d RST=%d BL=%d\n",
            LCD_PIN_SCLK, LCD_PIN_MOSI, LCD_PIN_CS, LCD_PIN_DC, LCD_PIN_RST, LCD_PIN_BL);
-#if BOARD_HAS_SDMMC
     printf("SD   : SDIO %d-bit CLK=%d CMD=%d D0=%d D1=%d D2=%d D3=%d @%d kHz\n",
            SD_SDIO_WIDTH, SD_PIN_CLK, SD_PIN_CMD, SD_PIN_D0, SD_PIN_D1,
            SD_PIN_D2, SD_PIN_D3, SD_SDIO_FREQ_KHZ);
-#else
-    printf("DATA : internal Flash\n");
-#endif
     printf("CFG  : " CFG_PATH " (read at boot; send sr to reload)\n");
     printf("CMD  : sa | sa:stop | sa:list | pl | ul | su | ml | ef | cn:ram/rtc | sr\n");
     printf("       cn:sdr/sdd (UART resource update: SD or internal Flash)\n");

@@ -24,10 +24,8 @@ Windows 下可以运行 `push_git.bat` 将当前提交推送到两个 GitHub 仓
 
 ### 1. 开发板和接线
 
-| 手上的开发板 | PlatformIO 环境 | 资源介质 |
-|---|---|---|
-| ESP32-S3 N16R8，16 MB Flash / 8 MB PSRAM | `esp32s3_n16r8` | FAT32 TF 卡，或板载 Flash 的 12 MiB `petdata` |
-| ESP32-WROOM-32，4 MB Flash / 无 PSRAM | `esp32_wroom32` | 板载 Flash 的 2.5 MiB `petdata`，使用轻量示例 |
+使用 ESP32-S3 N16R8（16 MB Flash / 8 MB PSRAM）和 PlatformIO 环境
+`esp32s3_n16r8`。资源可放在 FAT32 TF 卡或板载 Flash 的 12 MiB `petdata` 分区。
 
 断电接线。开发板可用 USB 供电，屏幕和卡座按下表取 3.3 V，所有 GND 共地。
 表中的数字是开发板丝印上的 **GPIO 号**。第一次可以只接 USB 验证烧录和串口，再接屏幕、触摸电极和 TF 卡。
@@ -36,26 +34,26 @@ Windows 下可以运行 `push_git.bat` 将当前提交推送到两个 GitHub 仓
 
 适用 **WLK1501SPI-8P、240×240、SPI** 屏幕模块。按模块的丝印逐根接线。
 
-| 屏幕引脚 | ESP32-S3 N16R8 | ESP32-WROOM-32 | 用途 |
-|---|---|---|---|
-| GND | GND | GND | 电源地 |
-| VCC | 3V3 | 3V3 | 模块供电 |
-| SCL / SCK | GPIO12 | GPIO18 | SPI 时钟 |
-| SDA / MOSI | GPIO11 | GPIO23 | SPI 数据 |
-| RES / RST | GPIO8 | GPIO25 | 屏幕复位 |
-| DC | GPIO9 | GPIO22 | 指令与数据选择 |
-| CS | GPIO10 | GPIO21 | SPI 片选，低电平有效 |
-| BL / BLK | GPIO3 | GPIO26 | 背光使能，高电平点亮 |
+| 屏幕引脚 | ESP32-S3 N16R8 | 用途 |
+|---|---|---|
+| GND | GND | 电源地 |
+| VCC | 3V3 | 模块供电 |
+| SCL / SCK | GPIO12 | SPI 时钟 |
+| SDA / MOSI | GPIO11 | SPI 数据 |
+| RES / RST | GPIO8 | 屏幕复位 |
+| DC | GPIO9 | 指令与数据选择 |
+| CS | GPIO10 | SPI 片选，低电平有效 |
+| BL / BLK | GPIO3 | 背光使能，高电平点亮 |
 
 WLK1501 的接口资料标注为 3.3 V 供电时 U3 不装、J1 短接。J1 是**屏幕模块上的供电选择焊盘**，请先核对手上模块版本和已装的器件，再选供电方式。CS 由表中 GPIO 控制。
 
 #### 触摸电极和 TF 卡
 
-| 触摸电极 | ESP32-S3 N16R8 | ESP32-WROOM-32 |
-|---|---|---|
-| 左 | GPIO4（T4） | GPIO27（T7） |
-| 中 | GPIO5（T5） | GPIO33（T8） |
-| 右 | GPIO6（T6） | GPIO32（T9） |
+| 触摸电极 | ESP32-S3 N16R8 |
+|---|---|
+| 左 | GPIO4（T4） |
+| 中 | GPIO5（T5） |
+| 右 | GPIO6（T6） |
 
 每个输入接一片独立的电极，例如外壳内侧的铜箔。开机校准时先松手。飞线尽量短，并避开屏幕时钟、SD 时钟与天线。
 
@@ -83,11 +81,11 @@ CMD 和 DAT0–DAT3 各用约 10 kΩ 上拉到 3V3。卡座已经带上拉时可
 
 使用外置 USB 转 TTL 时，选择 **3.3 V 逻辑电平**。开发板单独供电时，适配器只接下表三根线。
 
-| USB 转 TTL | ESP32-S3 N16R8 | ESP32-WROOM-32 |
-|---|---|---|
-| TXD | RX / GPIO44 | RX / GPIO3 |
-| RXD | TX / GPIO43 | TX / GPIO1 |
-| GND | GND | GND |
+| USB 转 TTL | ESP32-S3 N16R8 |
+|---|---|
+| TXD | RX / GPIO44 |
+| RXD | TX / GPIO43 |
+| GND | GND |
 
 ### 2. Windows 烧录
 
@@ -110,9 +108,9 @@ release\DL_FW.bat --stage    :: 只从 ESP_drive 构建目录刷新 ESP_Firmware
 
 1. 安装 VS Code 的 **PlatformIO IDE** 扩展，打开仓库里的 `ESP_drive/` 文件夹。
 2. 用数据线连接开发板。在 PlatformIO 终端执行 `pio device list`，记下新增的 COM 口。烧录前关闭占用该端口的监视器、上位机连接或插件宿主。
-3. 在 **Project Tasks** 里展开正确的板型，依次点 **Build → Upload → Monitor**。首次烧录使用 **Upload**，一并写入引导程序和分区表。
+3. 在 **Project Tasks** 里展开 `esp32s3_n16r8`，依次点 **Build → Upload → Monitor**。首次烧录使用 **Upload**，一并写入引导程序和分区表。
 
-也可在 `ESP_drive/` 的 PlatformIO 终端执行。以下以 S3 和 `COM7` 为例，WROOM-32 将环境名改为 `esp32_wroom32`。
+也可在 `ESP_drive/` 的 PlatformIO 终端执行以下命令，将 `COM7` 替换为实际串口。
 
 ```powershell
 pio device list
@@ -136,9 +134,6 @@ pio device monitor -e esp32s3_n16r8 --port COM7 --echo --eol LF
 ```bat
 :: ESP32-S3 首次同步示例素材
 utils\DL_SD.bat COM7 -Full
-
-:: WROOM-32 使用轻量触摸示例
-utils\DL_SD.bat COM7 -Source "ESP_drive\examples\wroom32_touch" -Full
 ```
 
 同步成功后固件会重读配置，回复 `bk:sdv`。可以在串口终端以 115200 8N1、行尾 LF 逐条输入下列指令，按 Enter 发送。
