@@ -1,4 +1,4 @@
-# E_Mon — PC_Monitor 测试发布版
+# PC_Monitor — 测试发布版
 
 每个插件独立一个目录，DLL 与 `<name>_config.json` 放在一起：
 
@@ -28,12 +28,18 @@ test/E_Mon/
 ## 运行
 
 ```bat
-cd test\E_Mon
-main.exe                  :: 常驻；Ctrl+C 退出
+cd release\PC_Monitor
+main.exe                  :: 托盘静默常驻；右键 重载/退出，双击显示日志窗口
+main.exe --console        :: 保持控制台可见（调试，Ctrl+C 退出）
 main.exe --plugin-selftest
 main.exe --demo HELLO     :: 真机联调：注入按键
 main.exe --demo-watch     :: 真机联调：强制全屏观影 → 金币雨
 ```
+
+双击 `main.exe` 不会弹出控制台，只在通知区域（任务栏隐藏区）留一个与
+PC_Assistant 相同的小图标。双击图标可显示黑底等宽字体的日志窗口，内容
+包含从启动开始的完整日志。**点 X 只隐藏窗口，程序继续在托盘运行**；退出
+必须使用右键托盘图标 →「退出」。同一时间只运行一个常驻实例。
 
 ## 行为
 

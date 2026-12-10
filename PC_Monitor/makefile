@@ -1,5 +1,6 @@
 #================  工具链  ==================
 CC      := g++
+WINDRES := windres
 RM      := rd /S /Q
 MKDIR   := mkdir
 
@@ -8,6 +9,8 @@ SRCDIR  := src
 INCDIR  := inc
 OBJDIR  := obj
 TARGET  := main.exe
+RC      := app.rc
+RES     := $(OBJDIR)/app.res
 
 # 自动扫描源文件
 SRCS    := $(wildcard $(SRCDIR)/*.cpp) main.cpp
@@ -16,14 +19,16 @@ OBJS    := $(patsubst %.cpp,$(OBJDIR)/%.o,$(notdir $(SRCS)))
 #================  标志  =====================
 CFLAGS  := -O2 -Wall -g
 INCS    := -I$(INCDIR) -I../PC_Patch/include
-LIBS    := -luser32 -ladvapi32 -static-libgcc -static-libstdc++
+# GUI 子系统：双击时不显示控制台；托盘菜单双击图标后再显示隐藏的控制台。
+LDFLAGS := -mwindows
+LIBS    := -luser32 -lshell32 -ladvapi32 -static-libgcc -static-libstdc++
 
 #================  默认目标  =================
 all: $(TARGET)
 
 #================  链接  =====================
-$(TARGET): $(OBJS)
-	$(CC) $(CFLAGS) $^ -o $@ $(LIBS)
+$(TARGET): $(OBJS) $(RES)
+	$(CC) $(CFLAGS) $(LDFLAGS) $^ -o $@ $(LIBS)
 
 #================  编译  =====================
 $(OBJDIR)/%.o: $(SRCDIR)/%.cpp | $(OBJDIR)
@@ -31,6 +36,9 @@ $(OBJDIR)/%.o: $(SRCDIR)/%.cpp | $(OBJDIR)
 
 $(OBJDIR)/main.o: main.cpp | $(OBJDIR)
 	$(CC) $(CFLAGS) $(INCS) -MMD -MP -c $< -o $@
+
+$(RES): $(RC) resource.h ../PC_Assistant/app/plugpet.ico | $(OBJDIR)
+	$(WINDRES) -I. $< -O coff -o $@
 
 $(OBJDIR):
 	@if not exist $(OBJDIR) $(MKDIR) $(OBJDIR)

@@ -1983,6 +1983,15 @@ void plugin_host_set_demo_fullscreen(bool on)
     s_demo_fullscreen = on;
 }
 
+void plugin_host_reload()
+{
+    if (!s_plugin_lock_ready) {
+        return;
+    }
+    log_msg("[plugins] manual reload");
+    load_plugins_exclusive();
+}
+
 void plugin_host_stop()
 {
     s_service_running = false;

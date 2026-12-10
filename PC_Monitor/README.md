@@ -1,8 +1,10 @@
 # PC_Monitor — ESP32 上位机（常驻 M/R 插件宿主）
 
-Win32 控制台程序：全局键盘监听 + 串口绑定 + **M/R 插件宿主**。
-常驻运行；插件由 `main.exe` 同目录的 `config.json` 加载，支持每个插件
-独立的 `<name>_config.json` 动态配置。
+Win32 托盘程序：全局键盘监听 + 串口绑定 + **M/R 插件宿主**。
+双击启动后不显示控制台，只在通知区域（任务栏隐藏区）留一个小图标；
+**右键**图标只有「重载」和「退出」两项，**双击**图标会显示黑底等宽字体的
+日志窗口（包含启动以来的日志）。插件由 `main.exe` 同目录的
+`config.json` 加载，支持每个插件独立的 `<name>_config.json` 动态配置。
 
 - **M（监控型）**：每隔 `analysis_interval_ms`（默认 5s）在独立线程中
   **并行**分析用户行为，报告 `typing` / `browsing` / `game` / `watching`
@@ -17,7 +19,8 @@ Win32 控制台程序：全局键盘监听 + 串口绑定 + **M/R 插件宿主**
 
 ```
 PC_Monitor/
-  main.cpp                 控制台/生命周期/自检入口
+  main.cpp                 托盘图标/日志窗口/生命周期/自检入口
+  app.rc / resource.h      托盘图标（与 PC_Assistant 共用 plugpet.ico）
   inc/                     def.h / plugin_host.h / serial.h
   src/
     keyboard.cpp           全局键盘钩子
@@ -43,16 +46,35 @@ t=0     启动，M 立即分析一次
 
 ## 构建 / 运行
 
-在 `PC_Monitor` 目录（cmd.exe）：
+在 `PC_Monitor` 目录（cmd.exe），需要 MinGW-w64 的 `g++` 和 `windres`
+（后者把 `../PC_Assistant/app/plugpet.ico` 编进 exe）：
 
 ```bat
-make                        :: 生成 main.exe
-main.exe                    :: 常驻运行，Ctrl+C 退出
+make                        :: 生成 main.exe（GUI 子系统，内嵌托盘图标）
+main.exe                    :: 静默常驻：托盘图标；右键 重载/退出，双击显示日志窗口
+main.exe --console          :: 常驻并保持控制台可见（调试用，Ctrl+C 退出）
 main.exe --selftest         :: 只测按键翻译
 main.exe --plugin-selftest  :: 并行分析/冷却/切换/金币雨 全链路自检
 main.exe --demo [WORD]      :: 真机联调：注入按键（M→R→串口）
 main.exe --demo-watch       :: 真机联调：强制全屏观影 → Coin Rain
 ```
+
+## 托盘模式
+
+- 双击 `main.exe`：不出现控制台，进程在通知区域添加一个小图标；同一时间
+  只允许一个常驻实例，重复启动会直接退出。
+- 启动时创建隐藏的日志窗口（黑底、等宽字体），所以**双击图标**显示的内容
+  包含从启动开始的完整日志。
+- **点 X 或 Alt+F4 只隐藏日志窗口**，程序继续在托盘运行；窗口的 `-` 按钮
+  仍可正常最小化到任务栏（双击托盘图标会恢复）。**退出程序必须使用右键
+  托盘图标 →「退出」**。
+- 真实控制台在点击 X 时由 Windows 直接终止整个进程，无法拦截，所以托盘
+  模式使用独立日志窗口；`--console` 调试模式仍使用真实控制台。
+- **右键图标**菜单只有「重载」和「退出」。重载会重新读取 `config.json`
+  和所有插件配置，相当于一次完整的手动热重载。
+- 命令行模式（`--console`、`--selftest`、`--plugin-selftest`、`--demo`）的
+  输出被重定向到文件/管道时（例如 `main.exe --plugin-selftest > log.txt`），
+  会保留重定向，不会弹出控制台窗口。
 
 发布版：
 
@@ -172,7 +194,7 @@ R_patch/coin_rain/coin_rain_config.json
 | CPU 时间 | ~0（分析周期 5s / R tick 100ms） |
 | 工作集 | ~4.7 MB |
 | 私有内存 | ~1.29 MB |
-| 线程 | 6（主/串口写/服务/控制台 drain + 分析线程临时创建） |
+| 线程 | 6（主/串口写/服务/日志读取 + 分析线程临时创建） |
 
 低占用设计：
 

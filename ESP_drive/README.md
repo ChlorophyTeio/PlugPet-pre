@@ -182,6 +182,12 @@ sa:1,0,0,,2,0,b    播放 2 次后返回 "sa:1 over"，继续播放
 
 ## 编译 / 烧录 / 监视
 
+只想烧录现成镜像时，可直接运行发布包的 `release\DL_FW.bat [COM口]`。它使用
+`release\ESP_Firmware\` 中的 bootloader、分区表和应用镜像，随包附带 esptool，
+无需安装 ESP-IDF 或 PlatformIO（需要 Python 3.7+）。在仓库中运行会先把
+`ESP_drive/build` 或 `.pio/build/esp32s3_n16r8` 的最新产物复制到
+`release\ESP_Firmware\`。
+
 ### VS Code + PlatformIO
 
 安装 **PlatformIO IDE** 扩展，在 VS Code 打开 `ESP_drive/`，选择环境

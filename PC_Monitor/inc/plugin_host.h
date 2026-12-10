@@ -23,6 +23,10 @@ bool plugin_host_start(const char *config_path_utf8);
 // 停止服务线程，disable/shutdown 并卸载所有插件。
 void plugin_host_stop();
 
+// 重新读取 config.json 并重新加载全部 M/R 插件（托盘菜单“重载”）。
+// 可在任意线程调用；内部与自动热重载共用同一把锁。
+void plugin_host_reload();
+
 // 把键盘事件转发给 M 插件分析；模式命中后启用绑定的 R 插件，再把本次
 // 按键转给已启用的 R 插件。可在键盘钩子回调里调用（内部串行化）。
 void plugin_host_dispatch_key(const PluginKeyInput &ev);

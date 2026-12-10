@@ -91,6 +91,23 @@ CMD 和 DAT0–DAT3 各用约 10 kΩ 上拉到 3V3。卡座已经带上拉时可
 
 ### 2. Windows 烧录
 
+#### 免安装烧录（使用发布包）
+
+只烧录现成固件时，不需要安装 PlatformIO 或 ESP-IDF。发布包的
+`release\DL_FW.bat` 会用随包的 esptool 烧录 `release\ESP_Firmware\` 中的
+bootloader、分区表和应用镜像；本机需要 Python 3.7 或更新版本。
+
+```bat
+release\DL_FW.bat COM7
+release\DL_FW.bat COM7 115200
+release\DL_FW.bat --stage    :: 只从 ESP_drive 构建目录刷新 ESP_Firmware
+```
+
+在源码仓库中运行时会自动把最新构建整理到 `ESP_Firmware`；烧录前关闭占用
+串口的串口助手、监视器或上位机连接。详见 `release/README.md`。
+
+#### 从源码编译并烧录（PlatformIO）
+
 1. 安装 VS Code 的 **PlatformIO IDE** 扩展，打开仓库里的 `ESP_drive/` 文件夹。
 2. 用数据线连接开发板。在 PlatformIO 终端执行 `pio device list`，记下新增的 COM 口。烧录前关闭占用该端口的监视器、上位机连接或插件宿主。
 3. 在 **Project Tasks** 里展开正确的板型，依次点 **Build → Upload → Monitor**。首次烧录使用 **Upload**，一并写入引导程序和分区表。
@@ -144,13 +161,19 @@ utils\DL_SD.bat COM7 -Source "ESP_drive\examples\wroom32_touch" -Full
 
 ```bat
 main.exe
+main.exe --console
 main.exe --plugin-selftest
 main.exe --demo HELLO
 main.exe --demo-watch
 ```
 
-`main.exe` 默认自动扫描 COM 口并握手，按 Ctrl+C 退出。`--plugin-selftest`
-可离线检查插件。`--demo HELLO` 和 `--demo-watch` 用于有设备连接时测试字母雨和金币雨。
+双击 `main.exe` 后不会弹出控制台，只在通知区域（任务栏隐藏区）留一个与
+PC_Assistant 相同的小图标：**右键**只有「重载」和「退出」，**双击**显示
+黑底等宽字体的日志窗口（包含启动日志）。**点 X 只隐藏窗口，程序继续在
+托盘运行**，退出必须使用右键菜单。`--console` 用于保持真实控制台可见的
+调试模式。`main.exe` 默认自动扫描 COM 口并握手；`--plugin-selftest`
+可离线检查插件；`--demo HELLO` 和 `--demo-watch` 用于有设备连接时测试
+字母雨和金币雨。
 
 ---
 
@@ -226,7 +249,7 @@ PlugPet/
 │  ├─ main/idf_component.yml  LVGL 依赖
 │  └─ README.md               固件详细文档
 │
-├─ PC_Monitor/                M/R 插件宿主（Win32 控制台）
+├─ PC_Monitor/                M/R 插件宿主（托盘静默 + 日志窗口）
 │  ├─ main.cpp                生命周期与自检入口
 │  ├─ inc/ src/               键盘钩子 / 插件宿主 / 串口
 │  ├─ config.json             M/R 列表、绑定、冷却、行为

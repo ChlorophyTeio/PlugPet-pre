@@ -1,4 +1,7 @@
 #include <windows.h>
+#include <shellapi.h>
+#include <cerrno>
+#include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -6,9 +9,38 @@
 
 #include "def.h"
 #include "plugin_host.h"
+#include "resource.h"
 #include "serial.h"
 
 namespace {
+
+// 托盘图标回调消息与菜单命令。
+constexpr UINT kTrayMessage = WM_APP + 1;
+constexpr UINT kTrayIconId = 1;
+constexpr UINT kMenuReload = 0x4D01;
+constexpr UINT kMenuExit = 0x4D02;
+constexpr wchar_t kTrayClass[] = L"PlugPetMonitorTrayWindow";
+
+// 托盘模式下的日志窗口。真实控制台在点击 X 时无法阻止 Windows 终止
+// 整个进程，所以这里用独立窗口显示日志：X 只隐藏窗口，退出仍走托盘菜单。
+constexpr UINT kLogAppendMessage = WM_APP + 2;
+constexpr wchar_t kLogClass[] = L"PlugPetMonitorLogWindow";
+constexpr int kLogMaxChars = 300000;
+constexpr int kLogTrimChars = 60000;
+
+HWND g_tray_hwnd = nullptr;
+HICON g_tray_icon = nullptr;
+NOTIFYICONDATAW g_tray_nid = {};
+bool g_tray_icon_added = false;
+UINT g_taskbar_created_msg = 0;
+
+HWND g_log_hwnd = nullptr;
+HWND g_log_edit = nullptr;
+HFONT g_log_font = nullptr;
+HBRUSH g_log_brush = nullptr;
+HANDLE g_log_pipe = INVALID_HANDLE_VALUE;
+HANDLE g_log_thread = nullptr;
+bool g_log_ready = false;
 
 struct KeyCase {
     DWORD vk;
@@ -66,6 +98,412 @@ int run_self_test()
 UINT g_old_output_cp = 0;
 DWORD g_old_input_mode = 0;
 bool g_input_mode_saved = false;
+bool g_console_ready = false;
+bool g_console_owned = false;
+
+bool stdout_is_redirected()
+{
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD type = out != nullptr && out != INVALID_HANDLE_VALUE
+                     ? GetFileType(out) : FILE_TYPE_UNKNOWN;
+    DWORD etype = err != nullptr && err != INVALID_HANDLE_VALUE
+                      ? GetFileType(err) : FILE_TYPE_UNKNOWN;
+    return type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK ||
+           etype == FILE_TYPE_PIPE || etype == FILE_TYPE_DISK;
+}
+
+// 连接（或创建）一个控制台，并把 C 运行库的 stdio 重定向过去。
+// attach_parent=true 用于命令行模式：优先复用启动本程序的 cmd 窗口；
+// false 用于托盘模式：创建本程序自己的控制台，随后隐藏，双击图标再显示。
+bool open_console(bool attach_parent)
+{
+    // 自检/联调输出被重定向到文件或管道时，保留继承的句柄，不要抢到控制台。
+    if (attach_parent && stdout_is_redirected()) {
+        g_console_ready = true;
+        return true;
+    }
+    if (GetConsoleWindow() == nullptr) {
+        if (!attach_parent || !AttachConsole(ATTACH_PARENT_PROCESS)) {
+            if (!AllocConsole()) {
+                return false;
+            }
+            g_console_owned = true;
+        }
+    }
+    std::freopen("CONOUT$", "w", stdout);
+    std::freopen("CONOUT$", "w", stderr);
+    std::freopen("CONIN$", "r", stdin);
+    g_console_ready = true;
+    if (g_console_owned) {
+        SetConsoleTitleW(L"PlugPet Monitor");
+    }
+    return true;
+}
+
+// 日志窗口创建失败时的兜底：用真实控制台显示（关闭它会退出程序）。
+void show_console()
+{
+    HWND console = GetConsoleWindow();
+    if (console == nullptr) {
+        if (!open_console(false)) {
+            return;
+        }
+        SetConsoleOutputCP(CP_UTF8);
+        SetConsoleTitleW(L"PlugPet Monitor");
+        console = GetConsoleWindow();
+    }
+    if (console != nullptr) {
+        ShowWindow(console, IsIconic(console) ? SW_RESTORE : SW_SHOW);
+        SetForegroundWindow(console);
+    }
+}
+
+/* ==================== 托盘日志窗口 ==================== */
+
+// 托盘模式下 stdout 已接到日志窗口，错误也写进日志；命令行模式写 stderr。
+void print_error(const char *fmt, ...)
+{
+    FILE *file = g_log_ready ? stdout : stderr;
+    va_list ap;
+    va_start(ap, fmt);
+    std::vfprintf(file, fmt, ap);
+    va_end(ap);
+    std::fflush(file);
+}
+
+void log_append(const wchar_t *text)
+{
+    if (g_log_edit == nullptr || text == nullptr) {
+        return;
+    }
+
+    SCROLLINFO si = {};
+    si.cbSize = sizeof(si);
+    si.fMask = SIF_RANGE | SIF_POS | SIF_PAGE;
+    bool at_bottom = true;
+    if (GetScrollInfo(g_log_edit, SB_VERT, &si)) {
+        at_bottom = si.nPos + static_cast<int>(si.nPage) >= si.nMax;
+    }
+
+    DWORD sel_start = 0;
+    DWORD sel_end = 0;
+    SendMessageW(g_log_edit, EM_GETSEL,
+                 reinterpret_cast<WPARAM>(&sel_start),
+                 reinterpret_cast<LPARAM>(&sel_end));
+
+    int len = GetWindowTextLengthW(g_log_edit);
+    SendMessageW(g_log_edit, EM_SETSEL, len, len);
+    SendMessageW(g_log_edit, EM_REPLACESEL, FALSE,
+                 reinterpret_cast<LPARAM>(text));
+
+    len = GetWindowTextLengthW(g_log_edit);
+    if (len > kLogMaxChars) {
+        SendMessageW(g_log_edit, EM_SETSEL, 0, kLogTrimChars);
+        SendMessageW(g_log_edit, EM_REPLACESEL, FALSE,
+                     reinterpret_cast<LPARAM>(L""));
+        at_bottom = true;
+        len = GetWindowTextLengthW(g_log_edit);
+    }
+    if (at_bottom) {
+        SendMessageW(g_log_edit, EM_SETSEL, len, len);
+        SendMessageW(g_log_edit, EM_SCROLLCARET, 0, 0);
+    } else {
+        // 用户正在向上翻看：恢复原来的选区，不抢走阅读位置。
+        SendMessageW(g_log_edit, EM_SETSEL, sel_start, sel_end);
+    }
+}
+
+// 从匿名管道读取 UTF-8 日志，转换成 UTF-16 后投递给 UI 线程。
+DWORD WINAPI log_reader_proc(LPVOID)
+{
+    std::string carry;
+    char buffer[4096];
+    bool prev_cr = false;
+
+    // freopen 可能先连上来；此时 ConnectNamedPipe 返回 FALSE 且
+    // GetLastError()==ERROR_PIPE_CONNECTED，仍可继续读。
+    if (!ConnectNamedPipe(g_log_pipe, nullptr)) {
+        if (GetLastError() != ERROR_PIPE_CONNECTED) {
+            return 0;
+        }
+    }
+
+    for (;;) {
+        DWORD got = 0;
+        if (!ReadFile(g_log_pipe, buffer, sizeof(buffer), &got, nullptr) ||
+            got == 0) {
+            break;
+        }
+
+        std::string data = carry;
+        data.append(buffer, got);
+
+        size_t usable = data.size();
+        int wlen = 0;
+        while (usable > 0) {
+            wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS,
+                                       data.data(), static_cast<int>(usable),
+                                       nullptr, 0);
+            if (wlen > 0) {
+                break;
+            }
+            --usable;
+        }
+        if (wlen <= 0) {
+            // 无法解码：只留末尾最多 3 字节，避免 carry 无限增长。
+            if (data.size() > 3) {
+                data.erase(0, data.size() - 3);
+            }
+            carry = data;
+            continue;
+        }
+
+        std::wstring wide(static_cast<size_t>(wlen), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, data.data(),
+                            static_cast<int>(usable), &wide[0], wlen);
+        carry = data.substr(usable);
+
+        std::wstring out;
+        out.reserve(wide.size() + 16);
+        for (wchar_t ch : wide) {
+            if (ch == L'\n' && !prev_cr) {
+                out.push_back(L'\r');
+            }
+            out.push_back(ch);
+            prev_cr = (ch == L'\r');
+        }
+        if (out.empty()) {
+            continue;
+        }
+
+        wchar_t *heap = new wchar_t[out.size() + 1];
+        memcpy(heap, out.c_str(), (out.size() + 1) * sizeof(wchar_t));
+        if (!PostMessageW(g_log_hwnd, kLogAppendMessage, 0,
+                          reinterpret_cast<LPARAM>(heap))) {
+            delete[] heap;
+        }
+    }
+    return 0;
+}
+
+LRESULT CALLBACK log_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    switch (msg) {
+    case WM_SIZE:
+        if (g_log_edit != nullptr) {
+            MoveWindow(g_log_edit, 0, 0, LOWORD(lParam), HIWORD(lParam), TRUE);
+        }
+        return 0;
+    case WM_SETFOCUS:
+        if (g_log_edit != nullptr) {
+            SetFocus(g_log_edit);
+        }
+        return 0;
+    case WM_CLOSE:
+        // 点击 X / Alt+F4 只隐藏窗口；退出必须走托盘右键菜单。
+        ShowWindow(hwnd, SW_HIDE);
+        return 0;
+    case WM_SYSCOMMAND:
+        // 显式拦截系统菜单的关闭项，避免落到 DefWindowProc 销毁窗口。
+        if ((wParam & 0xFFF0) == SC_CLOSE) {
+            ShowWindow(hwnd, SW_HIDE);
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    case kLogAppendMessage: {
+        wchar_t *text = reinterpret_cast<wchar_t *>(lParam);
+        log_append(text);
+        delete[] text;
+        return 0;
+    }
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLOREDIT: {
+        HDC hdc = reinterpret_cast<HDC>(wParam);
+        SetTextColor(hdc, RGB(220, 220, 220));
+        SetBkColor(hdc, RGB(16, 16, 16));
+        return reinterpret_cast<LRESULT>(g_log_brush);
+    }
+    case WM_ERASEBKGND:
+        return 1;
+    case WM_DESTROY:
+        // 销毁日志窗口绝不结束主程序；退出只由托盘菜单触发。
+        g_log_hwnd = nullptr;
+        g_log_edit = nullptr;
+        return 0;
+    default:
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+}
+
+// 用命名管道 + freopen 重新绑定 stdout：GUI 进程从资源管理器启动时
+// stdout 可能未绑定（_fileno 为 -2），此时 _dup2 无法生效；freopen 能
+// 重新建立 FILE 流。读线程先启动，再让 freopen 以客户端身份连上管道。
+bool log_start_capture()
+{
+    char path[128];
+    std::snprintf(path, sizeof(path), "\\\\.\\pipe\\PlugPetMonitorLog%lu",
+                  static_cast<unsigned long>(GetCurrentProcessId()));
+
+    g_log_pipe = CreateNamedPipeA(
+        path, PIPE_ACCESS_INBOUND,
+        PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT, 1, 4096, 4096, 0,
+        nullptr);
+    if (g_log_pipe == INVALID_HANDLE_VALUE) {
+        print_error("log capture: CreateNamedPipe failed (%lu)\n",
+                    static_cast<unsigned long>(GetLastError()));
+        return false;
+    }
+
+    g_log_thread = CreateThread(nullptr, 0, log_reader_proc, nullptr, 0, nullptr);
+    if (g_log_thread == nullptr) {
+        CloseHandle(g_log_pipe);
+        g_log_pipe = INVALID_HANDLE_VALUE;
+        return false;
+    }
+
+    FILE *out = std::freopen(path, "wb", stdout);
+    if (out == nullptr) {
+        print_error("log capture: freopen failed (errno=%d)\n", errno);
+        CloseHandle(g_log_pipe);
+        WaitForSingleObject(g_log_thread, 1000);
+        CloseHandle(g_log_thread);
+        g_log_thread = nullptr;
+        g_log_pipe = INVALID_HANDLE_VALUE;
+        return false;
+    }
+
+    setvbuf(stdout, nullptr, _IONBF, 0);
+    g_log_ready = true;
+    return true;
+}
+
+bool log_window_create(HINSTANCE instance)
+{
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = log_wnd_proc;
+    wc.hInstance = instance;
+    wc.lpszClassName = kLogClass;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    if (!RegisterClassExW(&wc)) {
+        return false;
+    }
+
+    g_log_hwnd = CreateWindowExW(0, kLogClass, L"PlugPet Monitor",
+                                 WS_OVERLAPPEDWINDOW, CW_USEDEFAULT,
+                                 CW_USEDEFAULT, 880, 560, nullptr, nullptr,
+                                 instance, nullptr);
+    if (g_log_hwnd == nullptr) {
+        return false;
+    }
+
+    g_log_edit = CreateWindowExW(0, L"EDIT", L"",
+                                 WS_CHILD | WS_VISIBLE | WS_VSCROLL |
+                                     ES_MULTILINE | ES_READONLY |
+                                     ES_AUTOVSCROLL,
+                                 0, 0, 0, 0, g_log_hwnd, nullptr, instance,
+                                 nullptr);
+    if (g_log_edit == nullptr) {
+        return false;
+    }
+    SendMessageW(g_log_edit, EM_SETLIMITTEXT, 0x7FFFFFFE, 0);
+
+    HDC dc = GetDC(g_log_hwnd);
+    int font_height = -MulDiv(10, GetDeviceCaps(dc, LOGPIXELSY), 72);
+    ReleaseDC(g_log_hwnd, dc);
+    g_log_font = CreateFontW(font_height, 0, 0, 0, FW_NORMAL, FALSE, FALSE,
+                             FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
+                             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                             FIXED_PITCH | FF_MODERN, L"Consolas");
+    if (g_log_font != nullptr) {
+        SendMessageW(g_log_edit, WM_SETFONT,
+                     reinterpret_cast<WPARAM>(g_log_font), TRUE);
+    }
+    g_log_brush = CreateSolidBrush(RGB(16, 16, 16));
+
+    HICON big = static_cast<HICON>(LoadImageW(
+        instance, MAKEINTRESOURCEW(IDI_PLUGPET), IMAGE_ICON,
+        GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_SHARED));
+    HICON small = static_cast<HICON>(LoadImageW(
+        instance, MAKEINTRESOURCEW(IDI_PLUGPET), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+        LR_SHARED));
+    if (big != nullptr) {
+        SendMessageW(g_log_hwnd, WM_SETICON, ICON_BIG,
+                     reinterpret_cast<LPARAM>(big));
+    }
+    if (small != nullptr) {
+        SendMessageW(g_log_hwnd, WM_SETICON, ICON_SMALL,
+                     reinterpret_cast<LPARAM>(small));
+    }
+
+    return log_start_capture();
+}
+
+void log_window_show()
+{
+    if (g_log_hwnd == nullptr) {
+        show_console();
+        return;
+    }
+    ShowWindow(g_log_hwnd, IsIconic(g_log_hwnd) ? SW_RESTORE : SW_SHOW);
+    SetForegroundWindow(g_log_hwnd);
+    if (g_log_edit != nullptr) {
+        SetFocus(g_log_edit);
+    }
+}
+
+void log_window_destroy()
+{
+    if (g_log_ready) {
+        std::fflush(stdout);
+        std::fclose(stdout);
+        g_log_ready = false;
+        if (g_log_thread != nullptr) {
+            WaitForSingleObject(g_log_thread, 2000);
+            CloseHandle(g_log_thread);
+            g_log_thread = nullptr;
+        }
+        if (g_log_pipe != INVALID_HANDLE_VALUE) {
+            CloseHandle(g_log_pipe);
+            g_log_pipe = INVALID_HANDLE_VALUE;
+        }
+    } else {
+        // freopen 失败时读线程还阻塞在 ConnectNamedPipe/ReadFile，
+        // 先关管道让它退出。
+        if (g_log_pipe != INVALID_HANDLE_VALUE) {
+            CloseHandle(g_log_pipe);
+            g_log_pipe = INVALID_HANDLE_VALUE;
+        }
+        if (g_log_thread != nullptr) {
+            WaitForSingleObject(g_log_thread, 1000);
+            CloseHandle(g_log_thread);
+            g_log_thread = nullptr;
+        }
+    }
+    if (g_log_hwnd != nullptr) {
+        MSG msg;
+        while (PeekMessageW(&msg, g_log_hwnd, kLogAppendMessage,
+                            kLogAppendMessage, PM_REMOVE)) {
+            delete[] reinterpret_cast<wchar_t *>(msg.lParam);
+        }
+        if (IsWindow(g_log_hwnd)) {
+            DestroyWindow(g_log_hwnd);
+        }
+        g_log_hwnd = nullptr;
+        g_log_edit = nullptr;
+    }
+    if (g_log_font != nullptr) {
+        DeleteObject(g_log_font);
+        g_log_font = nullptr;
+    }
+    if (g_log_brush != nullptr) {
+        DeleteObject(g_log_brush);
+        g_log_brush = nullptr;
+    }
+}
 
 // 控制台的代码页和输入模式是整个窗口共享的，退出时恢复，避免影响
 // 启动本程序的 cmd 窗口。
@@ -88,13 +526,172 @@ void shutdown_all()
     esp32_serial_disconnect();
 }
 
+void tray_fill_nid()
+{
+    memset(&g_tray_nid, 0, sizeof(g_tray_nid));
+    g_tray_nid.cbSize = sizeof(g_tray_nid);
+    g_tray_nid.hWnd = g_tray_hwnd;
+    g_tray_nid.uID = kTrayIconId;
+    g_tray_nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+    g_tray_nid.uCallbackMessage = kTrayMessage;
+    g_tray_nid.hIcon = g_tray_icon;
+    lstrcpynW(g_tray_nid.szTip, L"PlugPet 监控助手",
+              ARRAYSIZE(g_tray_nid.szTip));
+}
+
+bool tray_add_icon()
+{
+    if (g_tray_icon_added) {
+        return true;
+    }
+    if (!Shell_NotifyIconW(NIM_ADD, &g_tray_nid)) {
+        return false;
+    }
+    g_tray_icon_added = true;
+    return true;
+}
+
+void tray_remove()
+{
+    if (g_tray_icon_added) {
+        Shell_NotifyIconW(NIM_DELETE, &g_tray_nid);
+        g_tray_icon_added = false;
+    }
+}
+
+void show_tray_menu(HWND hwnd)
+{
+    POINT pt;
+    GetCursorPos(&pt);
+    HMENU menu = CreatePopupMenu();
+    if (menu == nullptr) {
+        return;
+    }
+    AppendMenuW(menu, MF_STRING, kMenuReload, L"重载");
+    AppendMenuW(menu, MF_STRING, kMenuExit, L"退出");
+    SetForegroundWindow(hwnd);
+    UINT cmd = TrackPopupMenu(menu,
+                              TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY,
+                              pt.x, pt.y, 0, hwnd, nullptr);
+    DestroyMenu(menu);
+    PostMessageW(hwnd, WM_NULL, 0, 0);
+
+    if (cmd == kMenuReload) {
+        plugin_host_reload();
+    } else if (cmd == kMenuExit) {
+        DestroyWindow(hwnd);
+    }
+}
+
+LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
+{
+    if (msg == kTrayMessage) {
+        switch (LOWORD(lParam)) {
+        case WM_RBUTTONUP:
+        case WM_CONTEXTMENU:
+            show_tray_menu(hwnd);
+            break;
+        case WM_LBUTTONDBLCLK:
+            log_window_show();
+            break;
+        default:
+            break;
+        }
+        return 0;
+    }
+    if (g_taskbar_created_msg != 0 && msg == g_taskbar_created_msg) {
+        // Explorer 重启后托盘图标会消失，重新注册。
+        g_tray_icon_added = false;
+        tray_add_icon();
+        return 0;
+    }
+
+    switch (msg) {
+    case WM_COMMAND:
+        if (LOWORD(wParam) == kMenuReload) {
+            plugin_host_reload();
+        } else if (LOWORD(wParam) == kMenuExit) {
+            DestroyWindow(hwnd);
+        }
+        return 0;
+    case WM_DESTROY:
+        tray_remove();
+        PostQuitMessage(0);
+        return 0;
+    default:
+        return DefWindowProcW(hwnd, msg, wParam, lParam);
+    }
+}
+
+// 隐藏的普通顶层窗口：不显示、不占任务栏，但能接收 TaskbarCreated 广播，
+// 也是托盘菜单的弹出宿主。
+bool tray_create(HINSTANCE instance)
+{
+    WNDCLASSEXW wc = {};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = tray_wnd_proc;
+    wc.hInstance = instance;
+    wc.lpszClassName = kTrayClass;
+    if (!RegisterClassExW(&wc)) {
+        return false;
+    }
+
+    g_tray_hwnd = CreateWindowExW(0, kTrayClass, L"PlugPet Monitor",
+                                  WS_OVERLAPPED, 0, 0, 0, 0,
+                                  nullptr, nullptr, instance, nullptr);
+    if (g_tray_hwnd == nullptr) {
+        return false;
+    }
+
+    g_tray_icon = static_cast<HICON>(LoadImageW(
+        instance, MAKEINTRESOURCEW(IDI_PLUGPET), IMAGE_ICON,
+        GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
+    if (g_tray_icon == nullptr) {
+        g_tray_icon = LoadIconW(instance, MAKEINTRESOURCEW(IDI_PLUGPET));
+    }
+    if (g_tray_icon == nullptr) {
+        return false;
+    }
+
+    tray_fill_nid();
+    if (!tray_add_icon()) {
+        return false;
+    }
+    g_taskbar_created_msg = RegisterWindowMessageW(L"TaskbarCreated");
+    return true;
+}
+
+void tray_destroy()
+{
+    tray_remove();
+    if (g_tray_icon != nullptr) {
+        DestroyIcon(g_tray_icon);
+        g_tray_icon = nullptr;
+    }
+    if (g_tray_hwnd != nullptr) {
+        if (IsWindow(g_tray_hwnd)) {
+            DestroyWindow(g_tray_hwnd);
+        }
+        g_tray_hwnd = nullptr;
+    }
+}
+
 BOOL WINAPI console_ctrl_handler(DWORD type)
 {
-    if (type == CTRL_C_EVENT || type == CTRL_BREAK_EVENT) {
+    switch (type) {
+    case CTRL_C_EVENT:
+    case CTRL_BREAK_EVENT:
+    case CTRL_CLOSE_EVENT:
+    case CTRL_LOGOFF_EVENT:
+    case CTRL_SHUTDOWN_EVENT:
         std::fflush(stdout);
+        tray_remove();
         shutdown_all();
         restore_console();
         ExitProcess(0);
+        break;
+    default:
+        break;
     }
     return FALSE;
 }
@@ -188,7 +785,7 @@ int run_demo_watch()
     return 0;
 }
 
-void print_banner()
+void print_banner(bool log_window)
 {
     std::puts("================================================================");
     std::puts(" PC_Monitor - ESP32 host (M/R plugin framework)");
@@ -198,52 +795,79 @@ void print_banner()
     std::puts(" Plugin config changes are reloaded automatically within 2s.");
     std::puts(" Serial: probes COM ports with \"cn:esp\", binds \"bk:esp\".");
     std::puts(" Resident mode - idle CPU is near zero.");
-    std::puts(" Press Ctrl+C to quit.");
+    if (log_window) {
+        std::puts(" The tray icon stays in the notification area.");
+        std::puts(" Right-click the tray icon: Reload / Exit.");
+        std::puts(" Double-click the tray icon to show this log window.");
+        std::puts(" Clicking X hides this window; use the tray menu to quit.");
+    } else {
+        std::puts(" The console stays visible; press Ctrl+C to quit.");
+    }
     std::puts("================================================================");
     std::puts("");
     std::fflush(stdout);
 }
 
-} // namespace
-
-int main(int argc, char **argv)
+void print_usage()
 {
-    if (argc > 1 && std::strcmp(argv[1], "--selftest") == 0) {
-        return run_self_test();
+    std::puts("Usage: main.exe [--console | --selftest | --plugin-selftest |");
+    std::puts("                 --demo [WORD] | --demo-watch | --help]");
+    std::puts("  (no option)  Resident in the notification area. Right-click the");
+    std::puts("               icon for Reload / Exit; double-click it to show the");
+    std::puts("               log window.");
+    std::puts("  --console    Resident mode with a visible console (Ctrl+C quits).");
+}
+
+// 托盘常驻模式。console_mode=false 时使用隐藏的日志窗口，只留托盘图标。
+int run_resident(bool console_mode)
+{
+    HANDLE instance_mutex =
+        CreateMutexW(nullptr, FALSE, L"Local\\PlugPetMonitorResident");
+    if (instance_mutex != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
+        CloseHandle(instance_mutex);
+        return 0;
     }
 
-    g_old_output_cp = GetConsoleOutputCP();
-    SetConsoleOutputCP(CP_UTF8);
-
-    if (argc > 1 && std::strcmp(argv[1], "--demo") == 0) {
-        return run_key_demo(argc > 2 ? argv[2] : nullptr);
-    }
-    if (argc > 1 && std::strcmp(argv[1], "--demo-watch") == 0) {
-        return run_demo_watch();
+    if (!console_mode) {
+        // 独立日志窗口：启动时隐藏，日志从第一条开始保留；点 X 只隐藏。
+        log_window_create(GetModuleHandleW(nullptr));
     }
 
-    if (argc > 1 && std::strcmp(argv[1], "--plugin-selftest") == 0) {
-        bool ok = plugin_host_selftest(nullptr);
-        std::printf("plugin-selftest: %s\n", ok ? "PASS" : "FAIL");
-        return ok ? 0 : 1;
-    }
+    const bool output_ready = g_console_ready || g_log_ready;
 
-    // 关闭控制台输入回显和行输入：否则在本窗口里敲键时，conhost 会先
-    // 回显一遍，钩子又打印一遍。保留 ENABLE_PROCESSED_INPUT 让 Ctrl+C
-    // 仍然能结束程序。
-    HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
-    DWORD mode = 0;
-    if (GetConsoleMode(input, &mode)) {
-        g_old_input_mode = mode;
-        g_input_mode_saved = true;
-        SetConsoleMode(input, ENABLE_EXTENDED_FLAGS | ENABLE_PROCESSED_INPUT);
-        HANDLE drain = CreateThread(nullptr, 0, drain_console_input, nullptr, 0, nullptr);
-        if (drain) {
-            CloseHandle(drain);
+    if (!tray_create(GetModuleHandleW(nullptr))) {
+        if (output_ready) {
+            print_error("[tray] failed to create the tray icon\n");
+        } else {
+            MessageBoxW(nullptr,
+                        L"Failed to create the notification-area icon.",
+                        L"PlugPet Monitor", MB_ICONERROR);
         }
+        log_window_destroy();
+        if (instance_mutex != nullptr) {
+            CloseHandle(instance_mutex);
+        }
+        return 1;
     }
 
-    print_banner();
+    // --console 调试模式：关闭控制台输入回显和行输入，Ctrl+C 仍可结束程序。
+    if (console_mode && g_console_ready) {
+        HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+        DWORD mode = 0;
+        if (GetConsoleMode(input, &mode)) {
+            g_old_input_mode = mode;
+            g_input_mode_saved = true;
+            SetConsoleMode(input, ENABLE_EXTENDED_FLAGS | ENABLE_PROCESSED_INPUT);
+            HANDLE drain =
+                CreateThread(nullptr, 0, drain_console_input, nullptr, 0, nullptr);
+            if (drain) {
+                CloseHandle(drain);
+            }
+        }
+        SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
+    }
+
+    print_banner(!console_mode);
 
     if (!esp32_serial_connect()) {
         std::puts("[serial] warning: no ESP32 bound; plugins still run.");
@@ -253,14 +877,25 @@ int main(int argc, char **argv)
 
     plugin_host_start(nullptr);
 
-    SetConsoleCtrlHandler(console_ctrl_handler, TRUE);
-
     if (!keyboard_hook_install(on_key_event)) {
-        std::fprintf(stderr, "SetWindowsHookEx(WH_KEYBOARD_LL) failed: %lu\n",
-                     static_cast<unsigned long>(GetLastError()));
+        DWORD err = GetLastError();
+        if (output_ready) {
+            print_error("SetWindowsHookEx(WH_KEYBOARD_LL) failed: %lu\n",
+                        static_cast<unsigned long>(err));
+        } else {
+            wchar_t text[160];
+            swprintf(text, ARRAYSIZE(text),
+                     L"SetWindowsHookEx failed: %lu",
+                     static_cast<unsigned long>(err));
+            MessageBoxW(nullptr, text, L"PlugPet Monitor", MB_ICONERROR);
+        }
         shutdown_all();
+        log_window_destroy();
+        tray_destroy();
         restore_console();
-        std::system("pause");
+        if (instance_mutex != nullptr) {
+            CloseHandle(instance_mutex);
+        }
         return 1;
     }
 
@@ -272,6 +907,62 @@ int main(int argc, char **argv)
     }
 
     shutdown_all();
+    log_window_destroy();
+    tray_destroy();
     restore_console();
+    if (instance_mutex != nullptr) {
+        CloseHandle(instance_mutex);
+    }
     return ret < 0 ? 1 : 0;
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    // 命令行模式（自检/联调/显式 --console）复用启动它的 cmd 窗口；
+    // 没有参数时进入托盘模式，不创建可见控制台。
+    if (argc > 1) {
+        open_console(true);
+        g_old_output_cp = GetConsoleOutputCP();
+        SetConsoleOutputCP(CP_UTF8);
+    }
+
+    if (argc > 1 && std::strcmp(argv[1], "--selftest") == 0) {
+        return run_self_test();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--demo") == 0) {
+        return run_key_demo(argc > 2 ? argv[2] : nullptr);
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--demo-watch") == 0) {
+        return run_demo_watch();
+    }
+    if (argc > 1 && std::strcmp(argv[1], "--plugin-selftest") == 0) {
+        bool ok = plugin_host_selftest(nullptr);
+        std::printf("plugin-selftest: %s\n", ok ? "PASS" : "FAIL");
+        return ok ? 0 : 1;
+    }
+
+    bool console_mode = false;
+    if (argc > 1) {
+        if (std::strcmp(argv[1], "--console") == 0) {
+            console_mode = true;
+        } else if (std::strcmp(argv[1], "--help") == 0 ||
+                   std::strcmp(argv[1], "/?") == 0) {
+            print_usage();
+            return 0;
+        } else {
+            std::fprintf(stderr, "Unknown option: %s\n", argv[1]);
+            print_usage();
+            return 2;
+        }
+    }
+
+    return run_resident(console_mode);
+}
+
+// -mwindows（GUI 子系统）的入口；CRT 已装好 __argc/__argv，转交 main。
+int WINAPI WinMain(HINSTANCE, HINSTANCE, LPSTR, int)
+{
+    return main(__argc, __argv);
 }
