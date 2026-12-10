@@ -37,6 +37,9 @@ css_selector_node_t *ui_widget_create_selector_node(ui_widget_t *w)
                 strlist_sorted_add(&sn->status, w->status[i]);
         }
         css_selector_node_update(sn);
+        if (!sn->fullname) {
+                sn->fullname = y_strdup("*");
+        }
         return sn;
 }
 
@@ -51,8 +54,10 @@ css_selector_t *ui_widget_create_selector(ui_widget_t *w)
         s = css_selector_create(NULL);
         list_create(&list);
         for (parent = w; parent; parent = parent->parent) {
-                if (parent->id || parent->type || parent->classes ||
-                    parent->status) {
+                /* An anonymous subject still needs its own selector node.
+                 * Otherwise it is matched as its nearest named ancestor. */
+                if (parent == w || parent->id || parent->type ||
+                    parent->classes || parent->status) {
                         list_append(&list, parent);
                 }
         }
