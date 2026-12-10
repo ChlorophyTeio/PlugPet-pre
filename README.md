@@ -5,20 +5,20 @@
 > - 本项目在开发与 README 编写过程中使用了 AI 辅助。
 > - 上位机图形界面基于 [LCUI](https://github.com/lc-soft/LCUI) 开发。
 
-一个把**插件化设计**带进 ESP32 桌宠的项目：设备端固件读取 TF 卡或板载 Flash 的资源配置，PC 端用 **M/R 插件宿主**识别用户行为并实时下发指令，配套图形化助手完成动画、UI、事件与监控配置。
+PlugPet 把桌宠的外观和行为交给两套可独立更新的组件。**动画和 UI 是资源文件**，同步到 TF 卡或板载 Flash 即可更新，无需重新编译。**行为识别与响应由 Windows 端的 DLL 插件实现**：M 插件识别行为，宿主按绑定启用 R 插件，R 插件通过宿主向 ESP32 下发指令。更换行为无需重新烧录固件。
 
-- **设备端**：ESP32-S3 N16R8 + ST7789 240×240，支持 TF 卡或板载资源，使用 LVGL 8.4
-- **PC 端**：Win32 插件宿主（监控 M / 执行 R）+ LCUI 开发调试助手
-- **核心思路**：设备只管“显示 + 执行指令”，行为识别与响应全部做成可插拔
-  的 DLL；改动画/UI 不用重新编译，改行为不用重新烧录
+| 我想做什么 | 从哪里开始 |
+|---|---|
+| 第一次组装 ESP32-S3 N16R8 和 ST7789 屏幕 | [接线与烧录](#快速上手) |
+| 已有固件，播放自己的 GIF | [上位机：无 TF 卡时播放 GIF](PC_Assistant/README.md#无-tf-卡时播放-gif) |
+| 直接使用 Windows 发布包 | [发布目录使用说明](release/README.md) |
+| 为桌宠添加新行为 | [M/R 插件开发](PC_Patch/README.md) · [宿主配置](PC_Monitor/README.md) |
 
 ---
 
 [接线与烧录](#快速上手) · [上位机使用说明](PC_Assistant/README.md) · [固件与串口指令](ESP_drive/README.md) · [更新日志](CHANGELOG.md)
 
 构建验证和实机验收见[项目检查](document/项目检查.md)。
-
-Windows 下可以运行 `push_git.bat` 将当前提交推送到两个 GitHub 仓库。先自行提交要发布的文件，再运行脚本。`push_git.bat pre` 只推送到 `yukModule/PlugPet:pre`，`push_git.bat main` 只推送到 `ChlorophyTeio/PlugPet-pre:main`。Git 使用本机登录状态，并按普通推送规则检查远端分支。
 
 ## 快速上手
 
@@ -127,16 +127,18 @@ pio device monitor -e esp32s3_n16r8 --port COM7 --echo --eol LF
 ### 3. 准备资源并验证设备
 
 - **S3 用 TF 卡**：把 `release/sdcard/` 内的文件和子目录复制到 FAT32 卡根目录，使卡根目录直接包含 `config.txt`、`anim/` 和 `ui/`。断电插卡后再开机。
-- **没有 TF 卡**：启动日志会显示是否挂载了 `petdata`。关闭串口监视器，在仓库根目录打开命令提示符（CMD）同步资源。首次可用 `-Full`。日常省略该参数即可按文件比较 CRC32，传输缺失或变化的文件。
+- **没有 TF 卡**：固件使用板载 Flash 的 `petdata` 分区。关闭串口监视器，打开 `release/PC_Assistant.exe`，在 **工作区 → 加载配置** 后进入 **设备**，点 **连接 → 同步资源**。同步完成后点 **查询动画**，从日志查看设备加载的动画编号。
 
 如果之前在上位机重置过工作区，先确认 `release/sdcard/` 里有要同步的配置和素材。测试项目示例可使用完整发布包里的 `sdcard/`。
+
+也可以在源码仓库根目录的 CMD 运行下列命令。省略 `-Full` 时，工具会比较文件大小和 CRC32，只传输缺失或变化的文件。
 
 ```bat
 :: ESP32-S3 首次同步示例素材
 utils\DL_SD.bat COM7 -Full
 ```
 
-同步成功后固件会重读配置，回复 `bk:sdv`。可以在串口终端以 115200 8N1、行尾 LF 逐条输入下列指令，按 Enter 发送。
+同步成功后固件会重读配置，回复 `bk:sdv`。在上位机 **设备** 页可直接发送下列指令。使用独立串口终端时，先在上位机断开连接，再以 115200 8N1、行尾 LF 发送。
 
 | 发送 | 预期结果 |
 |---|---|
@@ -149,7 +151,7 @@ utils\DL_SD.bat COM7 -Full
 ### 4. 打开 Windows 上位机
 
 1. 打开 [PC_Assistant.exe](release/PC_Assistant.exe)，进入 **工作区 → 加载配置**。应用使用同级的 `sdcard/` 和 `PC_Monitor/`，使用发布包时请保留这两个目录。
-2. 在 **监控助手**填入实际 COM 口，点 **连接ESP32**。串口一次只由一个程序打开，连接前先关闭终端或独立的 `PC_Monitor/main.exe`。
+2. 点击顶栏的 ESP32 连接状态进入 **设备** 页。COM 口留空可自动查找，也可填写实际端口后点 **连接**。如果独立的插件宿主正在使用串口，从托盘菜单退出宿主后再连接。
 3. 在 **动画助手** 导入 GIF，导出到当前工作区，选中动画后点击 **同步并播放**。没有 TF 卡时，设备使用板载 Flash。以后只改动画或 UI，点 **设备 → 同步资源** 即可；需要调试时，可以在同一页手动发送串口命令。行为识别和响应继续由 Windows 端的 M/R DLL 提供，修改行为无需重新烧录 ESP32。
 
 需要长期运行 M/R 插件时，关闭上位机的串口连接，再在 `release/PC_Monitor/` 下运行：
@@ -394,6 +396,7 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 | 页面 | 能力 |
 |---|---|
 | **工作区** | 加载 `release/sdcard/config.txt`，查看动画、界面与触摸事件的数量，打开工作目录 |
+| **设备** | 连接或断开串口、同步工作区、查询动画、停止播放、手动发送命令和复制日志 |
 | **动画助手** | 按 240×240 等比预览、悬停首帧、改间隔保存、删除动画；GIF / 图片序列导出 `.espimg` 并追加 `[anim:X]` |
 | **UI 预览** | 预览 `ui/*.txt`，编辑仪表范围及当前值，切换图层 |
 | **触摸事件** | 编辑 13 个事件的 D/U/B/O 指令，通过预览框按钮模拟触摸 |
@@ -474,11 +477,13 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 
 ## 相关文档
 
-- `ESP_drive/README.md` — 固件配置、串口指令、缓存与 LVGL 细节
-- `PC_Monitor/README.md` — 宿主时序、`config.json`、串口协议
-- `PC_Patch/README.md` — M/R 插件开发与 ABI
-- `PC_Assistant/README.md` — 图形化助手各页面说明
-- `document/功能指令表.xlsx` — 串口指令规范
+- [固件配置、串口指令与 LVGL 显示](ESP_drive/README.md)
+- [插件宿主时序与配置](PC_Monitor/README.md)
+- [M/R 插件开发与 ABI](PC_Patch/README.md)
+- [图形化助手各页面说明](PC_Assistant/README.md)
+- [串口功能指令表（Excel）](document/功能指令表.xlsx)
+
+维护者在本地提交后，可以用仓库根目录的 `push_git.bat` 推送两个仓库。指定 `pre` 或 `main` 参数可分别推送到 `yukModule/PlugPet:pre` 或 `ChlorophyTeio/PlugPet-pre:main`。
 
 ## License
 
