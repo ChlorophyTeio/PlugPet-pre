@@ -28,6 +28,11 @@ bool animtools_select_gif(anim_build_t *b, char *err, size_t cap);
 bool animtools_select_sprite(anim_build_t *b, int interval,
                              char *err, size_t cap);
 
+/* 将原始帧缩放并放在输出画幅中，裁去画幅之外的部分。 */
+bool animtools_reframe(const anim_build_t *source, anim_build_t *result,
+                       int x, int y, int zoom, int width, int height,
+                       char *err, size_t cap);
+
 /* 释放一次导入生成的临时文件。 */
 void animtools_discard_build(const anim_build_t *b);
 

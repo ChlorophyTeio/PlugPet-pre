@@ -6,6 +6,7 @@
  * 标题栏由 ui.c 里的自绘顶栏承担。
  */
 #include "winframe.h"
+#include "ui.h"
 #include "resource.h"
 
 #include <stdbool.h>
@@ -103,9 +104,7 @@ static LRESULT CALLBACK frame_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
                 int border = resize_border(hwnd);
                 bool left, right, top, bottom;
 
-                if (IsZoomed(hwnd)) {
-                        return HTCLIENT;
-                }
+                if (IsZoomed(hwnd)) border = 0;
                 pt.x = GET_X_LPARAM(lparam);
                 pt.y = GET_Y_LPARAM(lparam);
                 GetWindowRect(hwnd, &rc);
@@ -136,6 +135,10 @@ static LRESULT CALLBACK frame_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
                 }
                 if (bottom) {
                         return HTBOTTOM;
+                }
+                if (ScreenToClient(hwnd, &pt)) {
+                        float scale = 96.0f / window_dpi(hwnd);
+                        if (app_ui_titlebar_hit(pt.x * scale, pt.y * scale)) return HTCAPTION;
                 }
                 return HTCLIENT;
         }
@@ -246,17 +249,6 @@ void app_window_get_client_size(int *width, int *height)
         if (height) {
                 *height = (int)MulDiv(rc.bottom - rc.top, 96, dpi);
         }
-}
-
-void app_window_begin_drag(void)
-{
-        HWND hwnd = app_window_hwnd();
-
-        if (!hwnd) {
-                return;
-        }
-        ReleaseCapture();
-        SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
 }
 
 void app_window_minimize(void)

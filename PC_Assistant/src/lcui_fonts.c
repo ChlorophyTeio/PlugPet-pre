@@ -34,6 +34,8 @@ static void lcui_windows_fonts_init(void)
                                 "C:/Windows/Fonts/consolab.ttf",
                                 "C:/Windows/Fonts/consolaz.ttf",
                                 "C:/Windows/Fonts/simsun.ttc",
+                                "C:/Windows/Fonts/Deng.ttf",
+                                "C:/Windows/Fonts/seguisym.ttf",
                                 "C:/Windows/Fonts/msyh.ttf",
                                 "C:/Windows/Fonts/msyh.ttc",
                                 "C:/Windows/Fonts/msyhbd.ttc",
@@ -42,9 +44,16 @@ static void lcui_windows_fonts_init(void)
         for (i = 0; i < sizeof(fonts) / sizeof(char *); ++i) {
                 pd_font_load_file(fonts[i]);
         }
-        lcui_fonts_set_default("Microsoft YaHei");
-        pd_font_family_set_alias("serif", "Simsun");
-        pd_font_family_set_alias("sans-serif", "Microsoft YaHei");
+        const char *default_font = "Microsoft YaHei";
+        if (!lcui_fonts_set_default(default_font)) {
+                default_font = "DengXian";
+                if (!lcui_fonts_set_default(default_font)) {
+                        default_font = "SimSun";
+                        lcui_fonts_set_default(default_font);
+                }
+        }
+        pd_font_family_set_alias("serif", "SimSun");
+        pd_font_family_set_alias("sans-serif", default_font);
         pd_font_family_set_alias("monospace", "Consolas");
 }
 

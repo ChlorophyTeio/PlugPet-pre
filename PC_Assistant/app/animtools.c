@@ -759,29 +759,26 @@ bool animtools_select_sprite(anim_build_t *b, int interval, char *err, size_t ca
         return ok;
 }
 
-bool animtools_esp_to_bmp_mirror(const wchar_t *esp, const wchar_t *bmp,
-                                 int mirror, char *err, size_t cap)
+static unsigned char *read_frame(const wchar_t *esp, int *width, int *height,
+                                 int *stride, int *big_endian, char *err, size_t cap)
 {
         FILE *fp;
-        unsigned char hdr[32];
-        unsigned char *data;
+        unsigned char hdr[32], *data;
         int fmt, endian, w, h, bpp;
         uint32_t size;
-        int row_size, image_size, file_size;
-        unsigned char hdr54[54];
-        unsigned char *row;
-        int y, x;
 
+        char name[MAX_PATH * 3];
+        file_name_utf8(esp, name, sizeof(name));
         fp = _wfopen(esp, L"rb");
         if (fp == NULL) {
-                snprintf(err, cap, "无法打开 %ls", esp);
-                return false;
+                snprintf(err, cap, "无法打开 %s", name);
+                return NULL;
         }
         if (fread(hdr, 1, 32, fp) != 32 || memcmp(hdr, "ESPI", 4) != 0 ||
             hdr[4] != 1) {
                 fclose(fp);
-                snprintf(err, cap, "不是有效的 .espimg：%ls", esp);
-                return false;
+                snprintf(err, cap, "不是有效的 .espimg：%s", name);
+                return NULL;
         }
         fmt = hdr[5];
         endian = hdr[6];
@@ -794,22 +791,100 @@ bool animtools_esp_to_bmp_mirror(const wchar_t *esp, const wchar_t *bmp,
             (fmt != 0 && fmt != 1) || endian > 1 ||
             size != (uint32_t)((size_t)w * h * bpp)) {
                 fclose(fp);
-                snprintf(err, cap, ".espimg 尺寸/数据无效：%ls", esp);
-                return false;
+                snprintf(err, cap, ".espimg 尺寸/数据无效：%s", name);
+                return NULL;
         }
         data = (unsigned char *)malloc(size);
         if (data == NULL) {
                 fclose(fp);
                 snprintf(err, cap, "内存不足。");
-                return false;
+                return NULL;
         }
         if (fread(data, 1, size, fp) != size) {
                 free(data);
                 fclose(fp);
-                snprintf(err, cap, "读取 .espimg 像素失败：%ls", esp);
-                return false;
+                snprintf(err, cap, "读取 .espimg 像素失败：%s", name);
+                return NULL;
         }
         fclose(fp);
+        *width = w;
+        *height = h;
+        *stride = bpp;
+        *big_endian = endian;
+        return data;
+}
+
+bool animtools_reframe(const anim_build_t *source, anim_build_t *result,
+                       int x, int y, int zoom, int width, int height,
+                       char *err, size_t cap)
+{
+        if (width < 1 || width > 240 || height < 1 || height > 240 ||
+            zoom < 1 || zoom > 400 || x < -8192 || x > 8192 || y < -8192 || y > 8192) {
+                snprintf(err, cap, "画幅或缩放超出范围。");
+                return false;
+        }
+
+        *result = *source;
+        result->w = width;
+        result->h = height;
+        if (!prepare_work(result, err, cap)) return false;
+
+        uint32_t *pixels = calloc((size_t)width * height, sizeof(*pixels));
+        if (!pixels) snprintf(err, cap, "编辑动画时内存不足。");
+        bool ok = pixels != NULL;
+        int scaled_w = (source->w * zoom + 50) / 100;
+        int scaled_h = (source->h * zoom + 50) / 100;
+        if (scaled_w < 1) scaled_w = 1;
+        if (scaled_h < 1) scaled_h = 1;
+        for (int i = 0; ok && i < source->frames; ++i) {
+                wchar_t path[MAX_PATH];
+                int w, h, stride, big_endian;
+                if (swprintf(path, MAX_PATH, L"%ls\\input_%d.espimg", source->esp_dir, i) < 0) {
+                        snprintf(err, cap, "动画源路径过长。");
+                        ok = false;
+                        break;
+                }
+                unsigned char *data = read_frame(path, &w, &h, &stride, &big_endian, err, cap);
+                if (!data) {
+                        ok = false;
+                        break;
+                }
+                memset(pixels, 0, (size_t)width * height * sizeof(*pixels));
+                for (int dy = 0; dy < height; ++dy) {
+                        int v = dy - y;
+                        if (v < 0 || v >= scaled_h) continue;
+                        for (int dx = 0; dx < width; ++dx) {
+                                int u = dx - x;
+                                if (u < 0 || u >= scaled_w) continue;
+                                const unsigned char *p = data +
+                                    ((size_t)(v * h / scaled_h) * w + u * w / scaled_w) * stride;
+                                uint16_t rgb = big_endian ? (uint16_t)(p[0] << 8 | p[1]) :
+                                                          (uint16_t)(p[1] << 8 | p[0]);
+                                uint32_t alpha = stride == 3 ? p[2] : 255u;
+                                pixels[(size_t)dy * width + dx] =
+                                    (alpha << 24) | ((uint32_t)(rgb & 0xf800) << 8) |
+                                    ((uint32_t)(rgb & 0x07e0) << 5) | ((uint32_t)(rgb & 0x001f) << 3);
+                        }
+                }
+                free(data);
+                ok = save_frame(result, (unsigned)i, pixels, err, cap);
+        }
+        free(pixels);
+        if (!ok) animtools_discard_build(result);
+        return ok;
+}
+
+bool animtools_esp_to_bmp_mirror(const wchar_t *esp, const wchar_t *bmp,
+                                 int mirror, char *err, size_t cap)
+{
+        int endian, w, h, bpp;
+        unsigned char *data = read_frame(esp, &w, &h, &bpp, &endian, err, cap);
+        if (!data) return false;
+        FILE *fp;
+        int row_size, image_size, file_size;
+        unsigned char hdr54[54];
+        unsigned char *row;
+        int y, x;
 
         row_size = (w * 3 + 3) & ~3;
         image_size = row_size * h;
@@ -841,7 +916,7 @@ bool animtools_esp_to_bmp_mirror(const wchar_t *esp, const wchar_t *bmp,
         fp = _wfopen(bmp, L"wb");
         if (fp == NULL) {
                 free(data);
-                snprintf(err, cap, "无法写入 BMP：%ls", bmp);
+                snprintf(err, cap, "无法写入动画预览 BMP。");
                 return false;
         }
         bool ok = fwrite(hdr54, 1, sizeof(hdr54), fp) == sizeof(hdr54);
@@ -873,7 +948,7 @@ bool animtools_esp_to_bmp_mirror(const wchar_t *esp, const wchar_t *bmp,
                         r = r * 255 / 31;
                         g = g * 255 / 63;
                         b = b * 255 / 31;
-                        if (fmt == 1) {
+                        if (bpp == 3) {
                                 a = p[2];
                                 r = r * a / 255;
                                 g = g * a / 255;

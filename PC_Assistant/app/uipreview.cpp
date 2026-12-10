@@ -72,13 +72,22 @@ static std::wstring u8_to_w(const std::string &s)
         if (s.empty()) {
                 return std::wstring();
         }
-        int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(),
-                                    NULL, 0);
+        UINT codepage = CP_UTF8;
+        const DWORD flags = MB_ERR_INVALID_CHARS;
+        int n = MultiByteToWideChar(codepage, flags, s.data(), (int)s.size(), NULL, 0);
         if (n <= 0) {
-                return std::wstring();
+                codepage = 54936;  // GB18030 for older Chinese UI descriptions.
+                n = MultiByteToWideChar(codepage, flags, s.data(), (int)s.size(), NULL, 0);
+        }
+        if (n <= 0) {
+                codepage = 936;
+                n = MultiByteToWideChar(codepage, flags, s.data(), (int)s.size(), NULL, 0);
+        }
+        if (n <= 0) {
+                return L"\ufffd";
         }
         std::wstring out((size_t)n, L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &out[0], n);
+        MultiByteToWideChar(codepage, flags, s.data(), (int)s.size(), &out[0], n);
         return out;
 }
 
@@ -484,7 +493,15 @@ static void draw_label(Graphics *g, const Comp &c, float s, int opa)
         if (size < 1.0f) {
                 size = 1.0f;
         }
-        Font font(L"Microsoft YaHei", size, FontStyleRegular, UnitPixel);
+        static const wchar_t *font_name = []() -> const wchar_t * {
+                for (const wchar_t *name : {L"Microsoft YaHei", L"DengXian",
+                                            L"SimSun", L"Noto Sans CJK SC"}) {
+                        FontFamily family(name);
+                        if (family.GetLastStatus() == Ok) return name;
+                }
+                return L"Segoe UI";
+        }();
+        Font font(font_name, size, FontStyleRegular, UnitPixel);
         StringFormat sf;
         sf.SetAlignment(align_of(c.align));
         sf.SetLineAlignment(valign_of(c.valign));

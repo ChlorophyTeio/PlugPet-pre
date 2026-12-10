@@ -184,6 +184,13 @@ static wchar_t g_make_bmps[MAX_FRAMES][MAX_PATH];
 static int g_make_bmp_count;
 static anim_build_t g_build;
 static bool g_build_valid;
+static anim_build_t g_make_edit;
+static ui_widget_t *g_make_frame_inputs[5];
+static int g_make_applied[5];
+static bool g_make_dragging;
+static POINT g_make_drag_start;
+
+enum { FRAME_X, FRAME_Y, FRAME_ZOOM, FRAME_W, FRAME_H };
 
 /* 播放状态（预览/制作共用） */
 static ui_widget_t *g_play_canvas;
@@ -302,7 +309,8 @@ enum {
         ED_K_MISC,
 };
 
-#define ED_CANVAS_SIDE 220
+static int g_ed_canvas_side = 220;
+static ui_widget_t *g_ed_preview_panel;
 #define ED_MAX_FIELDS 24
 
 static ui_widget_t *g_ed_win;
@@ -1512,6 +1520,8 @@ static void anim_preview_size(const anim_info_t *a, int *w, int *h)
 static void event_frame_tick(uint64_t timestamp);
 static void ed_frame_tick(uint64_t timestamp);
 static void mon_poll_drag(void);
+static void make_poll_drag(void);
+static int bound_size(int value, int min, int max);
 static void mon_clamp_graph_pan(void);
 
 static int g_win_saved_w;
@@ -1557,6 +1567,7 @@ static void on_frame(uint64_t timestamp, void *data)
         ed_frame_tick(timestamp);
         editor_scroll_frame();
         mon_poll_drag();
+        make_poll_drag();
         static uint64_t last_serial_check;
         if (timestamp - last_serial_check >= 1000) {
                 last_serial_check = timestamp;
@@ -1924,6 +1935,149 @@ static void on_anim_more(ui_widget_t *w, ui_event_t *event, void *arg)
 
 /* ---------------- 动画制作 ---------------- */
 
+static void make_frame_defaults(void)
+{
+        const int defaults[] = { 0, 0, 100,
+                                 g_build.w > 0 && g_build.w < 240 ? g_build.w : 240,
+                                 g_build.h > 0 && g_build.h < 240 ? g_build.h : 240 };
+        memcpy(g_make_applied, defaults, sizeof(defaults));
+        for (int i = 0; i < 5; ++i) set_int_input(g_make_frame_inputs[i], defaults[i]);
+}
+
+static const anim_build_t *make_current_build(void)
+{
+        return g_make_edit.esp_dir[0] ? &g_make_edit : &g_build;
+}
+
+static bool make_read_frame(int values[5])
+{
+        const int minimum[] = { -8192, -8192, 1, 1, 1 };
+        const int maximum[] = { 8192, 8192, 400, 240, 240 };
+
+        for (int i = 0; i < 5; ++i) {
+                if (!read_int_range(g_make_frame_inputs[i], minimum[i], maximum[i], &values[i])) {
+                        ui_text_set_content(g_make_status, "位置须在 ±8192 px 内，缩放 1–400%，画幅 1–240 px。");
+                        return false;
+                }
+        }
+        return true;
+}
+
+static void make_refresh_frames(const anim_build_t *build,
+                                 wchar_t previews[][MAX_PATH])
+{
+        char size[32];
+
+        stop_playback();
+        memcpy(g_make_bmps, previews, (size_t)build->frames * sizeof(previews[0]));
+        g_make_bmp_count = build->frames;
+        set_canvas_image_240(g_make_canvas, previews[0], build->w, build->h);
+        snprintf(size, sizeof(size), "%d × %d", build->w, build->h);
+        ui_text_set_content(g_make_size_value, size);
+}
+
+static bool make_render_frame(const int values[5], bool force)
+{
+        anim_build_t edited = {0};
+        wchar_t previews[MAX_FRAMES][MAX_PATH];
+        char err[1024];
+
+        if (!force && !memcmp(values, g_make_applied, sizeof(g_make_applied))) return true;
+
+        if (!animtools_reframe(&g_build, &edited, values[FRAME_X], values[FRAME_Y],
+                                values[FRAME_ZOOM], values[FRAME_W], values[FRAME_H],
+                                err, sizeof(err)) ||
+            animtools_build_bmps(&edited, previews, MAX_FRAMES, err, sizeof(err)) != edited.frames) {
+                animtools_discard_build(&edited);
+                ui_text_set_content(g_make_status, err);
+                return false;
+        }
+        make_refresh_frames(&edited, previews);
+        animtools_discard_build(&g_make_edit);
+        g_make_edit = edited;
+        memcpy(g_make_applied, values, sizeof(g_make_applied));
+        ui_text_set_content(g_make_status, "画幅已更新，可播放或导出。");
+        return true;
+}
+
+static bool make_apply_frame(bool force)
+{
+        int values[5];
+
+        if (!g_build_valid) {
+                ui_text_set_content(g_make_status, "请先导入 GIF 或图片。");
+                return false;
+        }
+        return make_read_frame(values) && make_render_frame(values, force);
+}
+
+static void on_make_apply(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        make_apply_frame(true);
+}
+
+static void on_make_fit_frame(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        if (!g_build_valid) {
+                ui_text_set_content(g_make_status, "请先导入 GIF 或图片。");
+                return;
+        }
+        int longest = g_build.w > g_build.h ? g_build.w : g_build.h;
+        int zoom = longest > 240 ? 24000 / longest : 100;
+        const int values[] = { (240 - (g_build.w * zoom + 50) / 100) / 2,
+                               (240 - (g_build.h * zoom + 50) / 100) / 2,
+                               zoom, 240, 240 };
+        for (int i = 0; i < 5; ++i) set_int_input(g_make_frame_inputs[i], values[i]);
+        make_render_frame(values, false);
+}
+
+static void on_make_reset_frame(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        if (!g_build_valid) return;
+        if (g_make_edit.esp_dir[0]) {
+                wchar_t previews[MAX_FRAMES][MAX_PATH];
+                char err[1024];
+                if (animtools_build_bmps(&g_build, previews, MAX_FRAMES, err, sizeof(err)) != g_build.frames) {
+                        ui_text_set_content(g_make_status, err);
+                        return;
+                }
+                make_refresh_frames(&g_build, previews);
+                animtools_discard_build(&g_make_edit);
+                g_make_edit = (anim_build_t){0};
+        }
+        make_frame_defaults();
+        ui_text_set_content(g_make_status, "已恢复原始画幅。");
+}
+
+static void on_make_canvas_down(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        if (g_build_valid && e->mouse.button == UI_MOUSE_BUTTON_LEFT) {
+                g_make_dragging = GetCursorPos(&g_make_drag_start) != 0;
+        }
+}
+
+static void make_poll_drag(void)
+{
+        if (!g_make_dragging || (GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return;
+        g_make_dragging = false;
+        if (g_active_page != PAGE_ANIM || g_anim_tab != 1 || !g_build_valid) return;
+
+        POINT end;
+        if (!GetCursorPos(&end)) return;
+        int side = MulDiv((int)g_make_canvas->border_box.width, app_window_dpi(), 96);
+        if (side < 1) return;
+        int dx = MulDiv(end.x - g_make_drag_start.x, 240, side);
+        int dy = MulDiv(end.y - g_make_drag_start.y, 240, side);
+        if (abs(dx) < 2 && abs(dy) < 2) return;
+        int values[5];
+        if (!make_read_frame(values)) return;
+        values[FRAME_X] = bound_size(values[FRAME_X] + dx, -8192, 8192);
+        values[FRAME_Y] = bound_size(values[FRAME_Y] + dy, -8192, 8192);
+        set_int_input(g_make_frame_inputs[FRAME_X], values[FRAME_X]);
+        set_int_input(g_make_frame_inputs[FRAME_Y], values[FRAME_Y]);
+        make_render_frame(values, false);
+}
+
 static void on_make_import_asset(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         bool gif = (intptr_t)e->data != 0;
@@ -1948,16 +2102,14 @@ static void on_make_import_asset(ui_widget_t *w, ui_event_t *e, void *arg)
                 return;
         }
 
-        stop_playback();
-        set_canvas_image_240(g_make_canvas, previews[0], b.w, b.h);
+        make_refresh_frames(&b, previews);
+        animtools_discard_build(&g_make_edit);
+        g_make_edit = (anim_build_t){0};
         if (g_build_valid) animtools_discard_build(&g_build);
         g_build = b;
         g_build_valid = true;
-        g_make_bmp_count = count;
-        memcpy(g_make_bmps, previews, (size_t)count * sizeof(previews[0]));
+        make_frame_defaults();
         ui_textinput_set_text(g_make_name_input, b.name);
-        snprintf(buf, sizeof(buf), "%dx%d", b.w, b.h);
-        ui_text_set_content(g_make_size_value, buf);
         set_int_input(g_make_interval_input, b.t);
         snprintf(buf, sizeof(buf), "%d", b.frames);
         ui_text_set_content(g_make_frames_value, buf);
@@ -1984,8 +2136,10 @@ static void on_make_play(ui_widget_t *w, ui_event_t *e, void *arg)
                 ui_text_set_content(g_make_status, "请输入 5–60000 ms 的整数。");
                 return;
         }
+        if (!make_apply_frame(false)) return;
+        const anim_build_t *build = make_current_build();
         start_playback(g_make_canvas, g_make_bmps, g_make_bmp_count, interval,
-                       g_build.w, g_build.h, g_make_play_label);
+                       build->w, build->h, g_make_play_label);
 }
 
 static void on_make_clear(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -1996,7 +2150,11 @@ static void on_make_clear(ui_widget_t *w, ui_event_t *e, void *arg)
         stop_playback();
         set_canvas_blank(g_make_canvas);
         if (g_build_valid) animtools_discard_build(&g_build);
+        g_build = (anim_build_t){0};
         g_build_valid = false;
+        animtools_discard_build(&g_make_edit);
+        g_make_edit = (anim_build_t){0};
+        make_frame_defaults();
         g_make_bmp_count = 0;
         ui_textinput_set_text(g_make_name_input, "");
         ui_text_set_content(g_make_size_value, "—");
@@ -2036,11 +2194,13 @@ static void on_make_export(ui_widget_t *w, ui_event_t *e, void *arg)
                 ui_text_set_content(g_make_status, "请输入 5–60000 ms 的整数。");
                 return;
         }
-        if (!animtools_export(&g_build, g_sdcard, wname, msg, sizeof(msg))) {
+        if (!make_apply_frame(false)) return;
+        const anim_build_t *build = make_current_build();
+        if (!animtools_export(build, g_sdcard, wname, msg, sizeof(msg))) {
                 ui_text_set_content(g_make_status, msg);
                 return;
         }
-        index = espcfg_add_anim(name, g_build.frames, g_build.w, g_build.h, t,
+        index = espcfg_add_anim(name, build->frames, build->w, build->h, t,
                                 msg, sizeof(msg));
         if (index < 0) {
                 animtools_discard_export(g_sdcard, wname);
@@ -3786,6 +3946,7 @@ static ui_widget_t *ed_make_field(ui_widget_t *row, const char *label,
         ui_widget_append(column, caption);
         st(input, "margin-top", "3px");
         st(input, "height", "30px");
+        st(input, "min-width", "0px");
         st(input, "flex-shrink", "0");
         st(input, "font-size", "14px");
         ui_widget_on(input, "change", on_ed_field_change, NULL);
@@ -4074,7 +4235,7 @@ static void ed_build_output(void)
         ed_build_event_picker();
 }
 
-static void on_titlebar_drag(ui_widget_t *w, ui_event_t *e, void *arg);
+static ui_widget_t *main_drag_area, *editor_drag_area;
 
 static void ed_build_chrome(void)
 {
@@ -4109,7 +4270,7 @@ static void ed_build_chrome(void)
         title = make_text("指令编辑器", "18px", "fg-title", 1);
         st(title, "pointer-events", "none");
         ui_widget_append(title_drag, title);
-        ui_widget_on(title_drag, "mousedown", on_titlebar_drag, NULL);
+        editor_drag_area = title_drag;
         ui_widget_append(titlebar, title_drag);
         btns = ui_create_widget(NULL);
         st(btns, "display", "flex");
@@ -4155,6 +4316,7 @@ static void ed_build_content(void)
         g_ed_drag = false;
         g_ed_field_count = 0;
         g_ed_canvas = g_ed_res = g_ed_res_text = g_ed_coord = NULL;
+        g_ed_preview_panel = NULL;
         g_ed_play_label = g_ed_in_x = g_ed_in_y = g_ed_in_rtc = NULL;
         for (int i = 0; i < 6; i++) {
                 set_paint(g_ed_tabs[i], i == g_ed_kind ? "edge-selected" : "edge-panel");
@@ -4329,6 +4491,21 @@ static void ed_frame_tick(uint64_t timestamp)
                 ed_build_content();
         }
         if (!g_ed_open) return;
+        if (g_ed_canvas && g_ed_preview_panel) {
+                int width = 0, height = 0;
+                app_window_get_client_size(&width, &height);
+                int side = bound_size(width / 3, 180, 300);
+                side = bound_size(side, 180, bound_size(height - 350, 180, 300));
+                if (g_ed_canvas_side != side) {
+                        char size[24];
+                        g_ed_canvas_side = side;
+                        ui_widget_resize(g_ed_canvas, side, side);
+                        snprintf(size, sizeof(size), "%dpx", side + 26);
+                        st(g_ed_preview_panel, "width", size);
+                        if (!g_ed_playing) ed_update_canvas();
+                }
+        }
+        if (g_ed_drag && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) g_ed_drag = false;
         if (g_ed_command_dirty) {
                 g_ed_command_dirty = false;
                 if (ed_refresh_command(true) && !g_ed_playing) ed_update_canvas();
@@ -4391,9 +4568,9 @@ static void ed_frame_tick(uint64_t timestamp)
                         ny = g_ed_ml_play_y +
                              (int)((g_ed_ml_dy - g_ed_ml_play_y) * q);
                 }
-                snprintf(buf, sizeof(buf), "%.1fpx", nx * (ED_CANVAS_SIDE / 240.0f));
+                snprintf(buf, sizeof(buf), "%.1fpx", nx * (g_ed_canvas_side / 240.0f));
                 st(g_ed_res, "left", buf);
-                snprintf(buf, sizeof(buf), "%.1fpx", ny * (ED_CANVAS_SIDE / 240.0f));
+                snprintf(buf, sizeof(buf), "%.1fpx", ny * (g_ed_canvas_side / 240.0f));
                 st(g_ed_res, "top", buf);
                 if (p >= 1.0f) {
                         if (g_ed_ml_repeat <= 0) {
@@ -4455,7 +4632,7 @@ static void on_ed_play_preview(ui_widget_t *w, ui_event_t *e, void *arg)
 static void ed_update_canvas(void)
 {
         int w, h;
-        float sc = ED_CANVAS_SIDE / 240.0f;
+        float sc = g_ed_canvas_side / 240.0f;
         char buf[96];
 
         if (g_ed_res == NULL) {
@@ -4551,12 +4728,13 @@ static void on_ed_canvas_down(ui_widget_t *w, ui_event_t *e, void *arg)
 
         (void)w;
         (void)arg;
-        if (g_ed_canvas == NULL) {
+        if (g_ed_canvas == NULL || g_ed_kind == ED_K_SU ||
+            e->mouse.button != UI_MOUSE_BUTTON_LEFT) {
                 return;
         }
         ed_canvas_local(e, &lx, &ly);
-        dev_x = lx * 240.0f / ED_CANVAS_SIDE;
-        dev_y = ly * 240.0f / ED_CANVAS_SIDE;
+        dev_x = lx * 240.0f / g_ed_canvas_side;
+        dev_y = ly * 240.0f / g_ed_canvas_side;
         g_ed_drag = true;
         g_ed_drag_dx = dev_x - (float)g_ed_x;
         g_ed_drag_dy = dev_y - (float)g_ed_y;
@@ -4573,12 +4751,12 @@ static void on_ed_canvas_move(ui_widget_t *w, ui_event_t *e, void *arg)
                 return;
         }
         ed_canvas_local(e, &lx, &ly);
-        dev_x = lx * 240.0f / ED_CANVAS_SIDE - g_ed_drag_dx;
-        dev_y = ly * 240.0f / ED_CANVAS_SIDE - g_ed_drag_dy;
+        dev_x = lx * 240.0f / g_ed_canvas_side - g_ed_drag_dx;
+        dev_y = ly * 240.0f / g_ed_canvas_side - g_ed_drag_dy;
         if (dev_x < 0) dev_x = 0;
-        if (dev_x > 240) dev_x = 240;
+        if (dev_x > 239) dev_x = 239;
         if (dev_y < 0) dev_y = 0;
-        if (dev_y > 240) dev_y = 240;
+        if (dev_y > 239) dev_y = 239;
         g_ed_x = (int)(dev_x + 0.5f);
         g_ed_y = (int)(dev_y + 0.5f);
         if (g_ed_in_x) set_int_input(g_ed_in_x, g_ed_x);
@@ -4600,7 +4778,7 @@ static ui_widget_t *ed_make_canvas(void)
         ui_widget_t *canvas = ui_create_widget(NULL);
         ui_widget_t *res;
 
-        ui_widget_resize(canvas, ED_CANVAS_SIDE, ED_CANVAS_SIDE);
+        ui_widget_resize(canvas, g_ed_canvas_side, g_ed_canvas_side);
         st(canvas, "overflow", "hidden");
         st(canvas, "box-sizing", "border-box");
         st(canvas, "position", "relative");
@@ -5117,7 +5295,10 @@ static ui_widget_t *ed_preview_form(const char *title, const char *hint, bool pl
         ui_widget_append(g_ed_body, layout);
 
         ui_widget_t *preview = theme_box("pp-column");
-        st(preview, "width", "246px");
+        char size[24];
+        snprintf(size, sizeof(size), "%dpx", g_ed_canvas_side + 26);
+        st(preview, "width", size);
+        g_ed_preview_panel = preview;
         st(preview, "flex-shrink", "0");
         st(preview, "padding", "12px");
         st(preview, "box-sizing", "border-box");
@@ -5297,7 +5478,7 @@ static int ed_su_render(void)
         if (scale <= 0.01f) {
                 scale = 1.0f;
         }
-        pixel = (int)(ED_CANVAS_SIDE * scale + 0.5f);
+        pixel = (int)(g_ed_canvas_side * scale + 0.5f);
         swprintf(bmp, MAX_PATH, L"%ls\\edu%u.bmp", g_preview_dir,
                  ++g_ed_bmp_seq);
         if (u->dir[0]) {
@@ -6045,81 +6226,87 @@ static void build_anim_make(ui_widget_t *page)
         st(g_make_canvas, "width", "264px");
         st(g_make_canvas, "height", "264px");
         ui_widget_append(left, g_make_canvas);
+        ui_widget_on(g_make_canvas, "mousedown", on_make_canvas_down, NULL);
         st(left, "height", "100%");
 
-        row = ui_create_widget(NULL);
+        row = theme_box("pp-row");
+        st(row, "border", "none");
         st(row, "display", "flex");
         st(row, "align-items", "center");
         st(row, "margin-top", "8px");
-        st(row, "width", "310px");
+        st(row, "width", "100%");
         st(row, "flex-shrink", "0");
         ui_widget_append(left, row);
         {
-                ui_widget_t *lab = make_text("标签：", "17px", "fg-body", 0);
-                st(lab, "width", "90px");
+                ui_widget_t *lab = make_text("标签：", "14px", "fg-body", 0);
+                st(lab, "width", "76px");
                 ui_widget_append(row, lab);
-                g_make_name_input = make_text_input("", "220px", "anim_name");
+                g_make_name_input = make_text_input("", "150px", "anim_name");
                 st(g_make_name_input, "height", "28px");
                 ui_widget_append(row, g_make_name_input);
         }
-        row = ui_create_widget(NULL);
+        row = theme_box("pp-row");
+        st(row, "border", "none");
         st(row, "display", "flex");
         st(row, "align-items", "center");
         st(row, "margin-top", "4px");
-        st(row, "width", "310px");
+        st(row, "width", "100%");
         st(row, "flex-shrink", "0");
         ui_widget_append(left, row);
         {
                 ui_widget_t *lab =
-                    make_text("帧尺寸：", "17px", "fg-body", 0);
-                st(lab, "width", "90px");
+                    make_text("帧尺寸：", "14px", "fg-body", 0);
+                st(lab, "width", "76px");
                 ui_widget_append(row, lab);
                 g_make_size_value = make_text("—", "16px", "fg-title", 0);
                 st(g_make_size_value, "width", "100px");
                 ui_widget_append(row, g_make_size_value);
                 {
                         ui_widget_t *unit =
-                            make_text("（自动读取）", "13px",
+                            make_text("输出画幅", "13px",
                                       "fg-subtle", 0);
                         ui_widget_append(row, unit);
                 }
         }
-        row = ui_create_widget(NULL);
+        row = theme_box("pp-row");
+        st(row, "border", "none");
         st(row, "display", "flex");
         st(row, "align-items", "center");
         st(row, "margin-top", "4px");
-        st(row, "width", "310px");
+        st(row, "width", "100%");
         st(row, "flex-shrink", "0");
         ui_widget_append(left, row);
         {
                 ui_widget_t *lab =
-                    make_text("播放间隔：", "17px", "fg-body", 0);
-                st(lab, "width", "90px");
+                    make_text("播放间隔：", "14px", "fg-body", 0);
+                st(lab, "width", "76px");
                 ui_widget_append(row, lab);
                 g_make_interval_input = make_text_input("100", "86px", "ms");
                 st(g_make_interval_input, "height", "28px");
                 ui_widget_append(row, g_make_interval_input);
         }
-        row = ui_create_widget(NULL);
+        row = theme_box("pp-row");
+        st(row, "border", "none");
         st(row, "display", "flex");
         st(row, "align-items", "center");
         st(row, "margin-top", "4px");
-        st(row, "width", "310px");
+        st(row, "width", "100%");
         st(row, "flex-shrink", "0");
         ui_widget_append(left, row);
         {
-                ui_widget_t *lab = make_text("帧数：", "17px", "fg-body", 0);
-                st(lab, "width", "90px");
+                ui_widget_t *lab = make_text("帧数：", "14px", "fg-body", 0);
+                st(lab, "width", "76px");
                 ui_widget_append(row, lab);
-                g_make_frames_value = make_text("0", "17px", "fg-title", 0);
+                g_make_frames_value = make_text("0", "14px", "fg-title", 0);
                 ui_widget_append(row, g_make_frames_value);
         }
 
-        row = ui_create_widget(NULL);
+        row = theme_box("pp-row");
+        st(row, "border", "none");
         st(row, "display", "flex");
         st(row, "flex-direction", "row");
         st(row, "margin-top", "10px");
-        st(row, "width", "310px");
+        st(row, "width", "100%");
         st(row, "flex-shrink", "0");
         ui_widget_append(left, row);
         {
@@ -6157,38 +6344,98 @@ static void build_anim_make(ui_widget_t *page)
         st(right, "flex-direction", "column");
         ui_widget_append(body, right);
 
-        title = make_text("资源选择", "18px", "fg-title", 1);
-        st(title, "margin-bottom", "14px");
+        title = make_text("导入素材", "16px", "fg-title", 1);
+        st(title, "margin-bottom", "8px");
         ui_widget_append(right, title);
-        {
-                ui_widget_t *btn =
-                    make_action_button("导入 GIF", on_make_import_asset,
-                                       (void *)(intptr_t)1, NULL);
-                st(btn, "width", "180px");
-                ui_widget_append(right, btn);
+        ui_widget_append(right, make_action_button("导入 GIF", on_make_import_asset,
+                                                   (void *)(intptr_t)1, NULL));
+        ui_widget_t *sequence = make_action_button("导入图片序列", on_make_import_asset, NULL, NULL);
+        st(sequence, "margin-top", "6px");
+        ui_widget_append(right, sequence);
+
+        title = make_text("移动与裁剪", "16px", "fg-title", 1);
+        st(title, "margin-top", "12px");
+        st(title, "margin-bottom", "6px");
+        ui_widget_append(right, title);
+        const char *labels[] = { "X", "Y", "缩放 %", "宽", "高" };
+        const char *defaults[] = { "0", "0", "100", "240", "240" };
+
+        for (int i = 0; i < 5; ++i) {
+                if (i != FRAME_Y && i != FRAME_H) {
+                        row = theme_box("pp-row");
+                        st(row, "border", "none");
+                        st(row, "display", "flex");
+                        st(row, "align-items", "center");
+                        st(row, "margin-bottom", "6px");
+                        ui_widget_append(right, row);
+                }
+                ui_widget_t *label = make_text(labels[i], "12px", "fg-muted", 0);
+                st(label, "margin-right", "5px");
+                st(label, "flex-shrink", "0");
+                if (i == FRAME_Y || i == FRAME_H) st(label, "margin-left", "8px");
+                ui_widget_append(row, label);
+                g_make_frame_inputs[i] = make_text_input(defaults[i], "53px", "");
+                st(g_make_frame_inputs[i], "height", "27px");
+                st(g_make_frame_inputs[i], "min-width", "0px");
+                st(g_make_frame_inputs[i], "max-width", "53px");
+                st(g_make_frame_inputs[i], "flex-shrink", "0");
+                st(g_make_frame_inputs[i], "padding", "3px 5px");
+                st(g_make_frame_inputs[i], "font-size", "13px");
+                ui_widget_append(row, g_make_frame_inputs[i]);
         }
-        {
-                ui_widget_t *btn = make_action_button(
-                    "导入图片序列", on_make_import_asset, NULL, NULL);
-                st(btn, "width", "180px");
-                st(btn, "margin-top", "14px");
-                ui_widget_append(right, btn);
+
+        row = theme_box("pp-row");
+        st(row, "border", "none");
+        st(row, "display", "flex");
+        st(row, "margin-top", "3px");
+        ui_widget_append(right, row);
+        ui_widget_append(row, make_action_button("应用", on_make_apply, NULL, NULL));
+        ui_widget_t *fit = make_action_button("适配", on_make_fit_frame, NULL, NULL);
+        st(fit, "margin-left", "5px");
+        ui_widget_append(row, fit);
+        ui_widget_t *reset = make_action_button("还原", on_make_reset_frame, NULL, NULL);
+        st(reset, "margin-left", "5px");
+        ui_widget_append(row, reset);
+        for (int i = 0; i < 3; ++i) {
+                ui_widget_t *button = ui_widget_get_child(row, i);
+                st(button, "padding", "0px");
+                st(button, "height", "29px");
+                st(button, "min-width", "0px");
+                st(button, "width", "52px");
+                ui_widget_t *label = ui_widget_get_child(button, 0);
+                st(label, "width", "100%");
+                st(label, "text-align", "center");
+                st(label, "font-size", "13px");
         }
-        g_make_status = make_text("", "13px", "fg-title", 0);
+
+        hint = make_text("拖动画布可移动。画幅外裁去，空白保留透明。", "12px", "fg-muted", 0);
+        make_wrap(hint);
+        st(hint, "margin-top", "8px");
+        st(hint, "min-height", "34px");
+        ui_widget_append(right, hint);
+        g_make_status = make_text("", "12px", "fg-title", 0);
         make_wrap(g_make_status);
         st(g_make_status, "width", "100%");
-        st(g_make_status, "min-height", "78px");
-        st(g_make_status, "flex-shrink", "0");
-        st(g_make_status, "margin-top", "16px");
+        st(g_make_status, "margin-top", "5px");
+        st(g_make_status, "min-height", "34px");
         ui_widget_append(right, g_make_status);
+}
 
-        hint = make_text("每组最多 128 帧。\n图片序列按文件名编号排序。",
-                         "12px", "fg-muted", 0);
-        make_wrap(hint);
-        st(hint, "width", "100%");
-        st(hint, "min-height", "36px");
-        st(hint, "flex-shrink", "0");
-        ui_widget_append(right, hint);
+static void on_ui_edit_source(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        const ui_info_t *ui = espcfg_ui(g_ui_sel);
+        wchar_t path[MAX_PATH];
+
+        if (!ui || !ui->dir[0] || !espcfg_ui_file_path(ui, path, MAX_PATH)) {
+                ui_text_set_content(g_ui_status, "请选择带描述文件的界面。");
+                return;
+        }
+        if ((INT_PTR)ShellExecuteW(app_window_hwnd(), L"open", path,
+                                    NULL, NULL, SW_SHOWNORMAL) <= 32) {
+                ui_text_set_content(g_ui_status, "无法打开描述文件，请检查文件关联。");
+                return;
+        }
+        ui_text_set_content(g_ui_status, "保存描述文件后，点击重载查看效果。");
 }
 
 static void build_ui_page(ui_widget_t *page)
@@ -6241,7 +6488,7 @@ static void build_ui_page(ui_widget_t *page)
 
         row = theme_box("pp-row");
         st(row, "margin-top", "12px");
-        st(row, "width", "310px");
+        st(row, "width", "100%");
         st(row, "height", "24px");
         st(row, "flex-shrink", "0");
         st(row, "overflow", "hidden");
@@ -6262,13 +6509,14 @@ static void build_ui_page(ui_widget_t *page)
         st(row, "flex-shrink", "0");
         ui_widget_t *controls[] = {
                 make_action_button("重载", on_ui_reset, NULL, NULL),
+                make_action_button("编辑文件", on_ui_edit_source, NULL, NULL),
                 make_action_button("仪表设置", on_meter_toggle, NULL, &g_meter_toggle_label),
                 make_action_button("切换图层", on_ui_layer, NULL, &g_ui_layer_label),
                 make_danger_button("移除", on_ui_delete, NULL),
         };
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < 5; i++) {
                 st(controls[i], "height", "32px");
-                st(controls[i], "padding", "0px 8px");
+                st(controls[i], "padding", "0px 6px");
                 if (i > 0) st(controls[i], "margin-left", "6px");
                 ui_widget_append(row, controls[i]);
         }
@@ -9767,12 +10015,14 @@ static hover_btn_t g_win_min_hover;
 static hover_btn_t g_win_max_hover;
 static hover_btn_t g_win_close_hover;
 
-static void on_titlebar_drag(ui_widget_t *w, ui_event_t *e, void *arg)
+int app_ui_titlebar_hit(float x, float y)
 {
-        (void)w;
-        (void)e;
-        (void)arg;
-        app_window_begin_drag();
+        ui_widget_t *area = g_ed_open || g_editor_standalone ? editor_drag_area : main_drag_area;
+        float left, top;
+        if (!area) return 0;
+        ui_widget_get_offset(area, NULL, &left, &top);
+        return x >= left && y >= top && x < left + area->border_box.width &&
+               y < top + area->border_box.height;
 }
 
 static void on_win_min_click(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -10096,7 +10346,7 @@ void app_ui_init(void)
         ui_widget_add_class(title_drag, "pp-fill");
         st(title_drag, "height", "100%");
         st(title_drag, "padding-left", "16px");
-        ui_widget_on(title_drag, "mousedown", on_titlebar_drag, NULL);
+        main_drag_area = title_drag;
         ui_widget_append(topbar, title_drag);
 
         mark = theme_box("pp-row");
@@ -10326,6 +10576,7 @@ void app_editor_init(void)
 
 void app_ui_destroy(void)
 {
+        main_drag_area = editor_drag_area = NULL;
         if (g_frame_req >= 0) {
                 lcui_cancel_frame(g_frame_req);
                 g_frame_req = -1;
@@ -10335,6 +10586,11 @@ void app_ui_destroy(void)
                 anim_build_t preview = {0};
                 wcscpy(preview.esp_dir, g_preview_dir);
                 animtools_discard_build(&preview);
+        }
+        if (g_build_valid) {
+                stop_playback();
+                animtools_discard_build(&g_build);
+                animtools_discard_build(&g_make_edit);
         }
         mon_uninstall_key_hook();
         monrun_stop();

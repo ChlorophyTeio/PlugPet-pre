@@ -14,7 +14,6 @@ void app_window_merge_titlebar(void);
 void app_window_release_icons(void);
 void app_window_get_client_size(int *width, int *height);
 int app_window_dpi(void);
-void app_window_begin_drag(void);
 void app_window_minimize(void);
 void app_window_toggle_maximize(void);
 void app_window_close(void);
