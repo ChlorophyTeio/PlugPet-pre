@@ -44,6 +44,7 @@ int esp_link_handshake_ms(char *msg, size_t msg_cap, int total_ms);
 /* 读一行，timeout_ms 内没有完整行返回 0。0 只检查已到达的数据。
  * 触摸应答由连接层缓存，普通串口消费者继续读取其它应答。 */
 int esp_link_read_line(char *buf, size_t cap, int timeout_ms);
+void esp_link_observe_lines(void (*observer)(const char *));
 
 int esp_link_valid_com(const wchar_t *name);
 int esp_link_probe(const wchar_t *port, char *msg, size_t msg_cap, int timeout_ms);

@@ -8,6 +8,7 @@
 #include "winframe.h"
 #include "ui.h"
 #include "resource.h"
+#include "resource_sync.h"
 
 #include <stdbool.h>
 
@@ -93,6 +94,12 @@ static LRESULT CALLBACK frame_wndproc(HWND hwnd, UINT msg, WPARAM wparam,
                                       LPARAM lparam)
 {
         switch (msg) {
+        case WM_CLOSE:
+                if (resource_sync_active()) {
+                        MessageBeep(MB_ICONINFORMATION);
+                        return 0;
+                }
+                break;
         case WM_NCCALCSIZE:
                 if (wparam) {
                         return 0;

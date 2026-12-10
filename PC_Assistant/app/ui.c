@@ -19,12 +19,12 @@
 #include "esp_link.h"
 #include "espcfg.h"
 #include "moncfg.h"
+#include "resource_sync.h"
 #include "ui_icon.h"
 #include "ui_theme.h"
 #include "uipreview.h"
 #include "winframe.h"
 
-#define NAV_COUNT 6
 #define MAX_FRAMES ANIMTOOLS_MAX_FRAMES
 
 enum {
@@ -34,6 +34,8 @@ enum {
         PAGE_RES,
         PAGE_MON,
         PAGE_TEST,
+        PAGE_DEVICE,
+        NAV_COUNT,
 };
 
 typedef struct nav_item {
@@ -60,7 +62,7 @@ typedef struct toggle_btn {
 } toggle_btn_t;
 
 static const char *NAV_TEXT[NAV_COUNT] = {
-    "工作区", "动画助手", "UI 预览", "触摸事件", "监控助手", "联调检查",
+    "工作区", "动画助手", "UI 预览", "触摸事件", "监控助手", "联调检查", "设备",
 };
 
 static const app_icon_t NAV_ICONS[NAV_COUNT] = {
@@ -70,6 +72,7 @@ static const app_icon_t NAV_ICONS[NAV_COUNT] = {
     [PAGE_RES] = ICON_TOUCH,
     [PAGE_MON] = ICON_MONITOR,
     [PAGE_TEST] = ICON_CHECK,
+    [PAGE_DEVICE] = ICON_TERMINAL,
 };
 
 enum {
@@ -125,13 +128,23 @@ static ui_widget_t *g_workspace_screen_label;
 static wchar_t g_workspace_bmp[MAX_PATH];
 static ui_widget_t *g_connection_dot;
 static ui_widget_t *g_connection_label;
+static ui_widget_t *g_device_port_input;
+static ui_widget_t *g_device_command_input;
+static ui_widget_t *g_device_connection;
+static ui_widget_t *g_device_connect_label;
+static ui_widget_t *g_device_status;
+static ui_widget_t *g_device_log;
+static char g_device_lines[8192];
+static bool g_device_log_dirty;
+static wchar_t g_device_sync_port[64];
+static int g_device_sync_anim = -1;
 static check_row_t g_checks[CHECK_COUNT];
 static ui_widget_t *g_check_next_label;
 static bool g_load_attempted;
 static ui_widget_t *g_win_max_icon;
 static bool g_win_maximized;
 
-static action_btn_t g_actions[64];
+static action_btn_t g_actions[80];
 static int g_action_count;
 
 /* 常驻开关（页面只建一次，如连接ESP32）与 Inspector 开关分开池子。 */
@@ -524,6 +537,8 @@ static void mon_runtime_frame(void);
 static void meter_preview_frame(void);
 static void mon_log_refresh(bool force);
 static void mon_uninstall_key_hook(void);
+static void device_frame(void);
+static void on_device_play_anim(ui_widget_t *, ui_event_t *, void *);
 
 /* Inspector 每次刷新都会重建按钮，使用独立的小池子，避免耗尽全局 g_actions。 */
 #define MON_ACTION_MAX 40
@@ -604,6 +619,7 @@ static scroll_box_t g_mon_log_scroll;
 static scroll_box_t g_anim_list_scroll;
 static scroll_box_t g_ui_list_scroll;
 static scroll_box_t g_editor_scroll;
+static scroll_box_t g_device_scroll;
 
 static void scroll_box_move(scroll_box_t *box, bool bottom)
 {
@@ -1256,7 +1272,8 @@ static ui_widget_t *make_delete_button(ui_event_handler_t click, void *data)
 
 static bool nav_enabled(int index)
 {
-        return index == PAGE_LOAD || index == PAGE_TEST || g_ready;
+        return index == PAGE_LOAD || index == PAGE_TEST || index == PAGE_DEVICE ||
+               g_ready;
 }
 
 static void apply_nav_style(int index, int hovered)
@@ -1577,6 +1594,7 @@ static void on_frame(uint64_t timestamp, void *data)
         }
         mon_runtime_frame();
         mon_touch_frame();
+        device_frame();
         meter_preview_frame();
         if (g_win_max_icon) {
                 bool maximized = IsZoomed(app_window_hwnd()) != 0;
@@ -4345,7 +4363,7 @@ static void ed_rebuild(void)
 
 static void ed_open(void)
 {
-        if (g_ed_open) return;
+        if (g_ed_open || resource_sync_active()) return;
         g_ed_open = true;
         if (g_active_page == PAGE_RES) g_ed_target = g_event_sel;
         ed_update_event_label();
@@ -5791,6 +5809,7 @@ static void show_page(int page)
 {
         int i;
 
+        if (resource_sync_active() && page != PAGE_DEVICE) return;
         if (!nav_enabled(page)) {
                 page = PAGE_LOAD;
         }
@@ -5983,6 +6002,11 @@ static void build_load_page(ui_widget_t *page)
                                     "fg-white", on_open_workspace, NULL, NULL);
         st(btn, "margin-left", "10px");
         ui_widget_append(buttons, btn);
+        btn = make_action_button_ex("设备", "fill-hero-button", "fill-hero-hover",
+                                    "fill-hero-press", "fg-white", on_nav_click,
+                                    (void *)(intptr_t)PAGE_DEVICE, NULL);
+        st(btn, "margin-left", "10px");
+        ui_widget_append(buttons, btn);
         ui_widget_append(copy, buttons);
         ui_widget_append(hero, copy);
 
@@ -6134,6 +6158,17 @@ static void build_anim_preview(ui_widget_t *page)
         st(g_anim_frame_value, "flex-shrink", "0");
         st(g_anim_frame_value, "white-space", "nowrap");
         ui_widget_append(row, g_anim_frame_value);
+        ui_widget_append(left, row);
+
+        row = theme_box("pp-row");
+        st(row, "margin-top", "8px");
+        st(row, "flex-shrink", "0");
+        ui_widget_append(row, make_action_button("播放到设备", on_device_play_anim,
+                                                NULL, NULL));
+        ui_widget_t *sync_play = make_action_button(
+            "同步并播放", on_device_play_anim, (void *)(intptr_t)1, NULL);
+        st(sync_play, "margin-left", "8px");
+        ui_widget_append(row, sync_play);
         ui_widget_append(left, row);
 
         g_anim_status = make_text("", "14px", "fg-body", 0);
@@ -6847,7 +6882,9 @@ static void update_connection_indicator(void)
         if (!g_connection_label) {
                 return;
         }
-        if (open) {
+        if (resource_sync_active()) {
+                strcpy(detail, "ESP32 同步中");
+        } else if (open) {
                 w_to_u8(esp_link_port(), port, sizeof(port));
                 snprintf(detail, sizeof(detail), "ESP32 · %s", port);
         } else {
@@ -6862,7 +6899,7 @@ static void update_connection_indicator(void)
                 snprintf(detail, sizeof(detail), "%s · 115200 8N1", port);
                 show_result(CHECK_SERIAL, true, "已连接", detail);
         } else {
-                show_pending(CHECK_SERIAL, "未连接", "可在「监控助手」中连接 ESP32。");
+                show_pending(CHECK_SERIAL, "未连接", "可在「设备」页连接 ESP32。");
         }
 }
 
@@ -8481,18 +8518,32 @@ static void mon_update_conn_ui(void)
                 ui_text_set_content(g_mon_conn_status, buf);
                 set_paint(g_mon_conn_status, esp_link_is_open() ? "fg-success" : "fg-subtle");
         }
+        if (g_device_connection) {
+                char detail[96];
+                if (resource_sync_active()) {
+                        snprintf(detail, sizeof(detail), "正在同步");
+                } else if (esp_link_is_open()) {
+                        snprintf(detail, sizeof(detail), "已连接 %s", port);
+                } else {
+                        snprintf(detail, sizeof(detail), "未连接");
+                }
+                ui_text_set_content(g_device_connection, detail);
+                ui_text_set_content(g_device_connect_label,
+                                    esp_link_is_open() ? "断开" : "连接");
+                set_paint(g_device_connection, esp_link_is_open() ?
+                          "fg-success" : "fg-muted");
+        }
         update_connection_indicator();
 }
 
-static void mon_auto_connect(int full_scan)
+static bool connect_device(const char *manual, bool full_scan, char *msg, size_t cap)
 {
         char preferred[64];
         wchar_t wpreferred[64];
-        char msg[256];
         char actual[64] = "";
 
         if (esp_link_is_open()) {
-                return;
+                return true;
         }
         mon_default_port(preferred, sizeof(preferred));
         if (preferred[0] == '\0') {
@@ -8501,29 +8552,18 @@ static void mon_auto_connect(int full_scan)
         MultiByteToWideChar(CP_UTF8, 0, preferred, -1, wpreferred, 64);
 
         bool connected;
-        if (full_scan) {
-                if (g_mon_port_input) {
-                        read_input_u8(g_mon_port_input, g_mon_manual_port,
-                                      sizeof(g_mon_manual_port));
+        if (manual && manual[0]) {
+                wchar_t port[64];
+                if (!MultiByteToWideChar(CP_UTF8, 0, manual, -1, port, 64) ||
+                    !esp_link_valid_com(port)) {
+                        snprintf(msg, cap, "请输入 COM 口编号，例如 COM7，留空可自动查找。");
+                        return false;
                 }
-                if (g_mon_manual_port[0]) {
-                        wchar_t port[64];
-                        MultiByteToWideChar(CP_UTF8, 0, g_mon_manual_port, -1, port, 64);
-                        if (!esp_link_valid_com(port)) {
-                                mon_set_status("请输入 COM 口编号，例如 COM45，留空可自动查找。");
-                                return;
-                        }
-                        connected = esp_link_probe(port, msg, sizeof(msg), 1600);
-                } else {
-                        connected = esp_link_connect_auto(wpreferred, msg, sizeof(msg));
-                }
-                if (connected) {
-                        mon_set_status("%s。节点仿真的 ml 指令将发送到设备。", msg);
-                } else {
-                        mon_set_status("连接失败：%s", msg);
-                }
+                connected = esp_link_probe(port, msg, cap, 1600);
+        } else if (full_scan) {
+                connected = esp_link_connect_auto(wpreferred, msg, cap);
         } else {
-                connected = esp_link_probe(wpreferred, msg, sizeof(msg), 600);
+                connected = esp_link_probe(wpreferred, msg, cap, 600);
         }
         if (connected) {
                 WideCharToMultiByte(CP_UTF8, 0, esp_link_port(), -1,
@@ -8531,6 +8571,300 @@ static void mon_auto_connect(int full_scan)
                 mon_save_port(actual);
         }
         mon_update_conn_ui();
+        return connected;
+}
+
+static void mon_auto_connect(int full_scan)
+{
+        char msg[256];
+
+        if (resource_sync_active() || esp_link_is_open()) return;
+        if (full_scan && g_mon_port_input) {
+                read_input_u8(g_mon_port_input, g_mon_manual_port,
+                              sizeof(g_mon_manual_port));
+        }
+        bool connected = connect_device(full_scan ? g_mon_manual_port : NULL,
+                                        full_scan, msg, sizeof(msg));
+        if (full_scan) {
+                mon_set_status(connected ? "%s。节点仿真的 ml 指令将发送到设备。"
+                                         : "连接失败：%s", msg);
+        }
+}
+
+static void device_record(const char *prefix, const char *text)
+{
+        char line[1152];
+        size_t used = strlen(prefix);
+        memcpy(line, prefix, used);
+        while (*text && used < sizeof(line) - 2) {
+                if (text[0] == '\x1b' && text[1] == '[') {
+                        text += 2;
+                        while (*text && !((unsigned char)*text >= '@' &&
+                                          (unsigned char)*text <= '~')) ++text;
+                        if (*text) ++text;
+                } else {
+                        unsigned char ch = (unsigned char)*text++;
+                        if (ch >= ' ' && ch != 127) line[used++] = (char)ch;
+                }
+        }
+        line[used++] = '\n';
+        size_t length = strlen(g_device_lines);
+        while (length + used >= sizeof(g_device_lines)) {
+                const char *next = strchr(g_device_lines, '\n') + 1;
+                length -= (size_t)(next - g_device_lines);
+                memmove(g_device_lines, next, length);
+        }
+        memcpy(g_device_lines + length, line, used);
+        g_device_lines[length + used] = '\0';
+        g_device_log_dirty = true;
+}
+
+static void device_received(const char *line)
+{
+        if (g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM) {
+                device_record("← ", line);
+        }
+}
+
+static void device_sync_line(const char *line)
+{
+        device_record("", line);
+}
+
+static bool device_connect(ui_widget_t *status)
+{
+        char port[64], msg[256], detail[320];
+        if (esp_link_is_open()) return true;
+        read_input_u8(g_device_port_input, port, sizeof(port));
+        if (!connect_device(port, true, msg, sizeof(msg))) {
+                snprintf(detail, sizeof(detail), "连接失败：%s", msg);
+                ui_text_set_content(status, detail);
+                return false;
+        }
+        ui_text_set_content(status, msg);
+        return true;
+}
+
+static bool device_send(const char *command, ui_widget_t *status)
+{
+        if (resource_sync_active()) {
+                ui_text_set_content(status, "正在同步，请等待同步完成。");
+                return false;
+        }
+        if (!esp_link_is_open()) {
+                ui_text_set_content(status, "请先在「设备」页连接 ESP32。");
+                return false;
+        }
+        if (!esp_link_send_line(command)) {
+                ui_text_set_content(status, "发送失败，请检查 USB 数据线和串口连接。");
+                return false;
+        }
+        device_record("→ ", command);
+        ui_text_set_content(status, "已发送。");
+        return true;
+}
+
+static void on_device_connect(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        if (resource_sync_active()) return;
+        if (esp_link_is_open()) {
+                esp_link_close();
+                mon_update_conn_ui();
+                ui_text_set_content(g_device_status, "已断开设备。");
+        } else {
+                device_connect(g_device_status);
+        }
+}
+
+static void start_device_sync(int animation, ui_widget_t *status)
+{
+        wchar_t config[MAX_PATH];
+        char msg[256];
+
+        if (resource_sync_active()) return;
+        path_join(config, MAX_PATH, g_sdcard, L"config.txt");
+        if (!check_file_exists(config)) {
+                ui_text_set_content(status, "工作区缺少 sdcard\\config.txt。");
+                return;
+        }
+        if (!device_connect(status)) return;
+        wcscpy(g_device_sync_port, esp_link_port());
+        esp_link_close();
+        if (!resource_sync_start(g_sdcard, g_device_sync_port, msg, sizeof(msg))) {
+                esp_link_probe(g_device_sync_port, NULL, 0, 600);
+                mon_update_conn_ui();
+                ui_text_set_content(status, msg);
+                return;
+        }
+        g_device_sync_anim = animation;
+        show_page(PAGE_DEVICE);
+        mon_update_conn_ui();
+        ui_text_set_content(g_device_status, "正在同步工作区，请保持 USB 连接。");
+}
+
+static void on_device_sync(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        start_device_sync(-1, g_device_status);
+}
+
+static void on_device_play_anim(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)arg;
+        if (g_sel_index < 0) {
+                ui_text_set_content(g_anim_status, "请先选择动画。");
+                return;
+        }
+        if (e->data) {
+                start_device_sync(g_sel_index, g_anim_status);
+        } else if (device_connect(g_anim_status)) {
+                char command[32];
+                snprintf(command, sizeof(command), "sa:%d", g_sel_index);
+                if (device_send(command, g_anim_status)) {
+                        ui_text_set_content(g_anim_status, "已向设备发送播放指令。");
+                }
+        }
+}
+
+static void on_device_send(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)arg;
+        const char *command = e->data;
+        char input[1024];
+        if (!command) {
+                wchar_t value[256];
+                size_t n = ui_textinput_get_text_w(g_device_command_input, 0,
+                                                   255, value);
+                value[n < 255 ? n : 255] = L'\0';
+                if (!n || n >= 255 || wcspbrk(value, L"\r\n")) {
+                        ui_text_set_content(g_device_status, "请输入一条不超过 254 字符的命令。");
+                        return;
+                }
+                w_to_u8(value, input, sizeof(input));
+                command = input;
+        }
+        device_send(command, g_device_status);
+}
+
+static void on_device_command_key(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        if (e->key.code == KEY_ENTER) on_device_send(w, e, arg);
+}
+
+static void device_frame(void)
+{
+        if (!g_device_log) return;
+        if (resource_sync_active()) {
+                int outcome = resource_sync_poll(device_sync_line);
+                if (outcome) {
+                        bool connected = esp_link_probe(g_device_sync_port, NULL, 0, 1200);
+                        mon_update_conn_ui();
+                        if (outcome < 0) {
+                                ui_text_set_content(g_device_status, "同步失败。请查看下方日志，然后重试。");
+                        } else if (!connected) {
+                                ui_text_set_content(g_device_status, "已同步资源，重新连接设备后即可操作。");
+                        } else if (g_device_sync_anim >= 0) {
+                                char command[32];
+                                snprintf(command, sizeof(command), "sa:%d", g_device_sync_anim);
+                                if (device_send(command, g_device_status)) {
+                                        ui_text_set_content(g_device_status, "已同步资源并发送播放指令。");
+                                }
+                        } else {
+                                ui_text_set_content(g_device_status, "同步完成，设备已重新加载配置。");
+                        }
+                        g_device_sync_anim = -1;
+                }
+        } else if (esp_link_is_open() &&
+                   (g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM)) {
+                char line[512];
+                for (int i = 0; i < 24 && esp_link_read_line(line, sizeof(line), 0); ++i) {
+                        /* The shared observer records each reply, including touch data. */
+                }
+        }
+        if (g_active_page == PAGE_DEVICE && g_device_log_dirty) {
+                g_device_log_dirty = false;
+                ui_text_set_content(g_device_log, g_device_lines);
+                scroll_box_move(&g_device_scroll, true);
+        }
+}
+
+static void on_device_copy_log(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        if (g_device_lines[0] && copy_clipboard(g_device_lines)) {
+                ui_text_set_content(g_device_status, "已复制串口日志。");
+        }
+}
+
+static void build_device_page(ui_widget_t *page)
+{
+        ui_widget_add_class(page, "pp-column");
+        ui_widget_add_class(page, "pp-page");
+        ui_widget_append(page, make_text("设备", "30px", "fg-title", 1));
+
+        ui_widget_t *card = theme_box("pp-panel");
+        ui_widget_add_class(card, "pp-column");
+        st(card, "margin-top", "12px");
+        st(card, "padding", "12px");
+        ui_widget_append(page, card);
+        ui_widget_t *row = theme_box("pp-row");
+        ui_widget_append(card, row);
+        g_device_connection = make_text("未连接", "14px", "fg-muted", 1);
+        ui_widget_add_class(g_device_connection, "pp-fill");
+        ui_widget_append(row, g_device_connection);
+        g_device_port_input = make_text_input("", "144px", "COM 口（自动）");
+        ui_widget_append(row, g_device_port_input);
+        ui_widget_t *button = make_action_button("连接", on_device_connect, NULL,
+                                                 &g_device_connect_label);
+        st(button, "margin-left", "8px");
+        ui_widget_append(row, button);
+
+        row = theme_box("pp-row");
+        st(row, "margin-top", "10px");
+        ui_widget_append(card, row);
+        ui_widget_append(row, make_action_button_ex("同步资源", "fill-primary",
+            "fill-primary-hover", "fill-primary-press", "fg-primary",
+            on_device_sync, NULL, NULL));
+        button = make_action_button("查询动画", on_device_send, "sa:list", NULL);
+        st(button, "margin-left", "8px");
+        ui_widget_append(row, button);
+        button = make_action_button("停止播放", on_device_send, "sa:stop", NULL);
+        st(button, "margin-left", "8px");
+        ui_widget_append(row, button);
+
+        g_device_status = make_text("插入 USB 数据线后点击连接。", "13px", "fg-muted", 0);
+        st(g_device_status, "margin-top", "8px");
+        make_wrap(g_device_status);
+        ui_widget_append(card, g_device_status);
+
+        row = theme_box("pp-row");
+        st(row, "margin-top", "12px");
+        st(row, "flex-shrink", "0");
+        ui_widget_append(page, row);
+        g_device_command_input = make_text_input("", "auto", "串口命令，例如 sa:0");
+        ui_widget_add_class(g_device_command_input, "pp-fill");
+        ui_widget_on(g_device_command_input, "keyup", on_device_command_key, NULL);
+        ui_widget_append(row, g_device_command_input);
+        button = make_action_button("发送", on_device_send, NULL, NULL);
+        st(button, "margin-left", "8px");
+        ui_widget_append(row, button);
+        button = make_action_button("复制日志", on_device_copy_log, NULL, NULL);
+        st(button, "margin-left", "8px");
+        ui_widget_append(row, button);
+
+        ui_widget_t *log_content = make_scroll_box(page, &g_device_scroll);
+        st(g_device_scroll.view, "margin-top", "8px");
+        set_paint(g_device_scroll.view, "edge-panel");
+        set_paint(g_device_scroll.view, "fill-surface");
+        st(g_device_scroll.view, "border-radius", "8px");
+        st(log_content, "padding", "8px");
+        ui_widget_on(g_device_scroll.view, "mousewheel", on_scroll_box_wheel, &g_device_scroll);
+        g_device_log = make_text("", "13px", "fg-body", 0);
+        make_wrap(g_device_log);
+        st(g_device_log, "word-break", "break-all");
+        ui_widget_append(log_content, g_device_log);
+        esp_link_observe_lines(device_received);
 }
 
 static void on_mon_connect_click(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -10374,7 +10708,7 @@ void app_ui_init(void)
         st(conn_chip, "flex-shrink", "0");
         set_paint(conn_chip, "fill-raised");
         st(conn_chip, "border-radius", "8px");
-        ui_widget_on(conn_chip, "click", on_nav_click, (void *)(intptr_t)PAGE_MON);
+        ui_widget_on(conn_chip, "click", on_nav_click, (void *)(intptr_t)PAGE_DEVICE);
         g_connection_dot = theme_box("pp-status-dot");
         st(g_connection_dot, "pointer-events", "none");
         ui_widget_append(conn_chip, g_connection_dot);
@@ -10453,6 +10787,7 @@ void app_ui_init(void)
         build_event_page(g_pages[PAGE_RES]);
         build_mon_page(g_pages[PAGE_MON]);
         build_check_page(g_pages[PAGE_TEST]);
+        build_device_page(g_pages[PAGE_DEVICE]);
         update_connection_indicator();
 
         anim_page = g_pages[PAGE_ANIM];
@@ -10576,6 +10911,7 @@ void app_editor_init(void)
 
 void app_ui_destroy(void)
 {
+        esp_link_observe_lines(NULL);
         main_drag_area = editor_drag_area = NULL;
         if (g_frame_req >= 0) {
                 lcui_cancel_frame(g_frame_req);

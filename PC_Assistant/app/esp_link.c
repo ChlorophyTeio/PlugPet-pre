@@ -14,6 +14,12 @@ static wchar_t s_port_name[64];
 static char s_rx[4096];
 static int s_rx_len;
 static esp_touch_sample_t s_touch_sample;
+static void (*s_line_observer)(const char *);
+
+void esp_link_observe_lines(void (*observer)(const char *))
+{
+        s_line_observer = observer;
+}
 
 static void rx_clear(void)
 {
@@ -173,6 +179,7 @@ int esp_link_read_line(char *buf, size_t cap, int timeout_ms)
                 DWORD n = 0;
 
                 if (rx_take_line(buf, cap)) {
+                        if (s_line_observer) s_line_observer(buf);
                         if (!receive_touch_reply(buf)) {
                                 return 1;
                         }

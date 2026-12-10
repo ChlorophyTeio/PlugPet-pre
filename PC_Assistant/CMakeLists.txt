@@ -175,9 +175,10 @@ if(WIN32)
     enable_language(RC)
     target_sources(PC_Assistant PRIVATE ${PCASSIST_ROOT}/app/plugpet.rc)
     set_source_files_properties(${PCASSIST_ROOT}/app/plugpet.rc PROPERTIES
-        OBJECT_DEPENDS "${PCASSIST_ROOT}/app/plugpet.ico;${PCASSIST_ROOT}/app/resource.h")
+        OBJECT_DEPENDS "${PCASSIST_ROOT}/app/plugpet.ico;${PCASSIST_ROOT}/app/resource.h;${PCASSIST_ROOT}/../utils/DL_SD.ps1")
     target_include_directories(PC_Assistant PRIVATE
-        "$<$<COMPILE_LANGUAGE:RC>:${PCASSIST_ROOT}/app>")
+        "$<$<COMPILE_LANGUAGE:RC>:${PCASSIST_ROOT}/app>"
+        "$<$<COMPILE_LANGUAGE:RC>:${PCASSIST_ROOT}/../utils>")
 endif()
 target_include_directories(PC_Assistant PRIVATE
     ${PCASSIST_ROOT}/../PC_Patch/include)
