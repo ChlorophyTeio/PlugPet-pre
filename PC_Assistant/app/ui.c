@@ -170,6 +170,8 @@ static ui_widget_t *g_anim_size_value;
 static ui_widget_t *g_anim_interval_input;
 static ui_widget_t *g_anim_status;
 static ui_widget_t *g_anim_play_btn;
+static ui_widget_t *g_anim_controls;
+static ui_widget_t *g_anim_empty_action;
 static ui_widget_t *g_anim_play_label;
 static ui_widget_t *g_anim_items[ESPCFG_MAX_ANIMS];
 static ui_widget_t *g_anim_item_labels[ESPCFG_MAX_ANIMS];
@@ -200,6 +202,11 @@ static wchar_t g_make_bmps[MAX_FRAMES][MAX_PATH];
 static int g_make_bmp_count;
 static anim_build_t g_build;
 static bool g_build_valid;
+static unsigned char *g_ram_pixels;
+static size_t g_ram_size, g_ram_sent;
+static ULONGLONG g_ram_deadline;
+static ui_widget_t *g_ram_label;
+static bool g_ram_playing;
 static anim_build_t g_make_edit;
 static ui_widget_t *g_make_frame_inputs[5];
 static int g_make_applied[5];
@@ -542,6 +549,8 @@ static void meter_preview_frame(void);
 static void mon_log_refresh(bool force);
 static void mon_uninstall_key_hook(void);
 static void device_frame(void);
+static bool device_connect(ui_widget_t *status);
+static void ram_upload_poll(void);
 static void on_device_play_anim(ui_widget_t *, ui_event_t *, void *);
 
 /* Inspector 每次刷新都会重建按钮，使用独立的小池子，避免耗尽全局 g_actions。 */
@@ -621,6 +630,7 @@ typedef struct scroll_box {
 
 static scroll_box_t g_mon_log_scroll;
 static scroll_box_t g_anim_list_scroll;
+static scroll_box_t g_make_settings_scroll;
 static scroll_box_t g_ui_list_scroll;
 static scroll_box_t g_editor_scroll;
 static scroll_box_t g_device_scroll;
@@ -1518,10 +1528,10 @@ static void stop_playback(void)
         g_playing = false;
         release_preview_images();
         if (g_anim_play_label) {
-                ui_text_set_content(g_anim_play_label, "播放");
+                ui_text_set_content(g_anim_play_label, "本地播放");
         }
         if (g_make_play_label) {
-                ui_text_set_content(g_make_play_label, "播放");
+                ui_text_set_content(g_make_play_label, "本地播放");
         }
 }
 
@@ -1596,9 +1606,13 @@ static void on_frame(uint64_t timestamp, void *data)
                         mon_update_conn_ui();
                 }
         }
-        mon_runtime_frame();
-        mon_touch_frame();
-        device_frame();
+        if (g_ram_pixels) {
+                ram_upload_poll();
+        } else {
+                mon_runtime_frame();
+                mon_touch_frame();
+                device_frame();
+        }
         meter_preview_frame();
         if (g_win_max_icon) {
                 bool maximized = IsZoomed(app_window_hwnd()) != 0;
@@ -1648,10 +1662,10 @@ static void start_playback(ui_widget_t *canvas,
         set_canvas_image_240(canvas, bmps[0], img_w, img_h);
         update_anim_frame_number();
         if (g_anim_play_label) {
-                ui_text_set_content(g_anim_play_label, "播放");
+                ui_text_set_content(g_anim_play_label, "本地播放");
         }
         if (g_make_play_label) {
-                ui_text_set_content(g_make_play_label, "播放");
+                ui_text_set_content(g_make_play_label, "本地播放");
         }
         if (label) {
                 ui_text_set_content(label, "停止");
@@ -1789,6 +1803,12 @@ static void refresh_anim_list(void)
                         set_canvas_blank(g_preview_canvas);
                 }
         }
+        if (g_anim_controls && g_anim_empty_action) {
+                st(g_anim_controls, "display", count ? "flex" : "none");
+                st(g_anim_empty_action, "display", count ? "none" : "flex");
+                ui_text_set_content(ui_widget_get_child(g_preview_canvas, 0),
+                                    count ? "从右侧选择动画" : "工作区还没有动画");
+        }
         if (g_anim_search) filter_anim_list(g_anim_search, NULL, NULL);
 }
 
@@ -1892,7 +1912,7 @@ static void on_anim_play(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)e;
         (void)arg;
         if (g_sel_index < 0 || g_anim_bmp_count <= 0) {
-                ui_text_set_content(g_anim_status, "请先选择左侧动画。");
+                ui_text_set_content(g_anim_status, "请先选择右侧动画。");
                 return;
         }
         if (g_playing && g_play_canvas == g_preview_canvas) {
@@ -1994,24 +2014,6 @@ static void on_anim_delete(ui_widget_t *w, ui_event_t *e, void *arg)
         set_canvas_blank(g_preview_canvas);
         ui_text_set_content(g_anim_status, msg);
         refresh_anim_list();
-}
-
-static void on_anim_more(ui_widget_t *w, ui_event_t *event, void *arg)
-{
-        if (g_sel_index < 0) {
-                ui_text_set_content(g_anim_status, "请先选择动画。");
-                return;
-        }
-        HMENU menu = CreatePopupMenu();
-        if (!menu) return;
-        AppendMenuW(menu, MF_STRING, 1, L"从配置移除");
-        POINT position;
-        if (GetCursorPos(&position) &&
-            TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON,
-                           position.x, position.y, 0, app_window_hwnd(), NULL) == 1) {
-                on_anim_delete(w, event, arg);
-        }
-        DestroyMenu(menu);
 }
 
 /* ---------------- 动画制作 ---------------- */
@@ -2242,6 +2244,110 @@ static void on_make_clear(ui_widget_t *w, ui_event_t *e, void *arg)
         set_int_input(g_make_interval_input, 100);
         ui_text_set_content(g_make_frames_value, "0");
         ui_text_set_content(g_make_status, "已清除当前选择。");
+}
+
+static void finish_ram_upload(const char *message, bool playing)
+{
+        free(g_ram_pixels);
+        g_ram_pixels = NULL;
+        g_ram_playing = playing;
+        ui_text_set_content(g_ram_label, playing ? "停止临时播放" : "临时播放到设备");
+        ui_text_set_content(g_make_status, message);
+}
+
+static void ram_upload_poll(void)
+{
+        char line[512];
+        for (int i = 0; i < 24 && esp_link_read_line(line, sizeof(line), 0); ++i) {
+                if (!strncmp(line, "tp:err,", 7)) {
+                        char message[160];
+                        snprintf(message, sizeof(message), "临时播放失败（%.80s）。", line + 7);
+                        esp_link_send_line("tp:stop");
+                        finish_ram_upload(message, false);
+                        return;
+                }
+                if (!strcmp(line, "tp:playing") && g_ram_sent == g_ram_size) {
+                        finish_ram_upload("正在设备上循环播放，断电后清空。", true);
+                        return;
+                }
+                char ack[40];
+                snprintf(ack, sizeof(ack), "tp:ack,%zu", g_ram_sent);
+                if (strcmp(line, g_ram_sent ? ack : "tp:ready")) continue;
+                g_ram_deadline = GetTickCount64() + 5000;
+                if (g_ram_sent == g_ram_size) {
+                        if (esp_link_send_line("tp:end")) return;
+                        break;
+                }
+                static const char hex[] = "0123456789abcdef";
+                char command[384];
+                size_t n = g_ram_size - g_ram_sent;
+                if (n > 176) n = 176;
+                char *out = command + snprintf(command, sizeof(command), "tp:data,%zu,", g_ram_sent);
+                for (size_t j = 0; j < n; ++j) {
+                        unsigned char byte = g_ram_pixels[g_ram_sent + j];
+                        *out++ = hex[byte >> 4];
+                        *out++ = hex[byte & 15];
+                }
+                *out = 0;
+                if (!esp_link_send_line(command)) break;
+                g_ram_sent += n;
+                char status[128];
+                snprintf(status, sizeof(status), "上传到 PSRAM… %zu%%", 100 * g_ram_sent / g_ram_size);
+                ui_text_set_content(g_make_status, status);
+                return;
+        }
+        if (!esp_link_is_open() || GetTickCount64() >= g_ram_deadline) {
+                esp_link_send_line("tp:stop");
+                finish_ram_upload("设备未确认临时播放，请检查串口和固件版本。", false);
+        }
+}
+
+static void on_make_ram_play(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        if (g_ram_pixels || g_ram_playing) {
+                esp_link_send_line("tp:stop");
+                finish_ram_upload("已结束临时播放操作。", false);
+                return;
+        }
+        if (resource_sync_active()) return;
+        if (!g_build_valid) {
+                ui_text_set_content(g_make_status, "请先导入 GIF 或图片。");
+                return;
+        }
+        int interval;
+        if (!read_int_range(g_make_interval_input, 5, 60000, &interval)) {
+                ui_text_set_content(g_make_status, "请输入 5–60000 ms 的播放间隔。");
+                return;
+        }
+        if (!make_apply_frame(false)) return;
+        const anim_build_t *build = make_current_build();
+        int bpp;
+        unsigned long crc;
+        char message[192];
+        unsigned char *pixels = animtools_preview_payload(build, &bpp, &g_ram_size,
+                                                           &crc, message, sizeof(message));
+        if (!pixels) {
+                ui_text_set_content(g_make_status, message);
+                return;
+        }
+        monrun_stop();
+        if (!device_connect(g_make_status)) {
+                free(pixels);
+                return;
+        }
+        snprintf(message, sizeof(message), "tp:begin,%d,%d,%d,%d,%d,%lu",
+                 build->w, build->h, bpp, build->frames, interval, crc);
+        if (!esp_link_send_line(message)) {
+                free(pixels);
+                ui_text_set_content(g_make_status, "发送失败，请检查设备连接。");
+                return;
+        }
+        g_ram_pixels = pixels;
+        g_ram_sent = 0;
+        g_ram_deadline = GetTickCount64() + 5000;
+        ui_text_set_content(g_ram_label, "取消上传");
+        ui_text_set_content(g_make_status, "正在等待设备分配 PSRAM…");
 }
 
 static void on_make_export(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -4542,7 +4648,7 @@ static void ed_rebuild(void)
 
 static void ed_open(void)
 {
-        if (g_ed_open || resource_sync_active()) return;
+        if (g_ed_open || g_ram_pixels || resource_sync_active()) return;
         g_ed_open = true;
         if (g_active_page == PAGE_RES) g_ed_target = g_event_sel;
         ed_update_event_label();
@@ -6109,7 +6215,7 @@ static void show_page(int page)
 {
         int i;
 
-        if (resource_sync_active() && page != PAGE_DEVICE) return;
+        if (g_ram_pixels || (resource_sync_active() && page != PAGE_DEVICE)) return;
         if (!nav_enabled(page)) {
                 page = PAGE_LOAD;
         }
@@ -6365,6 +6471,23 @@ static void build_load_page(ui_widget_t *page)
         update_workspace_preview();
 }
 
+static ui_widget_t *animation_controls(ui_widget_t *left)
+{
+        st(left, "justify-content", "center");
+        ui_widget_t *controls = theme_box("pp-column");
+        st(controls, "width", "100%");
+        st(controls, "max-width", "560px");
+        st(controls, "box-sizing", "border-box");
+        st(controls, "padding", "12px");
+        st(controls, "margin-top", "10px");
+        st(controls, "border-radius", "10px");
+        st(controls, "flex-shrink", "0");
+        set_paint(controls, "edge-panel");
+        set_paint(controls, "fill-chrome");
+        ui_widget_append(left, controls);
+        return controls;
+}
+
 static void build_anim_preview(ui_widget_t *page)
 {
         ui_widget_t *body;
@@ -6404,83 +6527,71 @@ static void build_anim_preview(ui_widget_t *page)
         ui_widget_append(left, g_preview_canvas);
         st(left, "height", "100%");
 
-        row = theme_box("pp-row");
-        st(row, "margin-top", "12px");
-        st(row, "width", "354px");
-        st(row, "height", "24px");
-        st(row, "overflow", "hidden");
-        st(row, "flex-shrink", "0");
-        g_anim_label_value = make_text_input("", "auto", "动画名称");
-        st(g_anim_label_value, "height", "24px");
-        st(g_anim_label_value, "padding", "1px 4px");
-        st(g_anim_label_value, "min-width", "0px");
-        ui_widget_add_class(g_anim_label_value, "pp-fill");
-        st(g_anim_label_value, "white-space", "nowrap");
-        ui_widget_append(row, g_anim_label_value);
-        g_anim_size_value = make_text("", "12px", "fg-muted", 0);
-        st(g_anim_size_value, "margin-left", "8px");
-        ui_widget_append(row, g_anim_size_value);
-        ui_widget_append(left, row);
+        ui_widget_t *controls = animation_controls(left);
+        g_anim_controls = controls;
+        g_anim_empty_action = make_action_button("去制作动画", on_tab_click,
+                                                (void *)(intptr_t)1, NULL);
+        st(g_anim_empty_action, "margin-top", "12px");
+        st(g_anim_empty_action, "display", "none");
+        ui_widget_append(left, g_anim_empty_action);
 
         row = theme_box("pp-row");
-        st(row, "width", "354px");
+        ui_widget_append(controls, row);
+        g_anim_label_value = make_text_input("", "auto", "动画名称");
+        ui_widget_add_class(g_anim_label_value, "pp-fill");
+        ui_widget_append(row, g_anim_label_value);
+        ui_widget_t *save = make_action_button("保存", on_anim_save, NULL, NULL);
+        st(save, "margin-left", "8px");
+        ui_widget_append(row, save);
+        ui_widget_t *remove = make_danger_button("移除", on_anim_delete, NULL);
+        st(remove, "margin-left", "6px");
+        ui_widget_append(row, remove);
+
+        g_anim_size_value = make_text("", "12px", "fg-muted", 0);
+        st(g_anim_size_value, "margin-top", "4px");
+        ui_widget_append(controls, g_anim_size_value);
+
+        row = theme_box("pp-row");
         st(row, "margin-top", "8px");
-        st(row, "flex-shrink", "0");
-        g_anim_play_btn = make_action_button_ex("播放", "fill-primary", "fill-primary-hover",
+        ui_widget_append(controls, row);
+        g_anim_play_btn = make_action_button_ex("本地播放", "fill-primary", "fill-primary-hover",
                                                "fill-primary-press", "fg-primary",
                                                on_anim_play, NULL, &g_anim_play_label);
-        st(g_anim_play_btn, "height", "32px");
-        st(g_anim_play_btn, "padding", "0px 10px");
+        st(g_anim_play_btn, "min-width", "94px");
         ui_widget_append(row, g_anim_play_btn);
-        g_anim_interval_input = make_text_input("100", "70px", "间隔");
-        st(g_anim_interval_input, "min-width", "70px");
-        st(g_anim_interval_input, "max-width", "70px");
-        st(g_anim_interval_input, "flex-shrink", "0");
-        st(g_anim_interval_input, "height", "32px");
-        st(g_anim_interval_input, "font-size", "14px");
-        st(g_anim_interval_input, "margin-left", "8px");
+        ui_widget_t *interval_label = make_text("间隔", "13px", "fg-muted", 0);
+        st(interval_label, "margin-left", "10px");
+        ui_widget_append(row, interval_label);
+        g_anim_interval_input = make_text_input("100", "58px", "间隔");
+        st(g_anim_interval_input, "min-width", "0px");
+        st(g_anim_interval_input, "margin-left", "6px");
         ui_widget_append(row, g_anim_interval_input);
         ui_widget_t *unit = make_text("ms", "12px", "fg-muted", 0);
         st(unit, "margin-left", "4px");
-        st(unit, "width", "23px");
-        st(unit, "flex-shrink", "0");
         ui_widget_append(row, unit);
-        ui_widget_t *save = make_action_button("保存", on_anim_save, NULL, NULL);
-        st(save, "height", "32px");
-        st(save, "padding", "0px 8px");
-        st(save, "margin-left", "8px");
-        ui_widget_append(row, save);
-        ui_widget_t *more = make_action_button("⋯", on_anim_more, NULL, NULL);
-        st(more, "height", "32px");
-        st(more, "padding", "0px 8px");
-        st(more, "margin-left", "5px");
-        ui_widget_append(row, more);
-        g_anim_frame_value = make_text("", "11px", "fg-subtle", 0);
+        g_anim_frame_value = make_text("", "12px", "fg-subtle", 0);
         st(g_anim_frame_value, "margin-left", "8px");
-        st(g_anim_frame_value, "width", "50px");
-        st(g_anim_frame_value, "flex-shrink", "0");
-        st(g_anim_frame_value, "white-space", "nowrap");
         ui_widget_append(row, g_anim_frame_value);
-        ui_widget_append(left, row);
 
         row = theme_box("pp-row");
         st(row, "margin-top", "8px");
-        st(row, "flex-shrink", "0");
-        ui_widget_append(row, make_action_button("播放到设备", on_device_play_anim,
-                                                NULL, NULL));
-        ui_widget_t *sync_play = make_action_button(
-            "同步并播放", on_device_play_anim, (void *)(intptr_t)1, NULL);
+        ui_widget_append(controls, row);
+        ui_widget_t *device_play = make_action_button("播放到设备", on_device_play_anim, NULL, NULL);
+        ui_widget_add_class(device_play, "pp-fill");
+        st(device_play, "padding", "0px 6px");
+        ui_widget_append(row, device_play);
+        ui_widget_t *sync_play = make_action_button_ex(
+            "同步并播放", "fill-primary", "fill-primary-hover", "fill-primary-press",
+            "fg-primary", on_device_play_anim, (void *)(intptr_t)1, NULL);
+        ui_widget_add_class(sync_play, "pp-fill");
+        st(sync_play, "padding", "0px 6px");
         st(sync_play, "margin-left", "8px");
         ui_widget_append(row, sync_play);
-        ui_widget_append(left, row);
 
-        g_anim_status = make_text("", "14px", "fg-body", 0);
+        g_anim_status = make_text("", "13px", "fg-muted", 0);
         make_wrap(g_anim_status);
-        st(g_anim_status, "width", "310px");
-        st(g_anim_status, "margin-top", "10px");
-        st(g_anim_status, "min-height", "20px");
-        st(g_anim_status, "flex-shrink", "0");
-        ui_widget_append(left, g_anim_status);
+        st(g_anim_status, "margin-top", "6px");
+        ui_widget_append(controls, g_anim_status);
 
         right = ui_create_widget(NULL);
         g_resource_panels[0] = right;
@@ -6571,107 +6682,43 @@ static void build_anim_make(ui_widget_t *page)
         ui_widget_on(g_make_canvas, "mousedown", on_make_canvas_down, NULL);
         st(left, "height", "100%");
 
+        ui_widget_t *controls = animation_controls(left);
         row = theme_box("pp-row");
-        st(row, "border", "none");
-        st(row, "display", "flex");
-        st(row, "align-items", "center");
-        st(row, "margin-top", "8px");
-        st(row, "width", "100%");
-        st(row, "flex-shrink", "0");
-        ui_widget_append(left, row);
-        {
-                ui_widget_t *lab = make_text("标签：", "14px", "fg-body", 0);
-                st(lab, "width", "76px");
-                ui_widget_append(row, lab);
-                g_make_name_input = make_text_input("", "150px", "anim_name");
-                st(g_make_name_input, "height", "28px");
-                ui_widget_append(row, g_make_name_input);
-        }
-        row = theme_box("pp-row");
-        st(row, "border", "none");
-        st(row, "display", "flex");
-        st(row, "align-items", "center");
-        st(row, "margin-top", "4px");
-        st(row, "width", "100%");
-        st(row, "flex-shrink", "0");
-        ui_widget_append(left, row);
-        {
-                ui_widget_t *lab =
-                    make_text("帧尺寸：", "14px", "fg-body", 0);
-                st(lab, "width", "76px");
-                ui_widget_append(row, lab);
-                g_make_size_value = make_text("—", "16px", "fg-title", 0);
-                st(g_make_size_value, "width", "100px");
-                ui_widget_append(row, g_make_size_value);
-                {
-                        ui_widget_t *unit =
-                            make_text("输出画幅", "13px",
-                                      "fg-subtle", 0);
-                        ui_widget_append(row, unit);
-                }
-        }
-        row = theme_box("pp-row");
-        st(row, "border", "none");
-        st(row, "display", "flex");
-        st(row, "align-items", "center");
-        st(row, "margin-top", "4px");
-        st(row, "width", "100%");
-        st(row, "flex-shrink", "0");
-        ui_widget_append(left, row);
-        {
-                ui_widget_t *lab =
-                    make_text("播放间隔：", "14px", "fg-body", 0);
-                st(lab, "width", "76px");
-                ui_widget_append(row, lab);
-                g_make_interval_input = make_text_input("100", "86px", "ms");
-                st(g_make_interval_input, "height", "28px");
-                ui_widget_append(row, g_make_interval_input);
-        }
-        row = theme_box("pp-row");
-        st(row, "border", "none");
-        st(row, "display", "flex");
-        st(row, "align-items", "center");
-        st(row, "margin-top", "4px");
-        st(row, "width", "100%");
-        st(row, "flex-shrink", "0");
-        ui_widget_append(left, row);
-        {
-                ui_widget_t *lab = make_text("帧数：", "14px", "fg-body", 0);
-                st(lab, "width", "76px");
-                ui_widget_append(row, lab);
-                g_make_frames_value = make_text("0", "14px", "fg-title", 0);
-                ui_widget_append(row, g_make_frames_value);
-        }
+        ui_widget_append(controls, row);
+        g_make_name_input = make_text_input("", "auto", "动画名称");
+        ui_widget_add_class(g_make_name_input, "pp-fill");
+        ui_widget_append(row, g_make_name_input);
+        ui_widget_t *interval = make_text("间隔", "13px", "fg-muted", 0);
+        st(interval, "margin-left", "10px");
+        ui_widget_append(row, interval);
+        g_make_interval_input = make_text_input("100", "58px", "ms");
+        st(g_make_interval_input, "min-width", "0px");
+        st(g_make_interval_input, "margin-left", "6px");
+        ui_widget_append(row, g_make_interval_input);
+        ui_widget_t *unit = make_text("ms", "12px", "fg-muted", 0);
+        st(unit, "margin-left", "4px");
+        ui_widget_append(row, unit);
 
         row = theme_box("pp-row");
-        st(row, "border", "none");
-        st(row, "display", "flex");
-        st(row, "flex-direction", "row");
-        st(row, "margin-top", "10px");
         st(row, "width", "100%");
+        st(row, "margin-top", "8px");
         st(row, "flex-shrink", "0");
-        ui_widget_append(left, row);
-        {
-                ui_widget_t *btn = make_action_button(
-                    "播放", on_make_play, NULL, &g_make_play_label);
-                g_make_play_btn = btn;
-                st(btn, "height", "34px");
-                ui_widget_append(row, btn);
-        }
-        {
-                ui_widget_t *btn =
-                    make_action_button("清除", on_make_clear, NULL, NULL);
-                st(btn, "height", "34px");
-                st(btn, "margin-left", "14px");
-                ui_widget_append(row, btn);
-        }
-        {
-                ui_widget_t *btn =
-                    make_action_button("导出", on_make_export, NULL, NULL);
-                st(btn, "height", "34px");
-                st(btn, "margin-left", "14px");
-                ui_widget_append(row, btn);
-        }
+        ui_widget_append(controls, row);
+        g_make_play_btn = make_action_button_ex("本地播放", "fill-primary", "fill-primary-hover",
+                                               "fill-primary-press", "fg-primary",
+                                               on_make_play, NULL, &g_make_play_label);
+        st(g_make_play_btn, "min-width", "94px");
+        ui_widget_append(row, g_make_play_btn);
+        ui_widget_t *clear = make_danger_button("清除", on_make_clear, NULL);
+        st(clear, "margin-left", "6px");
+        ui_widget_append(row, clear);
+        g_make_size_value = make_text("—", "12px", "fg-muted", 0);
+        st(g_make_size_value, "margin-left", "10px");
+        ui_widget_append(row, g_make_size_value);
+        g_make_frames_value = make_text("0", "12px", "fg-muted", 0);
+        st(g_make_frames_value, "margin-left", "8px");
+        ui_widget_append(row, g_make_frames_value);
+        ui_widget_append(row, make_text(" 帧", "12px", "fg-muted", 0));
 
         right = ui_create_widget(NULL);
         g_resource_panels[1] = right;
@@ -6686,81 +6733,76 @@ static void build_anim_make(ui_widget_t *page)
         st(right, "flex-direction", "column");
         ui_widget_append(body, right);
 
+        ui_widget_t *settings = make_scroll_box(right, &g_make_settings_scroll);
+        ui_widget_on(g_make_settings_scroll.view, "mousewheel", on_scroll_box_wheel,
+                     &g_make_settings_scroll);
         title = make_text("导入素材", "16px", "fg-title", 1);
         st(title, "margin-bottom", "8px");
-        ui_widget_append(right, title);
-        ui_widget_append(right, make_action_button("导入 GIF", on_make_import_asset,
-                                                   (void *)(intptr_t)1, NULL));
+        ui_widget_append(settings, title);
+        ui_widget_append(settings, make_action_button_ex("导入 GIF", "fill-primary",
+            "fill-primary-hover", "fill-primary-press", "fg-primary",
+            on_make_import_asset, (void *)(intptr_t)1, NULL));
         ui_widget_t *sequence = make_action_button("导入图片序列", on_make_import_asset, NULL, NULL);
         st(sequence, "margin-top", "6px");
-        ui_widget_append(right, sequence);
+        ui_widget_append(settings, sequence);
 
         title = make_text("移动与裁剪", "16px", "fg-title", 1);
-        st(title, "margin-top", "12px");
-        st(title, "margin-bottom", "6px");
-        ui_widget_append(right, title);
-        const char *labels[] = { "X", "Y", "缩放 %", "宽", "高" };
-        const char *defaults[] = { "0", "0", "100", "240", "240" };
-
+        st(title, "margin-top", "16px");
+        st(title, "margin-bottom", "8px");
+        ui_widget_append(settings, title);
+        const char *labels[] = {"水平偏移 X", "垂直偏移 Y", "缩放比例 (%)", "画幅宽 (px)", "画幅高 (px)"};
+        const char *defaults[] = {"0", "0", "100", "240", "240"};
+        row = NULL;
         for (int i = 0; i < 5; ++i) {
                 if (i != FRAME_Y && i != FRAME_H) {
                         row = theme_box("pp-row");
-                        st(row, "border", "none");
-                        st(row, "display", "flex");
-                        st(row, "align-items", "center");
-                        st(row, "margin-bottom", "6px");
-                        ui_widget_append(right, row);
+                        st(row, "margin-bottom", "8px");
+                        ui_widget_append(settings, row);
                 }
+                ui_widget_t *field = theme_box("pp-column");
+                ui_widget_add_class(field, "pp-fill");
+                if (i == FRAME_Y || i == FRAME_H) st(field, "margin-left", "8px");
+                ui_widget_append(row, field);
                 ui_widget_t *label = make_text(labels[i], "12px", "fg-muted", 0);
-                st(label, "margin-right", "5px");
-                st(label, "flex-shrink", "0");
-                if (i == FRAME_Y || i == FRAME_H) st(label, "margin-left", "8px");
-                ui_widget_append(row, label);
-                g_make_frame_inputs[i] = make_text_input(defaults[i], "53px", "");
-                st(g_make_frame_inputs[i], "height", "27px");
+                st(label, "margin-bottom", "4px");
+                ui_widget_append(field, label);
+                g_make_frame_inputs[i] = make_text_input(defaults[i], "100%", "");
                 st(g_make_frame_inputs[i], "min-width", "0px");
-                st(g_make_frame_inputs[i], "max-width", "53px");
-                st(g_make_frame_inputs[i], "flex-shrink", "0");
-                st(g_make_frame_inputs[i], "padding", "3px 5px");
-                st(g_make_frame_inputs[i], "font-size", "13px");
-                ui_widget_append(row, g_make_frame_inputs[i]);
+                ui_widget_append(field, g_make_frame_inputs[i]);
         }
 
         row = theme_box("pp-row");
-        st(row, "border", "none");
-        st(row, "display", "flex");
-        st(row, "margin-top", "3px");
-        ui_widget_append(right, row);
-        ui_widget_append(row, make_action_button("应用", on_make_apply, NULL, NULL));
-        ui_widget_t *fit = make_action_button("适配", on_make_fit_frame, NULL, NULL);
-        st(fit, "margin-left", "5px");
-        ui_widget_append(row, fit);
-        ui_widget_t *reset = make_action_button("还原", on_make_reset_frame, NULL, NULL);
-        st(reset, "margin-left", "5px");
-        ui_widget_append(row, reset);
+        ui_widget_append(settings, row);
+        const char *actions[] = {"应用", "适配", "还原"};
+        ui_event_handler_t handlers[] = {on_make_apply, on_make_fit_frame, on_make_reset_frame};
         for (int i = 0; i < 3; ++i) {
-                ui_widget_t *button = ui_widget_get_child(row, i);
-                st(button, "padding", "0px");
-                st(button, "height", "29px");
-                st(button, "min-width", "0px");
-                st(button, "width", "52px");
-                ui_widget_t *label = ui_widget_get_child(button, 0);
-                st(label, "width", "100%");
-                st(label, "text-align", "center");
-                st(label, "font-size", "13px");
+                ui_widget_t *btn = make_action_button(actions[i], handlers[i], NULL, NULL);
+                ui_widget_add_class(btn, "pp-fill");
+                st(btn, "padding", "0px 4px");
+                if (i) st(btn, "margin-left", "6px");
+                ui_widget_append(row, btn);
         }
 
-        hint = make_text("拖动画布可移动。画幅外裁去，空白保留透明。", "12px", "fg-muted", 0);
+        hint = make_text("拖动画布调整位置，画幅外裁去，留白保持透明。", "12px", "fg-muted", 0);
         make_wrap(hint);
         st(hint, "margin-top", "8px");
-        st(hint, "min-height", "34px");
-        ui_widget_append(right, hint);
-        g_make_status = make_text("", "12px", "fg-title", 0);
+        ui_widget_append(settings, hint);
+
+        ui_widget_t *output = theme_box("pp-column");
+        set_paint(output, "top-divider");
+        st(output, "flex-shrink", "0");
+        st(output, "padding-top", "8px");
+        ui_widget_append(right, output);
+        ui_widget_append(output, make_action_button_ex("临时播放到设备", "fill-primary",
+            "fill-primary-hover", "fill-primary-press", "fg-primary",
+            on_make_ram_play, NULL, &g_ram_label));
+        ui_widget_t *export = make_action_button("导出到工作区", on_make_export, NULL, NULL);
+        st(export, "margin-top", "6px");
+        ui_widget_append(output, export);
+        g_make_status = make_text("", "12px", "fg-muted", 0);
         make_wrap(g_make_status);
-        st(g_make_status, "width", "100%");
-        st(g_make_status, "margin-top", "5px");
-        st(g_make_status, "min-height", "34px");
-        ui_widget_append(right, g_make_status);
+        st(g_make_status, "margin-top", "6px");
+        ui_widget_append(output, g_make_status);
 }
 
 static void on_ui_edit_source(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -8928,6 +8970,7 @@ static void device_record(const char *prefix, const char *text)
 
 static void device_received(const char *line)
 {
+        if (!strncmp(line, "tp:ack,", 7)) return;
         if (g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM) {
                 device_record("← ", line);
         }
@@ -10955,7 +10998,7 @@ static void resize_main_layout(int width, int height)
         }
         st(g_pages[PAGE_MON], "padding", short_window ? "12px 14px" : "18px 20px");
         for (int i = 0; i < 3; i++) {
-                layout_px(g_resource_panels[i], "width", resource_width);
+                layout_px(g_resource_panels[i], "width", i == 1 && resource_width < 222 ? 222 : resource_width);
                 layout_px(g_workspace_stats[i], "height", short_window ? 76 : 88);
                 st(g_workspace_stats[i], "padding", short_window ? "8px 12px" : "12px 16px");
         }
@@ -11030,6 +11073,8 @@ static void responsive_layout_frame(void)
         settle_pending = false;
         if (g_active_page == PAGE_ANIM && g_anim_tab == 0) {
                 scroll_box_move(&g_anim_list_scroll, false);
+        } else if (g_active_page == PAGE_ANIM) {
+                scroll_box_move(&g_make_settings_scroll, false);
         } else if (g_active_page == PAGE_UI) {
                 scroll_box_move(&g_ui_list_scroll, false);
                 if (g_meter_open) g_meter_reveal_pending = true;
@@ -11341,6 +11386,8 @@ void app_editor_init(void)
 void app_ui_destroy(void)
 {
         ed_release_sa_frames();
+        if (g_ram_pixels) esp_link_send_line("tp:stop");
+        free(g_ram_pixels);
         esp_link_observe_lines(NULL);
         main_drag_area = editor_drag_area = NULL;
         if (g_frame_req >= 0) {

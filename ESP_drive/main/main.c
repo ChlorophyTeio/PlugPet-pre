@@ -120,6 +120,7 @@
 
 #include "board_pins.h"
 #include "resource_flash.h"
+#include "ram_preview.h"
 
 static const char *TAG = "sys";
 
@@ -438,6 +439,7 @@ typedef enum {
     SYS_CMD_EF,             /* ef:<0|1>,rtc：开关 RTC 刷新 */
     SYS_CMD_RTC_SET,        /* cn:rtc,y,m,d,h,mi,s */
     SYS_CMD_EVENT,          /* 用户事件（触摸 U/D 或 ev: 调试触发） */
+    SYS_CMD_PREVIEW,
     SYS_CMD_ML,             /* ml:c/k,...：动态 LVGL 组件创建/销毁 */
 } sys_cmd_type_t;
 
@@ -4990,6 +4992,18 @@ static bool system_reload(void)
 
 static void sys_cmd_apply(const sys_cmd_t *cmd)
 {
+    if (cmd->type == SYS_CMD_PREVIEW) {
+        if (s_sd_updating || !s_lv_disp) {
+            puts("tp:err,busy");
+        } else {
+            ram_preview_command(cmd->ml_raw);
+        }
+        return;
+    }
+    if (cmd->type == SYS_CMD_STOP || cmd->type == SYS_CMD_PLAY ||
+        cmd->type == SYS_CMD_SD_BEGIN) {
+        ram_preview_clear();
+    }
     /* Hot update permits a resumed session, completion, and status queries. */
     if (s_sd_updating && cmd->type != SYS_CMD_SD_END &&
         cmd->type != SYS_CMD_SD_BEGIN && cmd->type != SYS_CMD_LIST &&
@@ -5110,6 +5124,8 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
         event_apply(cmd->event_id);
         break;
 
+    case SYS_CMD_PREVIEW:
+        break;
     case SYS_CMD_ML:
         ml_apply(cmd->ml_raw);
         break;
@@ -5131,6 +5147,13 @@ static void render_task(void *arg)
             while (xQueueReceive(s_cmd_queue, &cmd, 0) == pdTRUE) {
                 sys_cmd_apply(&cmd);
             }
+        }
+
+        ram_preview_tick();
+        if (ram_preview_busy()) {
+            ui_refresh();
+            vTaskDelay(1);
+            continue;
         }
 
         /* RTC 时间文本（rtc=1 的 label）跨秒刷新 */
@@ -5620,6 +5643,17 @@ static void handle_line(char *line)
 {
     char *s = trim_ws(line);
     if (*s == '\0') {
+        return;
+    }
+
+    if (!strncmp(s, "tp:", 3)) {
+        sys_cmd_t cmd = { .type = SYS_CMD_PREVIEW };
+        if (strlen(s) >= sizeof(cmd.ml_raw)) {
+            puts("tp:err,length");
+        } else {
+            strcpy(cmd.ml_raw, s);
+            queue_cmd(&cmd);
+        }
         return;
     }
 

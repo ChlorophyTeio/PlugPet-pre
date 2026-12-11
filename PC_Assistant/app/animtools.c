@@ -387,6 +387,78 @@ bool animtools_esp_size(const wchar_t *esp, int *w, int *h)
         return ok;
 }
 
+unsigned char *animtools_preview_payload(const anim_build_t *b, int *bpp,
+                                         size_t *size, unsigned long *crc,
+                                         char *err, size_t cap)
+{
+        size_t pixels = (size_t)b->w * b->h;
+        unsigned char *data = NULL, *frame = NULL;
+        int formats[ANIMTOOLS_MAX_FRAMES];
+        wchar_t path[MAX_PATH];
+        *bpp = 2;
+        if (b->frames < 1 || b->frames > ANIMTOOLS_MAX_FRAMES ||
+            b->w < 1 || b->w > 240 || b->h < 1 || b->h > 240) {
+                snprintf(err, cap, "临时播放画幅须在 240×240 以内。");
+                return NULL;
+        }
+        for (int i = 0; i < b->frames; ++i) {
+                unsigned char header[32];
+                if (swprintf(path, MAX_PATH, L"%ls\\input_%d.espimg", b->esp_dir, i) < 0) goto bad_frame;
+                FILE *file = _wfopen(path, L"rb");
+                if (!file) goto bad_frame;
+                bool ok = fread(header, 1, sizeof(header), file) == sizeof(header);
+                fclose(file);
+                if (!ok || memcmp(header, "ESPI", 4) || header[4] != 1 ||
+                    header[5] > 1 || header[6] != 1 ||
+                    (header[8] | header[9] << 8) != b->w ||
+                    (header[10] | header[11] << 8) != b->h) goto bad_frame;
+                formats[i] = header[5] + 2;
+                if (formats[i] == 3) *bpp = 3;
+        }
+        *size = pixels * *bpp * b->frames;
+        if (*size > 6 * 1024 * 1024) {
+                snprintf(err, cap, "动画超过 6 MiB，请缩小输出画幅后重试。");
+                return NULL;
+        }
+        data = malloc(*size);
+        frame = malloc(pixels * 3);
+        if (!data || !frame) {
+                snprintf(err, cap, "上位机内存不足。");
+                goto fail;
+        }
+        unsigned char *out = data;
+        for (int i = 0; i < b->frames; ++i) {
+                swprintf(path, MAX_PATH, L"%ls\\input_%d.espimg", b->esp_dir, i);
+                FILE *file = _wfopen(path, L"rb");
+                if (!file) goto bad_frame;
+                size_t bytes = pixels * formats[i];
+                bool ok = !fseek(file, 32, SEEK_SET) &&
+                          fread(frame, 1, bytes, file) == bytes && fgetc(file) == EOF;
+                fclose(file);
+                if (!ok) goto bad_frame;
+                if (formats[i] == *bpp) {
+                        memcpy(out, frame, bytes);
+                        out += bytes;
+                } else {
+                        for (size_t j = 0; j < bytes; j += 2) {
+                                *out++ = frame[j];
+                                *out++ = frame[j + 1];
+                                *out++ = 255;
+                        }
+                }
+        }
+        *crc = mz_crc32(0, data, *size);
+        free(frame);
+        return data;
+
+bad_frame:
+        snprintf(err, cap, "无法读取临时动画帧，请重新导入素材。");
+fail:
+        free(frame);
+        free(data);
+        return NULL;
+}
+
 static void set_le32(unsigned char *buf, uint32_t value)
 {
         for (int i = 0; i < 4; i++) buf[i] = (unsigned char)(value >> (8 * i));

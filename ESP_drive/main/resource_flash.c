@@ -9,6 +9,8 @@
 
 #define RESOURCE_PARTITION "petdata"
 
+static wl_handle_t resource_handle = WL_INVALID_HANDLE;
+
 /* Only format an entirely erased partition. A mount failure on an existing
  * filesystem must not erase resources that could still be recovered. */
 static esp_err_t is_partition_erased(const esp_partition_t *partition, bool *erased)
@@ -39,6 +41,9 @@ static esp_err_t is_partition_erased(const esp_partition_t *partition, bool *era
 
 esp_err_t resource_flash_mount(const char *base_path)
 {
+    if (resource_handle != WL_INVALID_HANDLE) {
+        return ESP_OK;
+    }
     const esp_partition_t *partition = esp_partition_find_first(
         ESP_PARTITION_TYPE_DATA, ESP_PARTITION_SUBTYPE_DATA_FAT, RESOURCE_PARTITION);
     if (partition == NULL) {
@@ -55,5 +60,12 @@ esp_err_t resource_flash_mount(const char *base_path)
     }
 
     wl_handle_t handle = WL_INVALID_HANDLE;
-    return esp_vfs_fat_spiflash_mount_rw_wl(base_path, RESOURCE_PARTITION, &config, &handle);
+    err = esp_vfs_fat_spiflash_mount_rw_wl(base_path, RESOURCE_PARTITION, &config, &handle);
+    if (err == ESP_OK) {
+        resource_handle = handle;
+    } else if (handle != WL_INVALID_HANDLE) {
+        /* FAT registration can fail after WL has already allocated a handle. */
+        wl_unmount(handle);
+    }
+    return err;
 }

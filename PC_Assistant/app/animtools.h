@@ -36,6 +36,11 @@ bool animtools_reframe(const anim_build_t *source, anim_build_t *result,
 /* 释放一次导入生成的临时文件。 */
 void animtools_discard_build(const anim_build_t *b);
 
+/* Load ESPIMG payloads for a single PSRAM preview. Caller owns the returned buffer. */
+unsigned char *animtools_preview_payload(const anim_build_t *b, int *bpp,
+                                         size_t *size, unsigned long *crc,
+                                         char *err, size_t cap);
+
 /* 读取 .espimg 头里的宽高。 */
 bool animtools_esp_size(const wchar_t *esp, int *w, int *h);
 
