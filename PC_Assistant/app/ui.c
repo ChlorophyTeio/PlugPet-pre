@@ -380,7 +380,6 @@ static int g_ed_ml_dx, g_ed_ml_dy = 320, g_ed_ml_ms = 1000;
 static int g_ed_ml_delay, g_ed_ml_path, g_ed_ml_repeat = 1;
 static int g_ed_ml_ak;              /* 0 none / 1 move / 2 ms */
 static int g_ed_ml_ak_ms = 1500;
-static wchar_t g_ed_sa_bmp[MAX_PATH];
 
 typedef struct ed_field {
         ui_widget_t *input;
@@ -401,6 +400,7 @@ static bool g_ed_playing;
 static int g_ed_play_frame;
 static uint64_t g_ed_play_last;
 static wchar_t g_ed_frames[MAX_FRAMES][MAX_PATH];
+static ui_image_t *g_ed_images[MAX_FRAMES];
 static int g_ed_frame_count;
 static uint64_t g_ed_ml_play_start;
 static int g_ed_ml_play_x;
@@ -3878,7 +3878,8 @@ static bool ed_collect_fields(char *err, size_t cap);
 static bool ed_refresh_command(bool collect);
 static void ed_update_event_label(void);
 static void ed_defaults(void);
-static void ed_prepare_sa_frames(bool all);
+static void ed_release_sa_frames(void);
+static void ed_prepare_sa_frames(void);
 
 static void on_ed_btn_over(ui_widget_t *w, ui_event_t *e, void *arg)
 {
@@ -4034,6 +4035,7 @@ static void on_ed_close(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)arg;
         g_ed_open = false;
         g_ed_playing = false;
+        ed_release_sa_frames();
         if (g_editor_standalone) {
                 app_window_close();
                 return;
@@ -4375,7 +4377,7 @@ static void ed_open(void)
                 ed_collect_fields(NULL, 0);
                 if (g_ed_sa_anim >= espcfg_anim_count()) g_ed_sa_anim = 0;
                 if (g_ed_su_idx >= espcfg_ui_count()) g_ed_su_idx = 0;
-                if (g_ed_kind == ED_K_SA) ed_prepare_sa_frames(false);
+                if (g_ed_kind == ED_K_SA) ed_prepare_sa_frames();
         }
         st(g_ed_win, "display", "flex");
         ed_rebuild();
@@ -4432,38 +4434,47 @@ static void ed_sa_center(void)
         if (g_ed_y < 0) g_ed_y = 0;
 }
 
-static void ed_prepare_sa_frames(bool all)
+static void ed_release_sa_frames(void)
 {
-        const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
-        wchar_t esp[MAX_PATH];
-        wchar_t bmp[MAX_PATH];
-        char err[512];
-        int k;
-        int made = 0;
-
-        g_ed_sa_bmp[0] = L'\0';
+        for (int i = 0; i < g_ed_frame_count; ++i) {
+                ui_image_destroy(g_ed_images[i]);
+                g_ed_images[i] = NULL;
+                DeleteFileW(g_ed_frames[i]);
+        }
         g_ed_frame_count = 0;
-        if (a == NULL) {
-                return;
+}
+
+/* Pin decoded frames across loops. Only convert one new frame per tick. */
+static bool ed_cache_sa_frame(const anim_info_t *anim, int index)
+{
+        wchar_t esp[MAX_PATH];
+        char url[MAX_PATH * 3], err[512];
+
+        if (index < g_ed_frame_count) return true;
+        if (!anim || index != g_ed_frame_count || index >= MAX_FRAMES ||
+            index >= anim->frames || !espcfg_frame_path(anim, index, esp, MAX_PATH)) {
+                return false;
         }
-        for (k = 0; k < a->frames && k < (all ? MAX_FRAMES : 1); k++) {
-                if (!espcfg_frame_path(a, k, esp, MAX_PATH)) {
-                        break;
-                }
-                swprintf(bmp, MAX_PATH, L"%ls\\e%u_%d.bmp", g_preview_dir,
-                         ++g_ed_bmp_seq, k);
-                if (!animtools_esp_to_bmp_mirror(esp, bmp, g_ed_mirror, err, sizeof(err))) {
-                        break;
-                }
-                wcsncpy(g_ed_frames[made], bmp, MAX_PATH - 1);
-                g_ed_frames[made][MAX_PATH - 1] = L'\0';
-                made++;
+        wchar_t *bmp = g_ed_frames[index];
+        if (swprintf(bmp, MAX_PATH, L"%ls\\e%u_%d.bmp", g_preview_dir,
+                     ++g_ed_bmp_seq, index) < 0 ||
+            !animtools_esp_to_bmp_mirror(esp, bmp, g_ed_mirror, err, sizeof(err))) {
+                return false;
         }
-        g_ed_frame_count = made;
-        if (made > 0) {
-                wcsncpy(g_ed_sa_bmp, g_ed_frames[0], MAX_PATH - 1);
-                g_ed_sa_bmp[MAX_PATH - 1] = L'\0';
+        w_to_u8_url(bmp, url, sizeof(url));
+        g_ed_images[index] = url[0] ? ui_image_create(url) : NULL;
+        if (!g_ed_images[index]) {
+                DeleteFileW(bmp);
+                return false;
         }
+        ++g_ed_frame_count;
+        return true;
+}
+
+static void ed_prepare_sa_frames(void)
+{
+        ed_release_sa_frames();
+        ed_cache_sa_frame(espcfg_anim(g_ed_sa_anim), 0);
 }
 
 static float ed_path_value(int path, float p)
@@ -4537,19 +4548,29 @@ static void ed_frame_tick(uint64_t timestamp)
                 const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
                 int t = a && a->t > 0 ? a->t : 100;
 
-                if (g_ed_frame_count <= 0) {
+                if (!a || a->frames <= 0 || !g_ed_frame_count) return;
+                int count = a->frames < MAX_FRAMES ? a->frames : MAX_FRAMES;
+                int next = (g_ed_play_frame + 1) % count;
+                if (!g_ed_play_last && !ui_image_valid(g_ed_images[0])) {
+                        if (g_ed_images[0]->state != UI_IMAGE_STATE_COMPLETE) return;
+                        next = 0;
+                }
+                if (!ed_cache_sa_frame(a, next) ||
+                    (g_ed_images[next]->state == UI_IMAGE_STATE_COMPLETE &&
+                     !ui_image_valid(g_ed_images[next]))) {
+                        g_ed_playing = false;
+                        ui_text_set_content(g_ed_play_label, "播放预览");
+                        snprintf(buf, sizeof(buf), "帧 %d 加载失败", next);
+                        ui_text_set_content(g_ed_status, buf);
+                        ed_update_canvas();
                         return;
                 }
-                if (g_ed_play_last == 0) {
-                        g_ed_play_last = timestamp;
-                        return;
-                }
-                if (timestamp - g_ed_play_last < (uint64_t)t) {
-                        return;
-                }
+                if (!g_ed_play_last) g_ed_play_last = timestamp;
+                /* Keep the current background until LCUI has decoded its successor. */
+                if (count == 1 || timestamp - g_ed_play_last < (uint64_t)t ||
+                    !ui_image_valid(g_ed_images[next])) return;
                 g_ed_play_last = timestamp;
-                g_ed_play_frame =
-                    (g_ed_play_frame + 1) % g_ed_frame_count;
+                g_ed_play_frame = next;
                 set_bg_image(g_ed_res, g_ed_frames[g_ed_play_frame]);
                 st(g_ed_res, "background-size", "100% 100%");
         } else if (g_ed_kind == ED_K_ML) {
@@ -4618,8 +4639,7 @@ static void on_ed_play_preview(ui_widget_t *w, ui_event_t *e, void *arg)
         }
         if (!ed_refresh_command(true)) return;
         if (g_ed_kind == ED_K_SA) {
-                const anim_info_t *anim = espcfg_anim(g_ed_sa_anim);
-                if (anim && g_ed_frame_count < anim->frames) ed_prepare_sa_frames(true);
+                if (!g_ed_frame_count) ed_prepare_sa_frames();
                 if (g_ed_frame_count <= 0) {
                         ui_text_set_content(g_ed_status, "没有可预览的动画帧。");
                         return;
@@ -4667,8 +4687,8 @@ static void ed_update_canvas(void)
         st(g_ed_res, "height", buf);
 
         if (g_ed_kind == ED_K_SA) {
-                if (g_ed_sa_bmp[0]) {
-                        set_bg_image(g_ed_res, g_ed_sa_bmp);
+                if (g_ed_frame_count) {
+                        set_bg_image(g_ed_res, g_ed_frames[g_ed_playing ? g_ed_play_frame : 0]);
                         st(g_ed_res, "background-size", "100% 100%");
                         st(g_ed_res, "background-color", "transparent");
                 } else {
@@ -5061,7 +5081,7 @@ static void on_ed_sa_pick(ui_widget_t *w, ui_event_t *e, void *arg)
         const anim_info_t *anim = espcfg_anim(g_ed_sa_anim);
         if (anim && g_ed_finish_frame >= anim->frames) g_ed_finish_frame = 0;
         ed_sa_center();
-        ed_prepare_sa_frames(false);
+        ed_prepare_sa_frames();
         ed_rebuild();
 }
 
@@ -5071,7 +5091,7 @@ static void on_ed_sa_mirror(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)arg;
         ed_collect_fields(NULL, 0);
         g_ed_mirror = (int)(intptr_t)e->data;
-        ed_prepare_sa_frames(false);
+        ed_prepare_sa_frames();
         ed_rebuild();
 }
 
@@ -5215,11 +5235,8 @@ static void ed_defaults(void)
         g_ed_finish_mode = 0;
         g_ed_finish_frame = 0;
         g_ed_back = 0;
-        g_ed_sa_bmp[0] = L'\0';
-        if (espcfg_anim_count() > 0) {
-                ed_sa_center();
-                ed_prepare_sa_frames(false);
-        }
+        if (espcfg_anim_count() > 0) ed_sa_center();
+        ed_prepare_sa_frames();
         g_ed_position[ED_K_SA][0] = g_ed_x;
         g_ed_position[ED_K_SA][1] = g_ed_y;
         g_ed_position[ED_K_ML][0] = 0;
@@ -10911,6 +10928,7 @@ void app_editor_init(void)
 
 void app_ui_destroy(void)
 {
+        ed_release_sa_frames();
         esp_link_observe_lines(NULL);
         main_drag_area = editor_drag_area = NULL;
         if (g_frame_req >= 0) {
