@@ -74,6 +74,8 @@ if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :plugin "%~1" "R_patch\Letter Rain" "R_patch\letter_rain" letter_rain.dll letter_rain_config.json
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :plugin "%~1" "R_patch\Coin Rain" "R_patch\coin_rain" coin_rain.dll coin_rain_config.json
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+call :plugin "%~1" "R_patch\Response" "R_patch\response" response.dll response_config.json
 exit /b %ERRORLEVEL%
 
 :plugin

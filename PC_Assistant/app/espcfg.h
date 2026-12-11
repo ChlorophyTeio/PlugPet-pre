@@ -26,6 +26,7 @@ typedef struct anim_info {
         int start;              /* 起始帧号，默认 0 */
         int frames;
         int w, h, t;
+        int x, y;              /* INT_MIN selects device centering. */
 } anim_info_t;
 
 typedef struct ui_info {
@@ -79,7 +80,7 @@ bool espcfg_event_append(int i, const char *cmd, char *err, size_t cap);
 bool espcfg_event_set(int i, const char *value, char *err, size_t cap);
 
 /* 把播放间隔或 UI 图层写回 config.txt。 */
-bool espcfg_save_interval(int anim_index, int t, char *err, size_t cap);
+bool espcfg_save_animation(int anim_index, int t, const char *name, char *err, size_t cap);
 
 bool espcfg_save_ui_layer(int index, int layer, char *err, size_t cap);
 

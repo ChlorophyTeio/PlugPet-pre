@@ -15,7 +15,23 @@ PC_Patch/
   M_patch/Watching Monitor/            m_watching.dll  全屏观影
   R_patch/Letter Rain/                 letter_rain.dll 打字字母雨
   R_patch/Coin Rain/                   coin_rain.dll   金币字母雨
+  R_patch/Response/                    response.dll    通用响应
 ```
+
+## 通用响应
+
+`response.dll` 是 ABI v4 的 R 插件。发布包默认注册该插件，初始绑定沿用字母雨和金币雨。保留旧版宿主配置的用户可将 [发布包配置](../release/PC_Monitor/config.json) 中名为 `response` 的条目合并到 `executors`，再重载宿主。
+
+在上位机「监控助手」选中「通用响应」，可编辑 [response_config.json](R_patch/Response/response_config.json)。每个动作是一条 UTF-8 串口命令，最多 255 字节。
+
+| 字段 | 执行时机 | 示例 |
+|---|---|---|
+| `enter` | 插件启用且设备连接时，必填 | `sa:1` |
+| `after` | 从激活或最近一次按键起等待指定时长，执行一次。留空可关闭 | `sa:0` |
+| `delay_ms` | 等待时间，范围 0–3600000 毫秒 | `5000` |
+| `exit` | 停用时执行，留空可关闭 | `sa:0` |
+
+延时动作执行后，再次按键会触发激活动作。处于激活状态时，宿主热重载有效配置会先执行旧退出动作，再执行新激活动作。配置解析失败时继续使用原配置。上位机本地节点测试可停止后重新运行。
 
 ## 分析/切换流程
 

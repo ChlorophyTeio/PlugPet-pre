@@ -11,7 +11,7 @@ release/
     firmware.bin        0x10000
     tools/              esptool / pyserial / intelhex 与镜像整理脚本
   PC_Assistant.exe      由 PC_Assistant\build.bat 生成并复制
-  PC_Monitor/           插件宿主（托盘常驻）、配置和四个 DLL
+  PC_Monitor/           插件宿主（托盘常驻）、配置和五个 DLL
   pcassistant.ini       上次文件选择目录（自动生成，可删除）
   sdcard/               工具读写的工作副本（config.txt + anim/img/ui/fonts/sys）
   preview/              运行时把 .espimg 转成的 BMP 预览缓存（可随时清空）
@@ -51,6 +51,8 @@ DL_FW.bat --stage         :: 只刷新 ESP_Firmware，不烧录
 5. 资源已在设备上时，选中动画点 **播放到设备** 即可。只改了 UI 或其他资源时，点 **设备 → 同步资源**。如需调试，在同页发送串口命令并查看回复。
 
 ## 运行行为插件
+
+要设置打字时播放动画、停止输入后恢复待机，在「监控助手」中选择「通用响应」。设置激活、停止输入和退出动作，保存响应后，将活动监控的输出口连接到通用响应的打字输入口。
 
 在上位机的 **监控助手** 配置行为识别（M）和响应（R）插件及其绑定。完成后，在 **设备** 页断开串口，让常驻宿主连接 ESP32。
 

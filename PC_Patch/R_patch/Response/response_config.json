@@ -1,0 +1,6 @@
+{
+  "enter": "sa:1",
+  "after": "sa:0",
+  "exit": "sa:0",
+  "delay_ms": 5000
+}

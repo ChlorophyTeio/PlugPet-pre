@@ -208,7 +208,7 @@ PC_Assistant 相同的小图标：**右键**只有「重载」和「退出」，
 | 类型 | 职责 | 生命周期 | 内置插件 |
 |---|---|---|---|
 | **M**（Monitor） | 周期分析用户行为，用 `report_probability()` 报告各模式概率 | 加载后常驻，按 `analysis_interval_ms` 并行分析 | `activity`、`watching` |
-| **R**（Executor） | 被模式激活后执行动作（串口指令、动态组件等） | 仅当绑定模式胜出时启用，冷却后可能被停用 | `letter_rain`、`coin_rain` |
+| **R**（Executor） | 被模式激活后执行动作（串口指令、动态组件等） | 仅当绑定模式胜出时启用，冷却后可能被停用 | `letter_rain`、`coin_rain`、`response` |
 
 宿主每 `analysis_interval_ms`（默认 5 s）让所有 M 在独立线程中**并行分析**，
 取概率最高且 ≥ `min_probability`（默认 50）的模式，启用该模式绑定的 R，
@@ -257,7 +257,8 @@ PlugPet/
 │  ├─ M_patch/Activity Monitor/
 │  ├─ M_patch/Watching Monitor/
 │  ├─ R_patch/Letter Rain/
-│  └─ R_patch/Coin Rain/
+│  ├─ R_patch/Coin Rain/
+│  └─ R_patch/Response/        可配置的通用响应 DLL
 │
 ├─ PC_Assistant/              LCUI 图形化开发助手
 │  ├─ app/                    界面、配置读写、动画/UI 预览、串口联调
@@ -283,7 +284,7 @@ PlugPet/
 │     ├─ anim/                7 组 .espimg 动画
 │     ├─ ui/                  7 个描述型界面（clock / sysinfo / 测试页）
 │     └─ img/  fonts/  sys/   预留图片、LVGL 字体盘、系统文件
-├─ build_release.bat          构建上位机、宿主和 4 个插件并装配
+├─ build_release.bat          构建上位机、宿主和 5 个插件并装配
 ├─ LICENSE                    Apache-2.0
 └─ README.md
 ```
@@ -293,7 +294,7 @@ PlugPet/
 ## Windows 从源码构建
 
 ```bat
-:: 编译上位机、宿主及 4 个插件，输出到 release\
+:: 编译上位机、宿主及 5 个插件，输出到 release\
 build_release.bat
 build_release.bat "D:\PlugPet 发布"
 
@@ -407,6 +408,12 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 `pl` / `ul` / `cn` 等指令，复制或绑定到用户事件。
 
 ---
+
+## 用插件配置打字动画
+
+先把待机动画和打字动画同步到设备。在 **监控助手** 选中 **通用响应** 节点，分别设置激活、停止输入和退出时的动作。点击「动画」或「界面」可轮换工作区资源，也可以粘贴指令编辑器生成的命令。将等待时间设为 `5000` 毫秒，点击 **保存响应**。
+
+点击活动监控的输出口，再点击通用响应的 **打字** 输入口，即可将这条连接从字母雨改为通用响应。运行插件宿主后，识别到打字模式时播放激活动画。停止按键 5 秒后执行延时动作，再次输入时重新激活。宿主切换模式并停用插件时执行退出动作。详见 [通用响应配置](PC_Patch/README.md#通用响应)。
 
 ## PC_Monitor 配置要点
 

@@ -80,7 +80,7 @@ main.exe --demo-watch       :: 真机联调：强制全屏观影 → Coin Rain
 
 ```bat
 cd ..
-build_release.bat           :: 装配助手、宿主和 4 个插件到 release\
+build_release.bat           :: 装配助手、宿主和 5 个插件到 release\
 ```
 
 ## config.json

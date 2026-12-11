@@ -399,8 +399,8 @@ static void clean_value(char *value)
         }
 }
 
-static bool set_section_number(line_list_t *ll, int start, int end,
-                               const char *key, int number, bool move_comment)
+static bool set_section_text(line_list_t *ll, int start, int end,
+                             const char *key, const char *text, bool move_comment)
 {
         for (int i = end - 1; i > start; i--) {
                 const char *line = ll->items[i];
@@ -415,20 +415,28 @@ static bool set_section_number(line_list_t *ll, int start, int end,
                 const char *comment = skip_space(suffix);
                 const char *separator = move_comment && *comment ? "\r\n" :
                                         (suffix == value && *suffix ? " " : "");
-                size_t size = strlen(line) + 32;
+                size_t size = strlen(line) + strlen(text) + 4;
                 char *updated = malloc(size);
                 if (!updated) {
                         return false;
                 }
-                snprintf(updated, size, "%.*s%d%s%s", (int)(value - line), line,
-                         number, separator, suffix);
+                snprintf(updated, size, "%.*s%s%s%s", (int)(value - line), line,
+                         text, separator, suffix);
                 free(ll->items[i]);
                 ll->items[i] = updated;
                 return true;
         }
-        char line[64];
-        snprintf(line, sizeof(line), "%s=%d", key, number);
+        char line[128];
+        snprintf(line, sizeof(line), "%s=%s", key, text);
         return ll_insert(ll, end, line);
+}
+
+static bool set_section_number(line_list_t *ll, int start, int end,
+                               const char *key, int number, bool move_comment)
+{
+        char text[32];
+        snprintf(text, sizeof(text), "%d", number);
+        return set_section_text(ll, start, end, key, text, move_comment);
 }
 
 static int next_free_index(line_list_t *ll)
@@ -583,6 +591,7 @@ bool espcfg_load(const wchar_t *sdcard, char *msg, size_t cap)
                         cur = (anim_info_t){0};
                         cur.index = tagged_index(name, "anim", ESPCFG_MAX_ANIMS);
                         cur.t = 100;
+                        cur.x = cur.y = INT_MIN;
                         in_anim = cur.index >= 0;
                         ucur = (ui_info_t){0};
                         ucur.index = tagged_index(name, "ui", ESPCFG_MAX_UIS);
@@ -617,6 +626,10 @@ bool espcfg_load(const wchar_t *sdcard, char *msg, size_t cap)
                                 snprintf(cur.prefix, sizeof(cur.prefix), "%s", val);
                         } else if (_stricmp(key, "start") == 0) {
                                 cur.start = parse_value_int(val, 0);
+                        } else if (_stricmp(key, "x") == 0) {
+                                cur.x = parse_value_int(val, INT_MIN);
+                        } else if (_stricmp(key, "y") == 0) {
+                                cur.y = parse_value_int(val, INT_MIN);
                         } else if (_stricmp(key, "frames") == 0) {
                                 cur.frames = parse_value_int(val, 0);
                         } else if (_stricmp(key, "w") == 0) {
@@ -935,7 +948,7 @@ bool espcfg_frame_path(const anim_info_t *a, int frame, wchar_t *out,
 }
 
 static bool edit_tagged_section(const char *tag, int index, const char *key,
-                                int value, char *err, size_t cap)
+                                int value, const char *name, char *err, size_t cap)
 {
         wchar_t cfg[MAX_PATH];
         line_list_t ll;
@@ -952,7 +965,8 @@ static bool edit_tagged_section(const char *tag, int index, const char *key,
                 return false;
         }
         if (key) {
-                if (!set_section_number(&ll, start, end, key, value, false)) {
+                if ((name && !set_section_text(&ll, start, end, "name", name, false)) ||
+                    !set_section_number(&ll, start, end, key, value, false)) {
                         ll_free(&ll);
                         snprintf(err, cap, "内存不足。");
                         return false;
@@ -976,16 +990,20 @@ static bool edit_tagged_section(const char *tag, int index, const char *key,
         return espcfg_load(g_sdcard, err, cap);
 }
 
-bool espcfg_save_interval(int index, int interval, char *err, size_t cap)
+bool espcfg_save_animation(int index, int interval, const char *name, char *err, size_t cap)
 {
         if (interval < 5 || interval > 60000) {
                 snprintf(err, cap, "播放间隔须为 5–60000 ms。");
                 return false;
         }
-        if (!edit_tagged_section("anim", index, "t", interval, err, cap)) {
+        if (name && (strlen(name) > 63 || strpbrk(name, "\r\n#;") || strstr(name, "//"))) {
+                snprintf(err, cap, "名称最多 63 字节，请移除换行和注释符。");
                 return false;
         }
-        snprintf(err, cap, "已保存播放间隔 %d ms。", interval);
+        if (!edit_tagged_section("anim", index, "t", interval, name, err, cap)) {
+                return false;
+        }
+        snprintf(err, cap, "已保存动画，间隔 %d ms。", interval);
         return true;
 }
 
@@ -995,17 +1013,17 @@ bool espcfg_save_ui_layer(int index, int layer, char *err, size_t cap)
                 snprintf(err, cap, "图层必须为 0 或 1。");
                 return false;
         }
-        return edit_tagged_section("ui", index, "lv", layer, err, cap);
+        return edit_tagged_section("ui", index, "lv", layer, NULL, err, cap);
 }
 
 bool espcfg_delete_anim(int index, char *err, size_t cap)
 {
-        return edit_tagged_section("anim", index, NULL, 0, err, cap);
+        return edit_tagged_section("anim", index, NULL, 0, NULL, err, cap);
 }
 
 bool espcfg_delete_ui(int index, char *err, size_t cap)
 {
-        return edit_tagged_section("ui", index, NULL, 0, err, cap);
+        return edit_tagged_section("ui", index, NULL, 0, NULL, err, cap);
 }
 
 static int find_meters(line_list_t *ll, ui_meter_t meters[ESPCFG_MAX_METERS])

@@ -17,9 +17,11 @@
 
 #include "animtools.h"
 #include "esp_link.h"
+#include "config_io.h"
 #include "espcfg.h"
 #include "moncfg.h"
 #include "resource_sync.h"
+#include "../../PC_Patch/include/response_config.h"
 #include "ui_icon.h"
 #include "ui_theme.h"
 #include "uipreview.h"
@@ -163,6 +165,7 @@ static int g_anim_tab;
 static int g_tab_hover = -1;
 static ui_widget_t *g_preview_canvas;
 static ui_widget_t *g_anim_label_value;
+static ui_widget_t *g_anim_search;
 static ui_widget_t *g_anim_size_value;
 static ui_widget_t *g_anim_interval_input;
 static ui_widget_t *g_anim_status;
@@ -344,7 +347,7 @@ static bool g_ed_command_dirty;
 static bool g_ed_sa_advanced, g_ed_ml_advanced;
 static int g_ed_kind = ED_K_SA;
 static int g_ed_position[2][2];
-static char g_ed_cmd[512];
+static char g_ed_cmd[768];
 static ui_widget_t *g_ed_canvas;
 static ui_widget_t *g_ed_res;
 static ui_widget_t *g_ed_coord;
@@ -398,10 +401,11 @@ static ui_widget_t *g_ed_in_rtc;
 /* 编辑器播放预览 */
 static bool g_ed_playing;
 static int g_ed_play_frame;
+static int g_ed_seek = -1;
+static ui_widget_t *g_ed_progress, *g_ed_frame_label;
 static uint64_t g_ed_play_last;
 static wchar_t g_ed_frames[MAX_FRAMES][MAX_PATH];
 static ui_image_t *g_ed_images[MAX_FRAMES];
-static int g_ed_frame_count;
 static uint64_t g_ed_ml_play_start;
 static int g_ed_ml_play_x;
 static int g_ed_ml_play_y;
@@ -1728,6 +1732,28 @@ static void update_anim_thumbnail(int index, const anim_info_t *anim)
         set_bg_image(g_anim_thumb_widgets[index], bitmap);
 }
 
+static void filter_anim_list(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)e; (void)arg;
+        char query[768];
+        read_input_u8(w, query, sizeof(query));
+        int shown = 0;
+        for (int i = 0; i < espcfg_anim_count(); ++i) {
+                const anim_info_t *a = espcfg_anim(i);
+                char label[180];
+                snprintf(label, sizeof(label), "%02d  %s", a->index, a->name);
+                if (!query[0] || strstr(label, query)) {
+                        st(g_anim_items[i], "display", "flex");
+                        ++shown;
+                } else {
+                        st(g_anim_items[i], "display", "none");
+                }
+        }
+        ui_text_set_content(g_anim_list_empty, query[0] ? "未找到匹配的动画" : "暂无动画");
+        st(g_anim_list_empty, "display", shown ? "none" : "block");
+        scroll_box_move(&g_anim_list_scroll, false);
+}
+
 static void refresh_anim_list(void)
 {
         int i;
@@ -1756,14 +1782,14 @@ static void refresh_anim_list(void)
                 g_sel_index = -1;
                 g_sel_arr = -1;
                 if (g_anim_label_value) {
-                        ui_text_set_content(g_anim_label_value, "-");
+                        ui_textinput_set_text(g_anim_label_value, "");
                         ui_text_set_content(g_anim_size_value, "-");
                 }
                 if (g_preview_canvas) {
                         set_canvas_blank(g_preview_canvas);
                 }
         }
-        if (g_anim_list_scroll.view) scroll_box_move(&g_anim_list_scroll, false);
+        if (g_anim_search) filter_anim_list(g_anim_search, NULL, NULL);
 }
 
 static bool add_anim_preview_frame(const anim_info_t *anim, int frame)
@@ -1805,12 +1831,25 @@ static void select_anim(int arr)
         clear_anim_frames();
         g_sel_arr = arr;
         g_sel_index = a->index;
-        ui_text_set_content(g_anim_label_value, a->name[0] ? a->name : "未命名");
+        ui_textinput_set_text(g_anim_label_value, a->name);
         anim_preview_size(a, &width, &height);
-        snprintf(text, sizeof(text), "%d × %d · %d 帧", width, height, a->frames);
+        unsigned long long bytes = 0;
+        int missing = 0;
+        for (int i = 0; i < a->frames && i < MAX_FRAMES; ++i) {
+                wchar_t path[MAX_PATH];
+                WIN32_FILE_ATTRIBUTE_DATA attr;
+                if (!espcfg_frame_path(a, i, path, MAX_PATH) ||
+                    !GetFileAttributesExW(path, GetFileExInfoStandard, &attr)) {
+                        ++missing;
+                        continue;
+                }
+                bytes += ((unsigned long long)attr.nFileSizeHigh << 32) + attr.nFileSizeLow;
+        }
+        snprintf(text, sizeof(text), "%d×%d · %d 帧 · %s%.1f KiB", width, height,
+                 a->frames, a->frames > MAX_FRAMES ? "前128帧 " : "", bytes / 1024.0);
         ui_text_set_content(g_anim_size_value, text);
         set_int_input(g_anim_interval_input, a->t);
-        ui_text_set_content(g_anim_status, "");
+        ui_text_set_content(g_anim_status, missing ? "部分帧缺失，容量仅统计已有文件。" : "");
         if (a->frames <= 0) {
                 set_canvas_blank(g_preview_canvas);
                 ui_text_set_content(g_anim_status, "配置没有可播放的动画帧。");
@@ -1892,11 +1931,35 @@ static void on_anim_save(ui_widget_t *w, ui_event_t *e, void *arg)
                 ui_text_set_content(g_anim_status, "请输入 5–60000 ms 的整数。");
                 return;
         }
-        bool saved = espcfg_save_interval(g_sel_index, t, msg, sizeof(msg));
+        char name[768];
+        read_input_u8(g_anim_label_value, name, sizeof(name));
+        const anim_info_t *selected = espcfg_anim(g_sel_arr);
+        bool saved = espcfg_save_animation(g_sel_index, t,
+            selected && !strcmp(selected->name, name) ? NULL : name, msg, sizeof(msg));
+        if (saved) refresh_anim_list();
         ui_text_set_content(g_anim_status, msg);
         if (saved && g_play_canvas == g_preview_canvas) {
                 g_play_interval = t;
         }
+}
+
+static int anim_event_references(int index)
+{
+        int count = 0;
+        for (int i = 0; i < espcfg_event_count(); ++i) {
+                const char *cmd = espcfg_event(i)->value;
+                while ((cmd = strchr(cmd, '['))) {
+                        ++cmd;
+                        int id;
+                        if ((sscanf(cmd, "sa:%d", &id) == 1 ||
+                             sscanf(cmd, "pl:anim,%d", &id) == 1 ||
+                             sscanf(cmd, "ul:n,anim,%d", &id) == 1) && id == index) {
+                                ++count;
+                                break;
+                        }
+                }
+        }
+        return count;
 }
 
 static void on_anim_delete(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -1912,8 +1975,8 @@ static void on_anim_delete(ui_widget_t *w, ui_event_t *e, void *arg)
                 return;
         }
         swprintf(text, 256,
-                 L"从配置移除 [anim:%d]？动画帧会保留。\n请更新引用该编号的触摸事件。",
-                 g_sel_index);
+                 L"从配置移除 [anim:%d]？动画帧会保留。\n有 %d 个触摸事件直接引用此编号，请同时检查插件配置。",
+                 g_sel_index, anim_event_references(g_sel_index));
         if (MessageBoxW(app_window_hwnd(), text, L"移除动画",
                         MB_YESNO | MB_ICONWARNING) != IDYES) {
                 return;
@@ -1926,7 +1989,7 @@ static void on_anim_delete(ui_widget_t *w, ui_event_t *e, void *arg)
         snprintf(msg, sizeof(msg), "已从配置移除 [anim:%d]，原始帧已保留。", g_sel_index);
         g_sel_index = -1;
         g_sel_arr = -1;
-        ui_text_set_content(g_anim_label_value, "-");
+        ui_textinput_set_text(g_anim_label_value, "");
         ui_text_set_content(g_anim_size_value, "-");
         set_canvas_blank(g_preview_canvas);
         ui_text_set_content(g_anim_status, msg);
@@ -3879,6 +3942,8 @@ static bool ed_refresh_command(bool collect);
 static void ed_update_event_label(void);
 static void ed_defaults(void);
 static void ed_release_sa_frames(void);
+static void ed_sa_center(void);
+static void ed_show_event_picker(bool open);
 static void ed_prepare_sa_frames(void);
 
 static void on_ed_btn_over(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -4065,6 +4130,108 @@ static bool copy_clipboard(const char *utf8)
         return copied;
 }
 
+static bool device_send(const char *command, ui_widget_t *status);
+static bool device_connect(ui_widget_t *status);
+
+static void on_ed_send(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        if (!ed_refresh_command(true)) return;
+        if (g_editor_standalone && !esp_link_is_open()) {
+                char msg[256];
+                if (!esp_link_connect_auto(NULL, msg, sizeof(msg))) {
+                        ui_text_set_content(g_ed_status, msg);
+                        return;
+                }
+        } else if (!device_connect(g_ed_status)) return;
+        device_send(g_ed_cmd, g_ed_status);
+}
+
+/* Accept the editor's sa/su syntax without discarding empty CSV fields. */
+static bool ed_import_command(wchar_t *text)
+{
+        wchar_t *fields[8] = {text + 3};
+        int count = 1, index;
+        if (wcslen(text) < 4 || text[2] != L':') return false;
+        for (wchar_t *p = fields[0]; *p; ++p) {
+                if (*p != L',') continue;
+                if (count == 8) return false;
+                *p = 0;
+                fields[count++] = p + 1;
+        }
+        if (!parse_int_range(fields[0], 0, 32767, &index)) return false;
+        if (!_wcsnicmp(text, L"su:", 3)) {
+                int pos = espcfg_find_ui(index), layer = 0;
+                if (pos < 0 || count > 2 ||
+                    (count == 2 && !parse_int_range(fields[1], 0, 1, &layer))) return false;
+                g_ed_su_idx = pos;
+                g_ed_su_use_cfg = count == 1;
+                g_ed_su_lv = layer;
+                g_ed_kind = ED_K_SU;
+                return true;
+        }
+        if (_wcsnicmp(text, L"sa:", 3)) return false;
+        int pos = espcfg_find_anim(index);
+        const anim_info_t *anim = espcfg_anim(pos);
+        if (!anim) return false;
+        int x = 0, y = 0, times = 0, mirror = 0, mode = 0, frame = 0;
+        bool back = false;
+        if (count > 1 && *fields[1] && !parse_int_range(fields[1], -32768, 32767, &x)) return false;
+        if (count > 2 && *fields[2] && !parse_int_range(fields[2], -32768, 32767, &y)) return false;
+        if (count > 3) {
+                if (wcsspn(fields[3], L"xXyY") != wcslen(fields[3])) return false;
+                if (wcspbrk(fields[3], L"xX")) mirror |= 1;
+                if (wcspbrk(fields[3], L"yY")) mirror |= 2;
+        }
+        if (count > 4 && *fields[4] && !parse_int_range(fields[4], 0, 100000, &times)) return false;
+        for (int i = 5; i < count; ++i) {
+                if (!*fields[i]) continue;
+                if (i >= 6 && i == count - 1 && !_wcsicmp(fields[i], L"b")) {
+                        back = true;
+                } else if (i < 7 && times && parse_int_range(fields[i], 0, anim->frames - 1, &frame)) {
+                        mode = i - 4;
+                } else return false;
+        }
+        g_ed_kind = ED_K_SA;
+        g_ed_sa_anim = pos;
+        ed_sa_center();
+        if (anim->x != INT_MIN) g_ed_x = anim->x;
+        if (anim->y != INT_MIN) g_ed_y = anim->y;
+        if (count > 1 && *fields[1]) g_ed_x = x;
+        if (count > 2 && *fields[2]) g_ed_y = y;
+        g_ed_times = times;
+        g_ed_mirror = mirror;
+        g_ed_finish_mode = mode;
+        g_ed_finish_frame = frame;
+        g_ed_back = back;
+        g_ed_sa_advanced = mode || back;
+        ed_prepare_sa_frames();
+        return true;
+}
+
+static void on_ed_paste(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        wchar_t command[256] = {0};
+        if (OpenClipboard(app_window_hwnd())) {
+                HANDLE data = GetClipboardData(CF_UNICODETEXT);
+                const wchar_t *text = data ? GlobalLock(data) : NULL;
+                if (text) {
+                        size_t cap = GlobalSize(data) / sizeof(wchar_t);
+                        size_t length = wcsnlen(text, cap);
+                        if (length < cap && length < 256) wcscpy(command, text);
+                        GlobalUnlock(data);
+                }
+                CloseClipboard();
+        }
+        if (!ed_import_command(command)) {
+                ui_text_set_content(g_ed_status, "请复制一条有效的 sa 或 su 指令，并检查工作区资源编号。");
+                return;
+        }
+        ed_show_event_picker(false);
+        ed_rebuild();
+}
+
 static void on_ed_copy(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w;
@@ -4161,6 +4328,7 @@ static void on_ed_kind_click(ui_widget_t *w, ui_event_t *e, void *arg)
                 g_ed_position[g_ed_kind][1] = g_ed_y;
         }
         g_ed_kind = kind;
+        if (kind == ED_K_SA && !g_ed_images[0]) ed_prepare_sa_frames();
         if (kind <= ED_K_ML) {
                 g_ed_x = g_ed_position[kind][0];
                 g_ed_y = g_ed_position[kind][1];
@@ -4236,7 +4404,10 @@ static void ed_build_output(void)
         ui_widget_append(row, actions);
         ui_widget_t *buttons = theme_box("pp-row");
         ui_widget_append(actions, buttons);
-        ui_widget_append(buttons, ed_button("复制指令", on_ed_copy, NULL, 1));
+        ui_widget_append(buttons, ed_button("发送到设备", on_ed_send, NULL, 1));
+        ui_widget_t *copy = ed_button("复制指令", on_ed_copy, NULL, 0);
+        st(copy, "margin-left", "6px");
+        ui_widget_append(buttons, copy);
         ui_widget_t *bind = ed_button("添加到事件", on_ed_bind, NULL, 0);
         st(bind, "margin-left", "6px");
         ui_widget_append(buttons, bind);
@@ -4297,6 +4468,9 @@ static void ed_build_chrome(void)
         st(btns, "align-items", "center");
         st(btns, "flex-shrink", "0");
         ui_widget_append(titlebar, btns);
+        ui_widget_t *paste = ed_button("粘贴 sa / su", on_ed_paste, NULL, 0);
+        st(paste, "margin-right", "8px");
+        ui_widget_append(btns, paste);
         ui_widget_append(btns, make_theme_button(&g_ed_theme_label, &g_ed_theme_icon));
         if (g_editor_standalone) {
                 close = theme_box("pp-editor-control");
@@ -4335,6 +4509,9 @@ static void ed_build_content(void)
         g_ed_playing = false;
         g_ed_drag = false;
         g_ed_field_count = 0;
+        g_ed_progress = g_ed_frame_label = NULL;
+        g_ed_seek = -1;
+        g_ed_play_frame = 0;
         g_ed_canvas = g_ed_res = g_ed_res_text = g_ed_coord = NULL;
         g_ed_preview_panel = NULL;
         g_ed_play_label = g_ed_in_x = g_ed_in_y = g_ed_in_rtc = NULL;
@@ -4430,18 +4607,19 @@ static void ed_sa_center(void)
 
         g_ed_x = (240 - w) / 2;
         g_ed_y = (240 - h) / 2;
-        if (g_ed_x < 0) g_ed_x = 0;
-        if (g_ed_y < 0) g_ed_y = 0;
+
 }
 
 static void ed_release_sa_frames(void)
 {
-        for (int i = 0; i < g_ed_frame_count; ++i) {
+        for (int i = 0; i < MAX_FRAMES; ++i) {
+                if (!g_ed_images[i]) continue;
                 ui_image_destroy(g_ed_images[i]);
                 g_ed_images[i] = NULL;
                 DeleteFileW(g_ed_frames[i]);
         }
-        g_ed_frame_count = 0;
+        g_ed_play_frame = 0;
+        g_ed_seek = -1;
 }
 
 /* Pin decoded frames across loops. Only convert one new frame per tick. */
@@ -4450,8 +4628,9 @@ static bool ed_cache_sa_frame(const anim_info_t *anim, int index)
         wchar_t esp[MAX_PATH];
         char url[MAX_PATH * 3], err[512];
 
-        if (index < g_ed_frame_count) return true;
-        if (!anim || index != g_ed_frame_count || index >= MAX_FRAMES ||
+        if (index < 0 || index >= MAX_FRAMES) return false;
+        if (g_ed_images[index]) return true;
+        if (!anim ||
             index >= anim->frames || !espcfg_frame_path(anim, index, esp, MAX_PATH)) {
                 return false;
         }
@@ -4467,7 +4646,6 @@ static bool ed_cache_sa_frame(const anim_info_t *anim, int index)
                 DeleteFileW(bmp);
                 return false;
         }
-        ++g_ed_frame_count;
         return true;
 }
 
@@ -4475,6 +4653,51 @@ static void ed_prepare_sa_frames(void)
 {
         ed_release_sa_frames();
         ed_cache_sa_frame(espcfg_anim(g_ed_sa_anim), 0);
+}
+
+static void ed_update_progress(void)
+{
+        const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
+        if (!g_ed_progress || !a || a->frames <= 0) return;
+        int count = a->frames < MAX_FRAMES ? a->frames : MAX_FRAMES;
+        char text[48];
+        snprintf(text, sizeof(text), "%d / %d", g_ed_play_frame + 1, count);
+        ui_text_set_content(g_ed_frame_label, text);
+        snprintf(text, sizeof(text), "%.2f%%", 100.0 * (g_ed_play_frame + 1) / count);
+        st(g_ed_progress, "width", text);
+}
+
+static void on_ed_center(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        if (!ed_collect_fields(NULL, 0)) return;
+        ed_sa_center();
+        set_int_input(g_ed_in_x, g_ed_x);
+        set_int_input(g_ed_in_y, g_ed_y);
+        ed_update_canvas();
+        ed_refresh_command(false);
+}
+
+static void on_ed_seek(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)arg;
+        const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
+        if (!a || a->frames <= 0) return;
+        int count = a->frames < MAX_FRAMES ? a->frames : MAX_FRAMES;
+        int step = (int)(intptr_t)e->data;
+        if (step) {
+                int current = g_ed_seek >= 0 ? g_ed_seek : g_ed_play_frame;
+                g_ed_seek = (current + step + count) % count;
+        } else {
+                float x;
+                ui_widget_get_offset(w, NULL, &x, NULL);
+                if (w->border_box.width <= 0) return;
+                int frame = (int)((e->mouse.x - x) * count / w->border_box.width);
+                g_ed_seek = frame < 0 ? 0 : frame >= count ? count - 1 : frame;
+        }
+        g_ed_playing = false;
+        ui_text_set_content(g_ed_play_label, "继续");
+        ui_text_set_content(g_ed_status, "正在定位动画帧…");
 }
 
 static float ed_path_value(int path, float p)
@@ -4531,16 +4754,34 @@ static void ed_frame_tick(uint64_t timestamp)
                         ui_widget_resize(g_ed_canvas, side, side);
                         snprintf(size, sizeof(size), "%dpx", side + 26);
                         st(g_ed_preview_panel, "width", size);
-                        if (!g_ed_playing) ed_update_canvas();
+                        if (!g_ed_playing || g_ed_kind == ED_K_SA) ed_update_canvas();
                 }
         }
         if (g_ed_drag && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) g_ed_drag = false;
         if (g_ed_command_dirty) {
                 g_ed_command_dirty = false;
-                if (ed_refresh_command(true) && !g_ed_playing) ed_update_canvas();
+                if (ed_refresh_command(true) && (!g_ed_playing || g_ed_kind == ED_K_SA)) ed_update_canvas();
         }
         char buf[32];
 
+        if (g_ed_seek >= 0 && g_ed_res) {
+                if (!ed_cache_sa_frame(espcfg_anim(g_ed_sa_anim), g_ed_seek)) {
+                        g_ed_seek = -1;
+                        ui_text_set_content(g_ed_status, "无法读取动画帧。");
+                        return;
+                }
+                if (g_ed_images[g_ed_seek]->state != UI_IMAGE_STATE_COMPLETE) return;
+                if (ui_image_valid(g_ed_images[g_ed_seek])) {
+                        g_ed_play_frame = g_ed_seek;
+                        ed_update_canvas();
+                        ed_update_progress();
+                        ui_text_set_content(g_ed_status, "预览已暂停。");
+                } else {
+                        ui_text_set_content(g_ed_status, "动画帧解码失败。");
+                }
+                g_ed_seek = -1;
+                return;
+        }
         if (!g_ed_playing || g_ed_res == NULL) {
                 return;
         }
@@ -4548,7 +4789,7 @@ static void ed_frame_tick(uint64_t timestamp)
                 const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
                 int t = a && a->t > 0 ? a->t : 100;
 
-                if (!a || a->frames <= 0 || !g_ed_frame_count) return;
+                if (!a || a->frames <= 0 || !g_ed_images[0]) return;
                 int count = a->frames < MAX_FRAMES ? a->frames : MAX_FRAMES;
                 int next = (g_ed_play_frame + 1) % count;
                 if (!g_ed_play_last && !ui_image_valid(g_ed_images[0])) {
@@ -4571,6 +4812,7 @@ static void ed_frame_tick(uint64_t timestamp)
                     !ui_image_valid(g_ed_images[next])) return;
                 g_ed_play_last = timestamp;
                 g_ed_play_frame = next;
+                ed_update_progress();
                 set_bg_image(g_ed_res, g_ed_frames[g_ed_play_frame]);
                 st(g_ed_res, "background-size", "100% 100%");
         } else if (g_ed_kind == ED_K_ML) {
@@ -4630,8 +4872,14 @@ static void on_ed_play_preview(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)w;
         (void)e;
         (void)arg;
+        g_ed_seek = -1;
         if (g_ed_playing) {
                 g_ed_playing = false;
+                if (g_ed_kind == ED_K_SA) {
+                        ui_text_set_content(g_ed_play_label, "继续");
+                        ui_text_set_content(g_ed_status, "预览已暂停。");
+                        return;
+                }
                 ed_update_canvas();
                 ui_text_set_content(g_ed_play_label, "播放预览");
                 ui_text_set_content(g_ed_status, "预览已停止。");
@@ -4639,18 +4887,17 @@ static void on_ed_play_preview(ui_widget_t *w, ui_event_t *e, void *arg)
         }
         if (!ed_refresh_command(true)) return;
         if (g_ed_kind == ED_K_SA) {
-                if (!g_ed_frame_count) ed_prepare_sa_frames();
-                if (g_ed_frame_count <= 0) {
+                if (!g_ed_images[0]) ed_prepare_sa_frames();
+                if (!g_ed_images[0]) {
                         ui_text_set_content(g_ed_status, "没有可预览的动画帧。");
                         return;
                 }
                 g_ed_playing = true;
-                g_ed_play_frame = 0;
                 g_ed_play_last = 0;
-                set_bg_image(g_ed_res, g_ed_frames[0]);
+                set_bg_image(g_ed_res, g_ed_frames[g_ed_play_frame]);
                 st(g_ed_res, "background-size", "100% 100%");
                 ui_text_set_content(g_ed_status,
-                                    "动画预览中，再次点击停止。");
+                                    "动画预览中，点击进度条可定位。");
         } else if (g_ed_kind == ED_K_ML) {
                 if (g_ed_ml_mov == 0) {
                         ui_text_set_content(g_ed_status,
@@ -4664,7 +4911,7 @@ static void on_ed_play_preview(ui_widget_t *w, ui_event_t *e, void *arg)
                 ui_text_set_content(g_ed_status,
                                     "移动预览中。");
         }
-        if (g_ed_playing) ui_text_set_content(g_ed_play_label, "停止预览");
+        if (g_ed_playing) ui_text_set_content(g_ed_play_label, g_ed_kind == ED_K_SA ? "暂停" : "停止预览");
 }
 
 static void ed_update_canvas(void)
@@ -4687,8 +4934,8 @@ static void ed_update_canvas(void)
         st(g_ed_res, "height", buf);
 
         if (g_ed_kind == ED_K_SA) {
-                if (g_ed_frame_count) {
-                        set_bg_image(g_ed_res, g_ed_frames[g_ed_playing ? g_ed_play_frame : 0]);
+                if (g_ed_images[g_ed_play_frame]) {
+                        set_bg_image(g_ed_res, g_ed_frames[g_ed_play_frame]);
                         st(g_ed_res, "background-size", "100% 100%");
                         st(g_ed_res, "background-color", "transparent");
                 } else {
@@ -5354,6 +5601,30 @@ static ui_widget_t *ed_preview_form(const char *title, const char *hint, bool pl
                 g_ed_coord = make_text("", "12px", "fg-muted", 0);
                 st(g_ed_coord, "margin-left", "8px");
                 ui_widget_append(row, g_ed_coord);
+                if (g_ed_kind == ED_K_SA) {
+                        row = ed_form_row(preview);
+                        for (int step = -1; step <= 1; step += 2) {
+                                ui_widget_t *btn = ed_button(step < 0 ? "上一帧" : "下一帧",
+                                    on_ed_seek, (void *)(intptr_t)step, 0);
+                                st(btn, "padding", "0 6px");
+                                st(btn, "margin-right", "5px");
+                                ui_widget_append(row, btn);
+                        }
+                        g_ed_frame_label = make_text("", "12px", "fg-muted", 0);
+                        ui_widget_append(row, g_ed_frame_label);
+                        ui_widget_t *track = theme_box("pp-row");
+                        st(track, "height", "10px");
+                        st(track, "margin-top", "8px");
+                        set_paint(track, "fill-secondary");
+                        ui_widget_on(track, "click", on_ed_seek, NULL);
+                        ui_widget_append(preview, track);
+                        g_ed_progress = theme_box("pp-row");
+                        st(g_ed_progress, "height", "10px");
+                        st(g_ed_progress, "pointer-events", "none");
+                        set_paint(g_ed_progress, "fill-accent");
+                        ui_widget_append(track, g_ed_progress);
+                        ed_update_progress();
+                }
         }
         ed_hint(preview, hint);
 
@@ -5392,8 +5663,17 @@ static void ed_build_sa(void)
                 char label[96];
                 snprintf(label, sizeof(label), "%d · %s", anim->index,
                          anim->name[0] ? anim->name : "未命名");
-                ui_widget_append(list, ed_choice(label, i == g_ed_sa_anim,
-                                                 on_ed_sa_pick, (void *)(intptr_t)i));
+                ui_widget_t *choice = ed_choice(label, i == g_ed_sa_anim,
+                                                on_ed_sa_pick, (void *)(intptr_t)i);
+                if (g_anim_thumbnails[i].bitmap[0]) {
+                        ui_widget_t *thumb = ui_create_widget(NULL);
+                        ui_widget_add_class(thumb, "pp-resource-thumb");
+                        st(thumb, "width", "22px");
+                        st(thumb, "height", "22px");
+                        set_bg_image(thumb, g_anim_thumbnails[i].bitmap);
+                        ui_widget_prepend(choice, thumb);
+                }
+                ui_widget_append(list, choice);
         }
 
         ed_heading(form, "位置和播放次数");
@@ -5401,6 +5681,9 @@ static void ed_build_sa(void)
         g_ed_in_x = ed_number(row, "横向 X（px）", "100px", &g_ed_x, -32768, 32767);
         g_ed_in_y = ed_number(row, "纵向 Y（px）", "100px", &g_ed_y, -32768, 32767);
         ed_number(row, "次数（0 为循环）", "124px", &g_ed_times, 0, 100000);
+        ui_widget_t *center = ed_button("居中", on_ed_center, NULL, 0);
+        st(center, "padding", "0 8px");
+        ui_widget_append(row, center);
         ed_heading(form, "方向");
         ed_choices(form, mirrors, 4, g_ed_mirror, 0, on_ed_sa_mirror);
         ed_advanced_toggle(form, &g_ed_sa_advanced, "进阶设置 · 结束方式、回报");
@@ -6127,7 +6410,10 @@ static void build_anim_preview(ui_widget_t *page)
         st(row, "height", "24px");
         st(row, "overflow", "hidden");
         st(row, "flex-shrink", "0");
-        g_anim_label_value = make_text("—", "14px", "fg-title", 1);
+        g_anim_label_value = make_text_input("", "auto", "动画名称");
+        st(g_anim_label_value, "height", "24px");
+        st(g_anim_label_value, "padding", "1px 4px");
+        st(g_anim_label_value, "min-width", "0px");
         ui_widget_add_class(g_anim_label_value, "pp-fill");
         st(g_anim_label_value, "white-space", "nowrap");
         ui_widget_append(row, g_anim_label_value);
@@ -6214,6 +6500,10 @@ static void build_anim_preview(ui_widget_t *page)
         st(list_title, "margin-bottom", "10px");
         ui_widget_append(right, list_title);
 
+        g_anim_search = make_text_input("", "100%", "按编号或名称搜索");
+        st(g_anim_search, "margin-bottom", "8px");
+        ui_widget_on(g_anim_search, "change", filter_anim_list, NULL);
+        ui_widget_append(right, g_anim_search);
         content = make_scroll_box(right, &g_anim_list_scroll);
         ui_widget_on(g_anim_list_scroll.view, "mousewheel", on_scroll_box_wheel, &g_anim_list_scroll);
         for (i = 0; i < ESPCFG_MAX_ANIMS; i++) {
@@ -8645,6 +8935,15 @@ static void device_received(const char *line)
 
 static void device_sync_line(const char *line)
 {
+        int sent, skipped, total;
+        double kib;
+        if (sscanf(line, "PP_PROGRESS %d %d %d %lf", &sent, &skipped, &total, &kib) == 4) {
+                char status[192];
+                snprintf(status, sizeof(status), "同步 %d/%d · 已传 %d · 跳过 %d · %.1f KiB/s",
+                         sent + skipped, total, sent, skipped, kib);
+                ui_text_set_content(g_device_status, status);
+                return;
+        }
         device_record("", line);
 }
 
@@ -9248,6 +9547,118 @@ static void mon_add_debug_button(ui_widget_t *row, const char *label,
         ui_widget_append(row, btn);
 }
 
+static ui_widget_t *g_response_inputs[3], *g_response_delay;
+
+static void on_response_pick(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)arg;
+        int choice = (int)(intptr_t)e->data;
+        bool use_ui = choice % 2;
+        int count = use_ui ? espcfg_ui_count() : espcfg_anim_count();
+        if (!count) {
+                mon_set_status("工作区没有可用的%s。", use_ui ? "界面" : "动画");
+                return;
+        }
+        ui_widget_t *input = g_response_inputs[choice / 2];
+        char current[768], command[32];
+        read_input_u8(input, current, sizeof(current));
+        int pos = 0;
+        for (int i = 0; i < count; ++i) {
+                int id = use_ui ? espcfg_ui(i)->index : espcfg_anim(i)->index;
+                snprintf(command, sizeof(command), "%s:%d", use_ui ? "su" : "sa", id);
+                if (!strcmp(command, current)) {
+                        pos = (i + 1) % count;
+                        break;
+                }
+        }
+        int id = use_ui ? espcfg_ui(pos)->index : espcfg_anim(pos)->index;
+        const char *name = use_ui ? espcfg_ui(pos)->name : espcfg_anim(pos)->name;
+        snprintf(command, sizeof(command), "%s:%d", use_ui ? "su" : "sa", id);
+        ui_textinput_set_text(input, command);
+        mon_set_status("已选择 %s %d · %s，再次点击可切换。", use_ui ? "界面" : "动画", id, name);
+}
+
+static void on_response_save(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        moncfg_plugin *p = mon_selected_plugin();
+        if (!p || strcmp(p->name, "response") || !p->config_path_w[0]) return;
+        int delay;
+        if (!read_int_range(g_response_delay, 0, 3600000, &delay)) {
+                mon_set_status("等待时间应为 0 到 3600000 毫秒。");
+                return;
+        }
+        char escaped[3][512];
+        for (int i = 0; i < 3; ++i) {
+                wchar_t value[257];
+                size_t n = ui_textinput_get_text_w(g_response_inputs[i], 0, 256, value);
+                char line[256];
+                value[n < 256 ? n : 256] = 0;
+                if (n >= 256 || (!i && !n) ||
+                    !WideCharToMultiByte(CP_UTF8, 0, value, -1, line, sizeof(line), NULL, NULL)) {
+                        mon_set_status("激活指令必填，每条指令最多 255 字节。");
+                        return;
+                }
+                char *dst = escaped[i];
+                for (const char *s = line; *s; ++s) {
+                        if (*s == '"' || *s == '\\') *dst++ = '\\';
+                        *dst++ = *s;
+                }
+                *dst = 0;
+        }
+        char json[MONCFG_CFG_MAX];
+        snprintf(json, sizeof(json),
+                 "{\n  \"enter\": \"%s\",\n  \"after\": \"%s\",\n  \"exit\": \"%s\",\n  \"delay_ms\": %d\n}\n",
+                 escaped[0], escaped[1], escaped[2], delay);
+        response_config checked;
+        if (!response_parse(json, &checked)) {
+                mon_set_status("每个动作只能填写一条串口指令。");
+                return;
+        }
+        wchar_t temp[MAX_PATH];
+        FILE *file = config_open_temp(p->config_path_w, temp);
+        if (file) fputs(json, file);
+        if (!file || !config_replace(file, temp, p->config_path_w)) {
+                mon_set_status("无法写入通用响应配置，请检查文件权限。");
+                return;
+        }
+        strcpy(p->config_json, json);
+        mon_set_status("通用响应已保存。重新运行节点可测试新配置。");
+}
+
+static void mon_response_panel(moncfg_plugin *p)
+{
+        response_config config;
+        if (!p->config_path_w[0] || !response_parse(p->config_json, &config)) {
+                mon_add_wrapped(g_mon_inspector, "请检查 response_config.json 的内容和路径。",
+                                "12px", "fg-error");
+                return;
+        }
+        const char *labels[] = {"激活时", "停止输入后（可选）", "退出时（可选）"};
+        mon_add_wrapped(g_mon_inspector, "点击动画或界面可依次切换资源，也可以粘贴指令。",
+                        "11px", "fg-muted");
+        for (int i = 0; i < 3; ++i) {
+                ui_widget_t *row = mon_row();
+                ui_widget_append(g_mon_inspector, row);
+                ui_widget_t *label = make_text(labels[i], "11px", "fg-body", 0);
+                ui_widget_add_class(label, "pp-fill");
+                ui_widget_append(row, label);
+                mon_add_debug_button(row, "动画", on_response_pick, (void *)(intptr_t)(2*i), 0);
+                mon_add_debug_button(row, "界面", on_response_pick, (void *)(intptr_t)(2*i+1), 1);
+                g_response_inputs[i] = make_text_input(config.command[i], "100%", "串口指令");
+                ui_widget_append(g_mon_inspector, g_response_inputs[i]);
+        }
+        ui_widget_t *row = mon_row();
+        ui_widget_append(g_mon_inspector, row);
+        ui_widget_append(row, make_text("等待 ms ", "12px", "fg-muted", 0));
+        g_response_delay = mon_small_input("", "72px");
+        set_int_input(g_response_delay, config.delay_ms);
+        ui_widget_append(row, g_response_delay);
+        row = mon_row();
+        ui_widget_append(g_mon_inspector, row);
+        mon_add_debug_button(row, "保存响应", on_response_save, NULL, 0);
+}
+
 static void mon_build_debug_panel(moncfg_plugin *p)
 {
         ui_widget_t *row;
@@ -9343,6 +9754,7 @@ static void mon_refresh_inspector(void)
 
         p = mon_selected_plugin();
         mon_build_debug_panel(p);
+        if (p && p->kind == 'R' && !strcmp(p->name, "response")) mon_response_panel(p);
 
         title = make_text("ESP32 真实测试", "16px", "fg-title", 1);
         st(title, "margin-top", "8px");

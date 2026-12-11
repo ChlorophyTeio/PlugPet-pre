@@ -3,7 +3,7 @@
 每个插件独立一个目录，DLL 与 `<name>_config.json` 放在一起：
 
 ```
-test/E_Mon/
+release/PC_Monitor/
   main.exe
   config.json                       分析周期/冷却/模式绑定
   M_patch/
@@ -20,6 +20,9 @@ test/E_Mon/
     coin_rain/
       coin_rain.dll                 金币字母雨
       coin_rain_config.json
+    response/
+      response.dll                  激活、延时与退出响应
+      response_config.json
 ```
 
 宿主优先读取 **DLL 同目录** 的 `<name>_config.json`，其次才是 `main.exe`

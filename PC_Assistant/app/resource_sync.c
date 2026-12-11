@@ -70,7 +70,7 @@ bool resource_sync_start(const wchar_t *source, const wchar_t *port,
         }
         if (swprintf(command, sizeof(command) / sizeof(*command),
                      L"\"%ls\" -NoProfile -NonInteractive -ExecutionPolicy Bypass "
-                     L"-File \"%ls\" -Port \"%ls\" -Source \"%ls\"",
+                     L"-File \"%ls\" -ProgressLines -Port \"%ls\" -Source \"%ls\"",
                      powershell, script_path, port, source) < 0) {
                 snprintf(error, cap, "同步路径过长。");
                 goto cleanup;

@@ -30,6 +30,7 @@ param(
     [int]$Baud = 115200,
     [int]$ChunkSize = 4096,
     [string]$Manifest = "", # Accepted for compatibility with older scripts
+    [switch]$ProgressLines,
     [switch]$Full
 )
 
@@ -180,6 +181,12 @@ try {
     $sent = 0
     $sentBytes = 0
     $unchanged = 0
+    function Write-SyncProgress {
+        if ($ProgressLines) {
+            $speed = [int]($sentBytes / 1024 / [Math]::Max($sw.Elapsed.TotalSeconds, 0.001))
+            Write-Host "PP_PROGRESS $sent $unchanged $($files.Count) $speed"
+        }
+    }
     foreach ($file in $files) {
         $rel = Get-RelPath $file.FullName $root
         $bytes = [IO.File]::ReadAllBytes($file.FullName)
@@ -192,6 +199,7 @@ try {
             }
             if ($checksum -eq ("fc:{0},{1}" -f $bytes.Length, $crc)) {
                 $unchanged++
+                Write-SyncProgress
                 continue
             }
         }
@@ -212,6 +220,7 @@ try {
         }
         $sent++
         $sentBytes += $bytes.Length
+        Write-SyncProgress
         Write-Host ("[{0,3}/{1}] {2}  ({3:N0} B)" -f ($sent + $unchanged), $files.Count, $rel, $bytes.Length)
     }
 

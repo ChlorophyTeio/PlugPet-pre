@@ -32,6 +32,12 @@
       "dll": "R_patch\\coin_rain\\coin_rain.dll",
       "enabled": true,
       "config": {}
+    },
+    {
+      "name": "response",
+      "dll": "R_patch\\response\\response.dll",
+      "enabled": true,
+      "config": {}
     }
   ],
   "bindings": {
