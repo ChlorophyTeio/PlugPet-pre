@@ -5646,17 +5646,6 @@ static void handle_line(char *line)
         return;
     }
 
-    if (!strncmp(s, "tp:", 3)) {
-        sys_cmd_t cmd = { .type = SYS_CMD_PREVIEW };
-        if (strlen(s) >= sizeof(cmd.ml_raw)) {
-            puts("tp:err,length");
-        } else {
-            strcpy(cmd.ml_raw, s);
-            queue_cmd(&cmd);
-        }
-        return;
-    }
-
     if (ascii_ieq(s, "help") || ascii_ieq(s, "?")) {
         print_help();
         sys_cmd_t cmd = { .type = SYS_CMD_LIST };
@@ -5668,23 +5657,6 @@ static void handle_line(char *line)
         sys_cmd_t cmd = { .type = SYS_CMD_RELOAD };
         queue_cmd(&cmd);
         ESP_LOGI(TAG, "cmd: reload config");
-        return;
-    }
-
-    /* 热更新文件传输（仅 cn:sdr 之后有效；fw: 会转入原始字节接收） */
-    if (ascii_ieq_n(s, "fw:", 3) || ascii_ieq_n(s, "md:", 3) ||
-        ascii_ieq_n(s, "fc:", 3)) {
-        if (!s_sd_updating) {
-            ESP_LOGW(TAG, "%.3s ignored: SD hot update not active", s);
-            return;
-        }
-        if (ascii_ieq_n(s, "fw:", 3)) {
-            sd_update_receive(s + 3);
-        } else if (ascii_ieq_n(s, "fc:", 3)) {
-            sd_update_fingerprint(s + 3);
-        } else {
-            sd_update_mkdir(s + 3);
-        }
         return;
     }
 
@@ -5707,17 +5679,8 @@ static void handle_line(char *line)
             touch_report(ascii_ieq(arg, "touch,channels"));
             return;
         }
-        if (ascii_ieq(arg, "sdr")) {
-            /* cn:sdr：选择性更新（保留已有文件，只覆盖本次发送的文件） */
-            sys_cmd_t cmd = { .type = SYS_CMD_SD_BEGIN };
-            queue_cmd(&cmd);
-            ESP_LOGI(TAG, "cmd: cn:sdr");
-            return;
-        }
-        if (ascii_ieq(arg, "sdd")) {
-            sys_cmd_t cmd = { .type = SYS_CMD_SD_END };
-            queue_cmd(&cmd);
-            ESP_LOGI(TAG, "cmd: cn:sdd");
+        if (ascii_ieq(arg, "sdr") || ascii_ieq(arg, "sdd")) {
+            puts("err:copy resources to TF card");
             return;
         }
         /* cn:rtc,YYYY,M,D,H,MI[,S]：设置系统时间（内部 RTC） */

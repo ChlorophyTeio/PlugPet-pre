@@ -202,11 +202,6 @@ static wchar_t g_make_bmps[MAX_FRAMES][MAX_PATH];
 static int g_make_bmp_count;
 static anim_build_t g_build;
 static bool g_build_valid;
-static unsigned char *g_ram_pixels;
-static size_t g_ram_size, g_ram_sent;
-static ULONGLONG g_ram_deadline;
-static ui_widget_t *g_ram_label;
-static bool g_ram_playing;
 static anim_build_t g_make_edit;
 static ui_widget_t *g_make_frame_inputs[5];
 static int g_make_applied[5];
@@ -550,7 +545,6 @@ static void mon_log_refresh(bool force);
 static void mon_uninstall_key_hook(void);
 static void device_frame(void);
 static bool device_connect(ui_widget_t *status);
-static void ram_upload_poll(void);
 static void on_device_play_anim(ui_widget_t *, ui_event_t *, void *);
 
 /* Inspector 每次刷新都会重建按钮，使用独立的小池子，避免耗尽全局 g_actions。 */
@@ -1606,13 +1600,9 @@ static void on_frame(uint64_t timestamp, void *data)
                         mon_update_conn_ui();
                 }
         }
-        if (g_ram_pixels) {
-                ram_upload_poll();
-        } else {
-                mon_runtime_frame();
-                mon_touch_frame();
-                device_frame();
-        }
+        mon_runtime_frame();
+        mon_touch_frame();
+        device_frame();
         meter_preview_frame();
         if (g_win_max_icon) {
                 bool maximized = IsZoomed(app_window_hwnd()) != 0;
@@ -2244,110 +2234,6 @@ static void on_make_clear(ui_widget_t *w, ui_event_t *e, void *arg)
         set_int_input(g_make_interval_input, 100);
         ui_text_set_content(g_make_frames_value, "0");
         ui_text_set_content(g_make_status, "已清除当前选择。");
-}
-
-static void finish_ram_upload(const char *message, bool playing)
-{
-        free(g_ram_pixels);
-        g_ram_pixels = NULL;
-        g_ram_playing = playing;
-        ui_text_set_content(g_ram_label, playing ? "停止临时播放" : "临时播放到设备");
-        ui_text_set_content(g_make_status, message);
-}
-
-static void ram_upload_poll(void)
-{
-        char line[512];
-        for (int i = 0; i < 24 && esp_link_read_line(line, sizeof(line), 0); ++i) {
-                if (!strncmp(line, "tp:err,", 7)) {
-                        char message[160];
-                        snprintf(message, sizeof(message), "临时播放失败（%.80s）。", line + 7);
-                        esp_link_send_line("tp:stop");
-                        finish_ram_upload(message, false);
-                        return;
-                }
-                if (!strcmp(line, "tp:playing") && g_ram_sent == g_ram_size) {
-                        finish_ram_upload("正在设备上循环播放，断电后清空。", true);
-                        return;
-                }
-                char ack[40];
-                snprintf(ack, sizeof(ack), "tp:ack,%zu", g_ram_sent);
-                if (strcmp(line, g_ram_sent ? ack : "tp:ready")) continue;
-                g_ram_deadline = GetTickCount64() + 5000;
-                if (g_ram_sent == g_ram_size) {
-                        if (esp_link_send_line("tp:end")) return;
-                        break;
-                }
-                static const char hex[] = "0123456789abcdef";
-                char command[384];
-                size_t n = g_ram_size - g_ram_sent;
-                if (n > 176) n = 176;
-                char *out = command + snprintf(command, sizeof(command), "tp:data,%zu,", g_ram_sent);
-                for (size_t j = 0; j < n; ++j) {
-                        unsigned char byte = g_ram_pixels[g_ram_sent + j];
-                        *out++ = hex[byte >> 4];
-                        *out++ = hex[byte & 15];
-                }
-                *out = 0;
-                if (!esp_link_send_line(command)) break;
-                g_ram_sent += n;
-                char status[128];
-                snprintf(status, sizeof(status), "上传到 PSRAM… %zu%%", 100 * g_ram_sent / g_ram_size);
-                ui_text_set_content(g_make_status, status);
-                return;
-        }
-        if (!esp_link_is_open() || GetTickCount64() >= g_ram_deadline) {
-                esp_link_send_line("tp:stop");
-                finish_ram_upload("设备未确认临时播放，请检查串口和固件版本。", false);
-        }
-}
-
-static void on_make_ram_play(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        (void)w; (void)e; (void)arg;
-        if (g_ram_pixels || g_ram_playing) {
-                esp_link_send_line("tp:stop");
-                finish_ram_upload("已结束临时播放操作。", false);
-                return;
-        }
-        if (resource_sync_active()) return;
-        if (!g_build_valid) {
-                ui_text_set_content(g_make_status, "请先导入 GIF 或图片。");
-                return;
-        }
-        int interval;
-        if (!read_int_range(g_make_interval_input, 5, 60000, &interval)) {
-                ui_text_set_content(g_make_status, "请输入 5–60000 ms 的播放间隔。");
-                return;
-        }
-        if (!make_apply_frame(false)) return;
-        const anim_build_t *build = make_current_build();
-        int bpp;
-        unsigned long crc;
-        char message[192];
-        unsigned char *pixels = animtools_preview_payload(build, &bpp, &g_ram_size,
-                                                           &crc, message, sizeof(message));
-        if (!pixels) {
-                ui_text_set_content(g_make_status, message);
-                return;
-        }
-        monrun_stop();
-        if (!device_connect(g_make_status)) {
-                free(pixels);
-                return;
-        }
-        snprintf(message, sizeof(message), "tp:begin,%d,%d,%d,%d,%d,%lu",
-                 build->w, build->h, bpp, build->frames, interval, crc);
-        if (!esp_link_send_line(message)) {
-                free(pixels);
-                ui_text_set_content(g_make_status, "发送失败，请检查设备连接。");
-                return;
-        }
-        g_ram_pixels = pixels;
-        g_ram_sent = 0;
-        g_ram_deadline = GetTickCount64() + 5000;
-        ui_text_set_content(g_ram_label, "取消上传");
-        ui_text_set_content(g_make_status, "正在等待设备分配 PSRAM…");
 }
 
 static void on_make_export(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -4648,7 +4534,7 @@ static void ed_rebuild(void)
 
 static void ed_open(void)
 {
-        if (g_ed_open || g_ram_pixels || resource_sync_active()) return;
+        if (g_ed_open || resource_sync_active()) return;
         g_ed_open = true;
         if (g_active_page == PAGE_RES) g_ed_target = g_event_sel;
         ed_update_event_label();
@@ -6215,7 +6101,7 @@ static void show_page(int page)
 {
         int i;
 
-        if (g_ram_pixels || (resource_sync_active() && page != PAGE_DEVICE)) return;
+        if ((resource_sync_active() && page != PAGE_DEVICE)) return;
         if (!nav_enabled(page)) {
                 page = PAGE_LOAD;
         }
@@ -6580,13 +6466,7 @@ static void build_anim_preview(ui_widget_t *page)
         ui_widget_add_class(device_play, "pp-fill");
         st(device_play, "padding", "0px 6px");
         ui_widget_append(row, device_play);
-        ui_widget_t *sync_play = make_action_button_ex(
-            "同步并播放", "fill-primary", "fill-primary-hover", "fill-primary-press",
-            "fg-primary", on_device_play_anim, (void *)(intptr_t)1, NULL);
-        ui_widget_add_class(sync_play, "pp-fill");
-        st(sync_play, "padding", "0px 6px");
-        st(sync_play, "margin-left", "8px");
-        ui_widget_append(row, sync_play);
+        ui_widget_append(row, make_action_button("打开资源目录", on_open_workspace, NULL, NULL));
 
         g_anim_status = make_text("", "13px", "fg-muted", 0);
         make_wrap(g_anim_status);
@@ -6793,12 +6673,9 @@ static void build_anim_make(ui_widget_t *page)
         st(output, "flex-shrink", "0");
         st(output, "padding-top", "8px");
         ui_widget_append(right, output);
-        ui_widget_append(output, make_action_button_ex("临时播放到设备", "fill-primary",
-            "fill-primary-hover", "fill-primary-press", "fg-primary",
-            on_make_ram_play, NULL, &g_ram_label));
-        ui_widget_t *export = make_action_button("导出到工作区", on_make_export, NULL, NULL);
-        st(export, "margin-top", "6px");
-        ui_widget_append(output, export);
+        ui_widget_append(output, make_action_button_ex("导出到工作区", "fill-primary",
+            "fill-primary-hover", "fill-primary-press", "fg-primary", on_make_export, NULL, NULL));
+        ui_widget_append(output, make_action_button("打开资源目录", on_open_workspace, NULL, NULL));
         g_make_status = make_text("", "12px", "fg-muted", 0);
         make_wrap(g_make_status);
         st(g_make_status, "margin-top", "6px");
@@ -9036,38 +8913,6 @@ static void on_device_connect(ui_widget_t *w, ui_event_t *e, void *arg)
         }
 }
 
-static void start_device_sync(int animation, ui_widget_t *status)
-{
-        wchar_t config[MAX_PATH];
-        char msg[256];
-
-        if (resource_sync_active()) return;
-        path_join(config, MAX_PATH, g_sdcard, L"config.txt");
-        if (!check_file_exists(config)) {
-                ui_text_set_content(status, "工作区缺少 sdcard\\config.txt。");
-                return;
-        }
-        if (!device_connect(status)) return;
-        wcscpy(g_device_sync_port, esp_link_port());
-        esp_link_close();
-        if (!resource_sync_start(g_sdcard, g_device_sync_port, msg, sizeof(msg))) {
-                esp_link_probe(g_device_sync_port, NULL, 0, 600);
-                mon_update_conn_ui();
-                ui_text_set_content(status, msg);
-                return;
-        }
-        g_device_sync_anim = animation;
-        show_page(PAGE_DEVICE);
-        mon_update_conn_ui();
-        ui_text_set_content(g_device_status, "正在同步工作区，请保持 USB 连接。");
-}
-
-static void on_device_sync(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        (void)w; (void)e; (void)arg;
-        start_device_sync(-1, g_device_status);
-}
-
 static void on_device_play_anim(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w; (void)arg;
@@ -9075,9 +8920,8 @@ static void on_device_play_anim(ui_widget_t *w, ui_event_t *e, void *arg)
                 ui_text_set_content(g_anim_status, "请先选择动画。");
                 return;
         }
-        if (e->data) {
-                start_device_sync(g_sel_index, g_anim_status);
-        } else if (device_connect(g_anim_status)) {
+        (void)e;
+        if (device_connect(g_anim_status)) {
                 char command[32];
                 snprintf(command, sizeof(command), "sa:%d", g_sel_index);
                 if (device_send(command, g_anim_status)) {
@@ -9182,9 +9026,7 @@ static void build_device_page(ui_widget_t *page)
         row = theme_box("pp-row");
         st(row, "margin-top", "10px");
         ui_widget_append(card, row);
-        ui_widget_append(row, make_action_button_ex("同步资源", "fill-primary",
-            "fill-primary-hover", "fill-primary-press", "fg-primary",
-            on_device_sync, NULL, NULL));
+        ui_widget_append(row, make_action_button("打开资源目录", on_open_workspace, NULL, NULL));
         button = make_action_button("查询动画", on_device_send, "sa:list", NULL);
         st(button, "margin-left", "8px");
         ui_widget_append(row, button);
@@ -11386,8 +11228,6 @@ void app_editor_init(void)
 void app_ui_destroy(void)
 {
         ed_release_sa_frames();
-        if (g_ram_pixels) esp_link_send_line("tp:stop");
-        free(g_ram_pixels);
         esp_link_observe_lines(NULL);
         main_drag_area = editor_drag_area = NULL;
         if (g_frame_req >= 0) {
