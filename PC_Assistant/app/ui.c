@@ -350,6 +350,9 @@ static ui_widget_t *g_ed_output_caption;
 static bool g_ed_initialized;
 static ui_widget_t *g_ed_event_panel;
 static ui_widget_t *g_ed_event_label;
+static unsigned char *cfg_bytes;
+static bool cfg_from_boot;
+static void on_send_config(ui_widget_t *, ui_event_t *, void *);
 static ui_widget_t *g_ed_play_label;
 static bool g_ed_event_picker_open;
 static int g_ed_target = -1;
@@ -4034,6 +4037,19 @@ static void on_event_editor_open(ui_widget_t *w, ui_event_t *e, void *arg);
 /* ---------------- 指令编辑器（浮窗） ---------------- */
 
 static void ed_rebuild(void);
+static void device_received(const char *line);
+static void query_animations(ui_widget_t *, ui_event_t *, void *);
+static anim_info_t remote_anim[ESPCFG_MAX_ANIMS], pending_anim[ESPCFG_MAX_ANIMS];
+static bool listing, list_invalid, checking_config;
+static ULONGLONG query_deadline;
+static char cfg_header[64];
+
+static const anim_info_t *ed_anim(int pos)
+{
+        if (pos < ESPCFG_MAX_ANIMS) return espcfg_anim(pos);
+        int id = pos - ESPCFG_MAX_ANIMS;
+        return id < ESPCFG_MAX_ANIMS && remote_anim[id].frames ? &remote_anim[id] : NULL;
+}
 static void ed_build_sa(void);
 static void ed_build_ml(void);
 static void ed_build_su(void);
@@ -4277,7 +4293,8 @@ static bool ed_import_command(wchar_t *text)
         }
         if (_wcsnicmp(text, L"sa:", 3)) return false;
         int pos = espcfg_find_anim(index);
-        const anim_info_t *anim = espcfg_anim(pos);
+        if (pos < 0 && index >= 0 && index < ESPCFG_MAX_ANIMS) pos = ESPCFG_MAX_ANIMS + index;
+        const anim_info_t *anim = ed_anim(pos);
         if (!anim) return false;
         int x = 0, y = 0, times = 0, mirror = 0, mode = 0, frame = 0;
         bool back = false;
@@ -4372,6 +4389,43 @@ static void on_ed_target(ui_widget_t *w, ui_event_t *e, void *arg)
         ed_show_event_picker(false);
         ed_update_event_label();
         ui_text_set_content(g_ed_status, "已选择事件，点击「添加到事件」保存当前指令。");
+}
+
+static void on_ed_boot(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        const int boot = ESPCFG_EVENT_COUNT - 1;
+        char msg[512], value[84];
+        if (cfg_bytes || g_ed_kind != ED_K_SA || !ed_refresh_command(true)) return;
+        if (query_deadline) {
+                ui_text_set_content(g_ed_status, "正在查询动画，请稍后再设置。");
+                return;
+        }
+        if (g_ed_sa_anim >= ESPCFG_MAX_ANIMS) {
+                ui_text_set_content(g_ed_status, "请先从 TF 卡复制 config.txt 和 anim 到本地 sdcard，再重新加载。");
+                return;
+        }
+        if (strlen(g_ed_cmd) > 80) {
+                ui_text_set_content(g_ed_status, "开机指令不能超过 80 字节。");
+                return;
+        }
+        if (MessageBoxW(app_window_hwnd(),
+                L"将当前动画设为唯一开机动作，并把整份工作区配置写入 TF 卡？\n"
+                L"原有开机动作会被替换。请确认动画帧已复制到卡上。",
+                L"设置开机动画", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
+        if (!g_editor_standalone && !event_collect_inputs(msg, sizeof(msg))) {
+                ui_text_set_content(g_ed_status, msg);
+                return;
+        }
+        snprintf(value, sizeof(value), "[%.80s]", g_ed_cmd);
+        if (!espcfg_event_set(boot, value, msg, sizeof(msg))) {
+                ui_text_set_content(g_ed_status, msg);
+                return;
+        }
+        g_ed_target = boot;
+        ed_update_event_label();
+        if (!g_editor_standalone) refresh_event_list();
+        cfg_from_boot = true;
+        on_send_config(w, e, arg);
 }
 
 static void on_ed_bind(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -4514,7 +4568,7 @@ static void ed_build_output(void)
         ui_widget_append(row, actions);
         ui_widget_t *buttons = theme_box("pp-row");
         ui_widget_append(actions, buttons);
-        ui_widget_append(buttons, ed_button("发送到设备", on_ed_send, NULL, 1));
+        ui_widget_append(buttons, ed_button("立即执行", on_ed_send, NULL, 1));
         ui_widget_t *copy = ed_button("复制指令", on_ed_copy, NULL, 0);
         st(copy, "margin-left", "6px");
         ui_widget_append(buttons, copy);
@@ -4656,6 +4710,7 @@ static void ed_open(void)
 {
         if (g_ed_open || resource_sync_active()) return;
         g_ed_open = true;
+        if (!esp_link_is_open()) memset(remote_anim, 0, sizeof(remote_anim));
         if (g_active_page == PAGE_RES) g_ed_target = g_event_sel;
         ed_update_event_label();
         ed_show_event_picker(false);
@@ -4664,12 +4719,13 @@ static void ed_open(void)
                 ed_defaults();
         } else {
                 ed_collect_fields(NULL, 0);
-                if (g_ed_sa_anim >= espcfg_anim_count()) g_ed_sa_anim = 0;
+                if (!ed_anim(g_ed_sa_anim)) g_ed_sa_anim = 0;
                 if (g_ed_su_idx >= espcfg_ui_count()) g_ed_su_idx = 0;
                 if (g_ed_kind == ED_K_SA) ed_prepare_sa_frames();
         }
         st(g_ed_win, "display", "flex");
         ed_rebuild();
+        if (esp_link_is_open()) query_animations(NULL, NULL, NULL);
 }
 
 static void on_event_editor_open(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -4698,7 +4754,7 @@ static ui_widget_t *ed_choice(const char *text, int selected,
 static void ed_cur_size(int *w, int *h)
 {
         if (g_ed_kind == ED_K_SA) {
-                const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
+                const anim_info_t *a = ed_anim(g_ed_sa_anim);
 
                 *w = a && a->w > 0 ? a->w : 80;
                 *h = a && a->h > 0 ? a->h : 80;
@@ -4713,7 +4769,7 @@ static void ed_cur_size(int *w, int *h)
 
 static void ed_sa_center(void)
 {
-        const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
+        const anim_info_t *a = ed_anim(g_ed_sa_anim);
         int w = a && a->w > 0 ? a->w : 80;
         int h = a && a->h > 0 ? a->h : 80;
 
@@ -4742,7 +4798,7 @@ static bool ed_cache_sa_frame(const anim_info_t *anim, int index)
 
         if (index < 0 || index >= MAX_FRAMES) return false;
         if (g_ed_images[index]) return true;
-        if (!anim ||
+        if (!anim || !anim->dir[0] ||
             index >= anim->frames || !espcfg_frame_path(anim, index, esp, MAX_PATH)) {
                 return false;
         }
@@ -4764,12 +4820,12 @@ static bool ed_cache_sa_frame(const anim_info_t *anim, int index)
 static void ed_prepare_sa_frames(void)
 {
         ed_release_sa_frames();
-        ed_cache_sa_frame(espcfg_anim(g_ed_sa_anim), 0);
+        ed_cache_sa_frame(ed_anim(g_ed_sa_anim), 0);
 }
 
 static void ed_update_progress(void)
 {
-        const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
+        const anim_info_t *a = ed_anim(g_ed_sa_anim);
         if (!g_ed_progress || !a || a->frames <= 0) return;
         int count = a->frames < MAX_FRAMES ? a->frames : MAX_FRAMES;
         char text[48];
@@ -4793,7 +4849,7 @@ static void on_ed_center(ui_widget_t *w, ui_event_t *e, void *arg)
 static void on_ed_seek(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)arg;
-        const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
+        const anim_info_t *a = ed_anim(g_ed_sa_anim);
         if (!a || a->frames <= 0) return;
         int count = a->frames < MAX_FRAMES ? a->frames : MAX_FRAMES;
         int step = (int)(intptr_t)e->data;
@@ -4877,7 +4933,7 @@ static void ed_frame_tick(uint64_t timestamp)
         char buf[32];
 
         if (g_ed_seek >= 0 && g_ed_res) {
-                if (!ed_cache_sa_frame(espcfg_anim(g_ed_sa_anim), g_ed_seek)) {
+                if (!ed_cache_sa_frame(ed_anim(g_ed_sa_anim), g_ed_seek)) {
                         g_ed_seek = -1;
                         ui_text_set_content(g_ed_status, "无法读取动画帧。");
                         return;
@@ -4898,7 +4954,7 @@ static void ed_frame_tick(uint64_t timestamp)
                 return;
         }
         if (g_ed_kind == ED_K_SA) {
-                const anim_info_t *a = espcfg_anim(g_ed_sa_anim);
+                const anim_info_t *a = ed_anim(g_ed_sa_anim);
                 int t = a && a->t > 0 ? a->t : 100;
 
                 if (!a || a->frames <= 0 || !g_ed_images[0]) return;
@@ -5211,7 +5267,7 @@ static ui_widget_t *ed_make_canvas(void)
 
 static void ed_cmd_sa(void)
 {
-        const anim_info_t *anim = espcfg_anim(g_ed_sa_anim);
+        const anim_info_t *anim = ed_anim(g_ed_sa_anim);
         static const char *mirror[] = {"", "x", "y", "xy"};
         char frame[24];
 
@@ -5382,7 +5438,7 @@ static bool ed_refresh_command(bool collect)
         if (ok) {
                 switch (g_ed_kind) {
                 case ED_K_SA: {
-                        const anim_info_t *anim = espcfg_anim(g_ed_sa_anim);
+                        const anim_info_t *anim = ed_anim(g_ed_sa_anim);
                         if (!anim) {
                                 snprintf(issue, sizeof(issue), "工作区没有动画。可先在动画助手导入。");
                         } else if (g_ed_finish_mode && g_ed_times == 0) {
@@ -5437,7 +5493,7 @@ static void on_ed_sa_pick(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)arg;
         ed_collect_fields(NULL, 0);
         g_ed_sa_anim = (int)(intptr_t)e->data;
-        const anim_info_t *anim = espcfg_anim(g_ed_sa_anim);
+        const anim_info_t *anim = ed_anim(g_ed_sa_anim);
         if (anim && g_ed_finish_frame >= anim->frames) g_ed_finish_frame = 0;
         ed_sa_center();
         ed_prepare_sa_frames();
@@ -5763,22 +5819,28 @@ static void ed_build_sa(void)
         const int count = espcfg_anim_count();
         ui_widget_t *form = ed_preview_form("设备画面 · 240 × 240", "拖动画面可调整动画位置。", count > 0);
 
-        ed_heading(form, "选择动画");
-        if (!count) {
+        ui_widget_append(ed_form_row(form), ed_button("读取设备动画", query_animations, NULL, 0));
+        int extra = 0;
+        for (int i = 0; i < ESPCFG_MAX_ANIMS; ++i)
+                if (remote_anim[i].frames && espcfg_find_anim(i) < 0) ++extra;
+        if (extra) ed_hint(form, "仅设备：可立即执行。预览和写配置前，请从 TF 卡复制 config.txt 和 anim 到本地 sdcard。");
+        if (!count && !extra) {
                 st(g_ed_res, "display", "none");
                 ed_hint(form, "工作区还没有动画。请先在动画助手导入或加载已有配置。");
                 return;
         }
         ui_widget_t *list = ed_wrap_row(form);
         g_ed_anim_choices = list;
-        for (int i = 0; i < count; i++) {
-                const anim_info_t *anim = espcfg_anim(i);
+        for (int i = 0; i < 2 * ESPCFG_MAX_ANIMS; i++) {
+                const anim_info_t *anim = ed_anim(i);
+                bool remote = i >= ESPCFG_MAX_ANIMS;
+                if (!anim || (remote && espcfg_find_anim(anim->index) >= 0)) continue;
                 char label[96];
-                snprintf(label, sizeof(label), "%d · %s", anim->index,
+                snprintf(label, sizeof(label), "%s%d · %s", remote ? "仅设备 " : "", anim->index,
                          anim->name[0] ? anim->name : "未命名");
                 ui_widget_t *choice = ed_choice(label, i == g_ed_sa_anim,
                                                 on_ed_sa_pick, (void *)(intptr_t)i);
-                if (g_anim_thumbnails[i].bitmap[0]) {
+                if (!remote && g_anim_thumbnails[i].bitmap[0]) {
                         ui_widget_t *thumb = ui_create_widget(NULL);
                         ui_widget_add_class(thumb, "pp-resource-thumb");
                         st(thumb, "width", "22px");
@@ -5799,6 +5861,7 @@ static void ed_build_sa(void)
         ui_widget_append(row, center);
         ed_heading(form, "方向");
         ed_choices(form, mirrors, 4, g_ed_mirror, 0, on_ed_sa_mirror);
+        ui_widget_append(ed_form_row(form), ed_button("设为开机动画并写入设备", on_ed_boot, NULL, 1));
         ed_advanced_toggle(form, &g_ed_sa_advanced, "进阶设置 · 结束方式、回报");
         if (!g_ed_sa_advanced) {
                 ed_update_canvas();
@@ -5808,7 +5871,7 @@ static void ed_build_sa(void)
         ed_heading(form, "有限次数播完后的处理");
         ed_choices(form, finish, 3, g_ed_finish_mode, 0, on_ed_sa_finish);
         if (g_ed_finish_mode) {
-                const anim_info_t *anim = espcfg_anim(g_ed_sa_anim);
+                const anim_info_t *anim = ed_anim(g_ed_sa_anim);
                 int last = anim && anim->frames > 0 ? anim->frames - 1 : 0;
                 ed_number(ed_form_row(form), "下一轮帧号（从 0 起）", "150px",
                           &g_ed_finish_frame, 0, last);
@@ -9014,17 +9077,24 @@ static void device_record(const char *prefix, const char *text)
         g_device_log_dirty = true;
 }
 
-static unsigned char *cfg_bytes;
 static unsigned cfg_length, cfg_sent;
 static ULONGLONG cfg_deadline;
 static bool cfg_wait_commit;
+
+static void cfg_status(const char *status)
+{
+        if (g_device_status) ui_text_set_content(g_device_status, status);
+        if (g_event_transfer) ui_text_set_content(g_event_transfer, status);
+        if (cfg_from_boot && g_ed_status) ui_text_set_content(g_ed_status, status);
+}
 
 static void cfg_complete(const char *status)
 {
         free(cfg_bytes);
         cfg_bytes = NULL;
-        ui_text_set_content(g_device_status, status);
-        if (g_event_transfer) ui_text_set_content(g_event_transfer, status);
+        checking_config = false;
+        cfg_status(status);
+        cfg_from_boot = false;
 }
 
 static void cfg_send(const char *line)
@@ -9036,7 +9106,11 @@ static void cfg_send(const char *line)
 static void cfg_response(const char *line)
 {
         if (!strcmp(line, "cfg:ok") && cfg_wait_commit) {
-                cfg_complete("配置已写入 TF 卡并重载。开机动作将在下次启动时执行。");
+                if (cfg_from_boot && esp_link_send_line("ev:12")) {
+                        cfg_complete("开机动画已写入 TF 卡，已发送开机动作测试指令。");
+                } else {
+                        cfg_complete("配置已写入 TF 卡并重载。开机动作将在下次启动时执行。");
+                }
                 return;
         }
         if (!strncmp(line, "cfg:err,", 8)) {
@@ -9050,8 +9124,7 @@ static void cfg_response(const char *line)
             offset != cfg_sent) return;
         if (cfg_sent == cfg_length) {
                 cfg_wait_commit = true;
-                ui_text_set_content(g_device_status, "正在校验并重载配置…");
-                ui_text_set_content(g_event_transfer, "正在校验并重载配置…");
+                cfg_status("正在校验并重载配置…");
                 cfg_send("cfg:end");
                 return;
         }
@@ -9065,14 +9138,102 @@ static void cfg_response(const char *line)
         }
         command[pos] = 0;
         snprintf(status, sizeof(status), "正在发送 config.txt · %u%%", offset * 100 / cfg_length);
-        ui_text_set_content(g_device_status, status);
-        ui_text_set_content(g_event_transfer, status);
+        cfg_status(status);
         cfg_send(command);
+}
+
+static void inventory_line(const char *line)
+{
+        if (strstr(line, "----- animations: sa:")) {
+                memset(pending_anim, 0, sizeof(pending_anim));
+                listing = true;
+                list_invalid = false;
+                return;
+        }
+        if (!listing) return;
+        if (*line == '[' && line[1] != '\0' &&
+            (line[1] == ' ' || (line[1] >= '0' && line[1] <= '9'))) {
+                if (!strstr(line, " frames=")) {
+                        list_invalid = true;
+                        return;
+                }
+                anim_info_t a = {0};
+                int offset = 0;
+                sscanf(line, "[%d]%n", &a.index, &offset);
+                const char *start = line + offset;
+                const char *end = strstr(line, " frames=");
+                while (*start == ' ') ++start;
+                const char *tail = end;
+                while (tail > start && tail[-1] == ' ') --tail;
+                if (!offset || a.index < 0 || a.index >= ESPCFG_MAX_ANIMS ||
+                    tail <= start || (size_t)(tail - start) >= sizeof(a.name) ||
+                    sscanf(end, " frames=%d start=%d t=%dms x=%d y=%d w=%d h=%d",
+                           &a.frames, &a.start, &a.t, &a.x, &a.y, &a.w, &a.h) != 7 ||
+                    a.frames <= 0 || a.w < 0 || a.h < 0 || a.w > 32768 || a.h > 32768) {
+                        list_invalid = true;
+                        return;
+                }
+                memcpy(a.name, start, tail - start);
+                a.name[tail - start] = 0;
+                pending_anim[a.index] = a;
+                return;
+        }
+        if (strncmp(line, "images=", 7) || !strstr(line, "anim-cache=")) return;
+        listing = false;
+        query_deadline = 0;
+        bool conflict = false;
+        for (int i = 0; i < ESPCFG_MAX_ANIMS; ++i) {
+                const anim_info_t *a = &pending_anim[i];
+                if (!a->frames) continue;
+                const anim_info_t *local = espcfg_anim(espcfg_find_anim(i));
+                if (!local || strcmp(local->name, a->name) || local->frames != a->frames)
+                        conflict = true;
+        }
+        if (!list_invalid) memcpy(remote_anim, pending_anim, sizeof(remote_anim));
+        if (checking_config) {
+                checking_config = false;
+                if (conflict || list_invalid) {
+                        cfg_complete("已停止写卡。动画清单不一致，请备份本地文件并从 TF 卡恢复 config.txt 和 anim。");
+                } else {
+                        cfg_status("正在请求写入 TF 卡配置…");
+                        cfg_send(cfg_header);
+                }
+                return;
+        }
+        if (g_ed_open && g_ed_kind == ED_K_SA) {
+                if (!list_invalid && ed_collect_fields(NULL, 0)) {
+                        if (!ed_anim(g_ed_sa_anim)) {
+                                g_ed_sa_anim = 0;
+                                ed_prepare_sa_frames();
+                        }
+                        ed_rebuild();
+                }
+                ui_text_set_content(g_ed_status, list_invalid ? "设备清单格式异常，请重试。" :
+                        conflict ? "设备与本地动画不同，请核对编号。" : "已读取设备动画清单。");
+        }
+}
+
+static void query_animations(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        if (cfg_bytes || query_deadline) return;
+        char detail[256];
+        if (!esp_link_is_open() && !esp_link_connect_auto(NULL, detail, sizeof(detail))) {
+                ui_text_set_content(g_ed_status, "未连接设备，请检查串口。");
+                return;
+        }
+        esp_link_observe_lines(device_received);
+        listing = false;
+        if (esp_link_send_line("sa:list")) {
+                query_deadline = GetTickCount64() + 5000;
+                ui_text_set_content(g_ed_status, "正在读取设备动画…");
+        } else ui_text_set_content(g_ed_status, "查询失败，请检查连接。");
 }
 
 static void device_received(const char *line)
 {
-        if (cfg_bytes && !strncmp(line, "cfg:", 4)) {
+        inventory_line(line);
+        if (cfg_bytes && !checking_config && !strncmp(line, "cfg:", 4)) {
                 cfg_response(line);
                 if (!strncmp(line, "cfg:ack,", 8)) return;
         }
@@ -9162,7 +9323,22 @@ static void on_device_play_anim(ui_widget_t *w, ui_event_t *e, void *arg)
 static void on_send_config(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w; (void)e; (void)arg;
-        if (cfg_bytes || !device_connect(g_active_page == PAGE_RES ? g_event_transfer : g_device_status)) return;
+        if (cfg_bytes) return;
+        if (query_deadline) {
+                cfg_complete("正在查询动画，请稍后再发送配置。");
+                return;
+        }
+        if (g_editor_standalone) {
+                char detail[256];
+                if (!esp_link_is_open() && !esp_link_connect_auto(NULL, detail, sizeof(detail))) {
+                        cfg_complete("仅保存到本地，设备连接失败。请检查串口并重试。");
+                        return;
+                }
+                esp_link_observe_lines(device_received);
+        } else if (!device_connect(g_active_page == PAGE_RES ? g_event_transfer : g_device_status)) {
+                if (cfg_from_boot) cfg_complete("仅保存到本地，设备连接失败。请检查串口并重试。");
+                return;
+        }
         wchar_t path[MAX_PATH];
         if (swprintf(path, MAX_PATH, L"%ls\\config.txt", g_sdcard) < 0) {
                 cfg_complete("工作区路径过长。");
@@ -9187,13 +9363,13 @@ static void on_send_config(ui_widget_t *w, ui_event_t *e, void *arg)
                 for (int bit = 0; bit < 8; ++bit)
                         crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
         }
-        char header[64];
-        snprintf(header, sizeof(header), "cfg:begin,%u,%08x", cfg_length, ~crc);
+        snprintf(cfg_header, sizeof(cfg_header), "cfg:begin,%u,%08x", cfg_length, ~crc);
         cfg_sent = 0;
         cfg_wait_commit = false;
-        ui_text_set_content(g_device_status, "正在请求写入 TF 卡配置…");
-        ui_text_set_content(g_event_transfer, "正在请求写入 TF 卡配置…");
-        cfg_send(header);
+        listing = false;
+        checking_config = true;
+        cfg_status("正在核对设备动画…");
+        cfg_send("sa:list");
 }
 
 static void on_event_send(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -9253,7 +9429,12 @@ static void on_device_command_key(ui_widget_t *w, ui_event_t *e, void *arg)
 
 static void device_frame(void)
 {
-        if (!g_device_log) return;
+        if (query_deadline && (!esp_link_is_open() || GetTickCount64() >= query_deadline)) {
+                query_deadline = 0;
+                listing = false;
+                if (g_ed_open) ui_text_set_content(g_ed_status, "设备动画查询超时，请重试。");
+        }
+        if (!g_device_log && !cfg_bytes && !query_deadline) return;
         if (cfg_bytes && (!esp_link_is_open() || GetTickCount64() >= cfg_deadline))
                 cfg_complete("配置更新未获确认，请检查连接和固件是否支持发送配置。");
         if (resource_sync_active()) {
@@ -9277,13 +9458,13 @@ static void device_frame(void)
                         g_device_sync_anim = -1;
                 }
         } else if (esp_link_is_open() &&
-                   (cfg_bytes || g_active_page == PAGE_RES || g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM)) {
+                   (cfg_bytes || query_deadline || g_active_page == PAGE_RES || g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM)) {
                 char line[512];
                 for (int i = 0; i < 24 && esp_link_read_line(line, sizeof(line), 0); ++i) {
                         /* The shared observer records each reply, including touch data. */
                 }
         }
-        if (g_active_page == PAGE_DEVICE && g_device_log_dirty) {
+        if (g_device_log && g_active_page == PAGE_DEVICE && g_device_log_dirty) {
                 g_device_log_dirty = false;
                 ui_text_set_content(g_device_log, g_device_lines);
                 scroll_box_move(&g_device_scroll, true);
@@ -9376,7 +9557,6 @@ static void on_mon_connect_click(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)e;
         (void)arg;
         if (esp_link_is_open()) {
-                esp_link_send_line("ul:all");
                 esp_link_close();
                 mon_update_conn_ui();
                 mon_set_status("已断开 ESP32。");
@@ -11586,9 +11766,6 @@ void app_ui_destroy(void)
         if (g_ui_bitmap[0]) DeleteFileW(g_ui_bitmap);
         for (int i = 0; i < ESPCFG_MAX_ANIMS; i++) {
                 if (g_anim_thumbnails[i].bitmap[0]) DeleteFileW(g_anim_thumbnails[i].bitmap);
-        }
-        if (esp_link_is_open()) {
-                esp_link_send_line("ul:all");
         }
         esp_link_close();
 }

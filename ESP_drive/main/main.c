@@ -862,6 +862,10 @@ static bool sd_mount_locked(void)
                  (unsigned long)SD_SDIO_FREQ_KHZ, esp_err_to_name(err));
         err = sd_mount_once(20000);
     }
+    if (err != ESP_OK) {
+        vTaskDelay(pdMS_TO_TICKS(350));
+        err = sd_mount_once(20000);
+    }
     if (err == ESP_OK) {
         sd_update_recover();
         s_sd_mounted = true;
@@ -3193,6 +3197,9 @@ static void print_config_list(void)
     if (shown == 0) {
         printf("(none)\n");
     }
+    const event_cfg_t *boot = &s_cfg.events[EVT_UPSD];
+    printf("boot: storage=%s upSD=%d\n", s_sd_card ? "TF" : (s_sd_mounted ? "Flash" : "none"), boot->count);
+    for (int i = 0; i < boot->count; ++i) printf("upSD[%d]=%s\n", i, boot->actions[i]);
     printf("images=%d ui=%d always=%d anim-cache=%uKB\n",
            s_cfg.image_count, s_cfg.ui_count, s_cfg.always_count,
            (unsigned)(s_anim_cache_bytes / 1024));
