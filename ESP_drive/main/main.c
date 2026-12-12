@@ -439,6 +439,7 @@ typedef enum {
     SYS_CMD_EF,             /* ef:<0|1>,rtc：开关 RTC 刷新 */
     SYS_CMD_RTC_SET,        /* cn:rtc,y,m,d,h,mi,s */
     SYS_CMD_EVENT,          /* 用户事件（触摸 U/D 或 ev: 调试触发） */
+    SYS_CMD_CONFIG,
     SYS_CMD_PREVIEW,
     SYS_CMD_ML,             /* ml:c/k,...：动态 LVGL 组件创建/销毁 */
 } sys_cmd_type_t;
@@ -886,6 +887,7 @@ static bool sd_mount_locked(void)
     }
 
     ESP_LOGW(TAG, "SD unavailable (%s), trying internal Flash", esp_err_to_name(err));
+    s_sd_card = NULL;
     esp_err_t flash_err = resource_flash_mount(SD_MOUNT_POINT);
     if (flash_err == ESP_OK) {
         sd_update_recover();
@@ -4998,8 +5000,101 @@ static bool system_reload(void)
     return true;
 }
 
+/* Only the render task owns this transfer and changes the active config. */
+static uint8_t *cfg_text;
+static unsigned cfg_size, cfg_used, cfg_crc;
+static TickType_t cfg_activity;
+
+static void cfg_finish(const char *reply)
+{
+    free(cfg_text);
+    cfg_text = NULL;
+    if (reply) sd_reply(reply);
+}
+
+static const char *cfg_install(void)
+{
+    if (cfg_used != cfg_size || img_crc32(cfg_text, cfg_size) != cfg_crc)
+        return "cfg:err,crc\n";
+    if (!sd_update_recover()) return "cfg:err,storage\n";
+    FILE *out = fopen(SYNC_NEW, "wb");
+    if (!out) return "cfg:err,storage\n";
+    bool wrote = fwrite(cfg_text, 1, cfg_size, out) == cfg_size;
+    if (!sd_update_close(out) || !wrote || !sd_update_commit(CFG_PATH, "config.txt")) {
+        sd_update_recover();
+        return "cfg:err,storage\n";
+    }
+    if (!system_reload()) {
+        /* Removing the rejected replacement lets recovery restore the backup. */
+        if (!sd_update_remove(CFG_PATH) || !sd_update_recover())
+            return "cfg:err,storage\n";
+        system_reload();
+        return "cfg:err,invalid\n";
+    }
+    return sd_update_recover() ? "cfg:ok\n" : "cfg:err,cleanup\n";
+}
+
+static int cfg_digit(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return -1;
+}
+
+static void cfg_command(const char *line)
+{
+    unsigned size, crc;
+    char extra;
+    if (sscanf(line, "cfg:begin,%u,%8x%c", &size, &crc, &extra) == 2) {
+        cfg_finish(NULL);
+        if (!s_sd_mounted || !s_sd_card) {
+            sd_reply("cfg:err,card\n");
+            return;
+        }
+        if (!size || size > 65536 || !(cfg_text = malloc(size))) {
+            sd_reply("cfg:err,size\n");
+            return;
+        }
+        cfg_size = size;
+        cfg_crc = crc;
+        cfg_used = 0;
+    } else if (!cfg_text) {
+        sd_reply("cfg:err,session\n");
+        return;
+    } else if (!strcmp(line, "cfg:end")) {
+        cfg_finish(cfg_install());
+        return;
+    } else {
+        int pos = 0;
+        unsigned offset;
+        if (sscanf(line, "cfg:data,%u,%n", &offset, &pos) != 1 || !pos ||
+            offset != cfg_used || !line[pos]) {
+            cfg_finish("cfg:err,offset\n");
+            return;
+        }
+        for (const char *p = line + pos; *p; p += 2) {
+            int hi = cfg_digit(p[0]), lo = cfg_digit(p[1]);
+            int c = hi * 16 + lo;
+            if (hi < 0 || lo < 0 || cfg_used >= cfg_size ||
+                (c < 32 && c != '\r' && c != '\n' && c != '\t')) {
+                cfg_finish("cfg:err,text\n");
+                return;
+            }
+            cfg_text[cfg_used++] = (uint8_t)c;
+        }
+    }
+    cfg_activity = xTaskGetTickCount();
+    char ack[40];
+    snprintf(ack, sizeof(ack), "cfg:ack,%u\n", cfg_used);
+    sd_reply(ack);
+}
+
 static void sys_cmd_apply(const sys_cmd_t *cmd)
 {
+    if (cmd->type == SYS_CMD_CONFIG) {
+        cfg_command(cmd->ml_raw);
+        return;
+    }
     if (cmd->type == SYS_CMD_PREVIEW) {
         if (s_sd_updating || !s_lv_disp) {
             puts("tp:err,busy");
@@ -5132,6 +5227,7 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
         event_apply(cmd->event_id);
         break;
 
+    case SYS_CMD_CONFIG:
     case SYS_CMD_PREVIEW:
         break;
     case SYS_CMD_ML:
@@ -5157,6 +5253,8 @@ static void render_task(void *arg)
             }
         }
 
+        if (cfg_text && xTaskGetTickCount() - cfg_activity > pdMS_TO_TICKS(10000))
+            cfg_finish(NULL);
         ram_preview_tick();
         if (ram_preview_busy()) {
             ui_refresh();
@@ -5446,9 +5544,7 @@ static void print_help(void)
     printf("pl:anim,<n> | pl:img,<n> | pl:ui,<n>       preload resource\n");
     printf("ul:anim,<n> | ul:img,<n> | ul:ui,<n> | ul:all   unload (incl. ml)\n");
     printf("cn:ram -> bk:ram,<pct> | cn:esp -> bk:esp | cn:touch -> touch readings\n");
-    printf("cn:sdr -> bk:vsd,crc | fc:<path> -> fc:<size>,<crc>\n");
-    printf("cn:sdd -> bk:sdv or bk:sdconfigerr\n");
-    printf("  fw:<relpath>,<size>[,crc32] (pc sends bytes) | md:<reldir>\n");
+    printf("cfg:begin,<size>,<crc32> | cfg:data,<offset>,<hex> | cfg:end (TF config.txt only)\n");
     printf("su:<idx>[,<lv>] show UI (lv 0=below anim / 1=above)\n");
     printf("ef:1,rtc / ef:0,rtc RTC refresh\n");
     printf("cn:rtc,<y>,<m>,<d>,<h>,<mi>[,<s>] set RTC time\n");
@@ -5651,6 +5747,17 @@ static void handle_line(char *line)
 {
     char *s = trim_ws(line);
     if (*s == '\0') {
+        return;
+    }
+
+    if (!strncmp(s, "cfg:", 4)) {
+        sys_cmd_t cmd = { .type = SYS_CMD_CONFIG };
+        if (strlen(s) >= sizeof(cmd.ml_raw)) {
+            sd_reply("cfg:err,length\n");
+            return;
+        }
+        strcpy(cmd.ml_raw, s);
+        queue_cmd(&cmd);
         return;
     }
 
@@ -5963,7 +6070,7 @@ static void event_run_actions(int ev_id)
         snprintf(cmd, sizeof(cmd), "%s", ev->actions[i]);
         event_normalize_cmd(cmd);
         ESP_LOGI(TAG, "  [event] -> %s", cmd);
-        handle_line(cmd);
+        if (strncmp(cmd, "cfg:", 4) != 0) handle_line(cmd);
     }
 }
 

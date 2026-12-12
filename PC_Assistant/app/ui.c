@@ -2999,7 +2999,7 @@ static bool event_collect_inputs(char *msg, size_t cap)
                 }
         }
         if (msg && cap) {
-                snprintf(msg, cap, "已保存到工作区。请将 config.txt 复制到 TF 卡根目录并重启设备。");
+                snprintf(msg, cap, "已保存到工作区。请在设备页点击「发送配置」。");
         }
         return true;
 }
@@ -4297,7 +4297,7 @@ static void on_ed_bind(ui_widget_t *w, ui_event_t *e, void *arg)
         }
         if (espcfg_event_append(g_ed_target, g_ed_cmd, msg, sizeof(msg))) {
                 const event_info_t *ev = espcfg_event(g_ed_target);
-                snprintf(msg, sizeof(msg), "已添加到「%s」。请将工作区 config.txt 复制到 TF 卡并重启。", ev->label);
+                snprintf(msg, sizeof(msg), "已添加到「%s」。请在设备页发送配置。", ev->label);
                 refresh_event_list();
         }
         ed_update_event_label();
@@ -8860,8 +8860,65 @@ static void device_record(const char *prefix, const char *text)
         g_device_log_dirty = true;
 }
 
+static unsigned char *cfg_bytes;
+static unsigned cfg_length, cfg_sent;
+static ULONGLONG cfg_deadline;
+static bool cfg_wait_commit;
+
+static void cfg_complete(const char *status)
+{
+        free(cfg_bytes);
+        cfg_bytes = NULL;
+        ui_text_set_content(g_device_status, status);
+}
+
+static void cfg_send(const char *line)
+{
+        cfg_deadline = GetTickCount64() + (cfg_wait_commit ? 20000 : 5000);
+        if (!esp_link_send_line(line)) cfg_complete("配置发送失败，请检查连接后重试。");
+}
+
+static void cfg_response(const char *line)
+{
+        if (!strcmp(line, "cfg:ok") && cfg_wait_commit) {
+                cfg_complete("配置已写入 TF 卡并重载。开机动作将在下次启动时执行。");
+                return;
+        }
+        if (!strncmp(line, "cfg:err,", 8)) {
+                if (!strcmp(line + 8, "card")) cfg_complete("未挂载 TF 卡，请断电插卡后重试。");
+                else if (!strcmp(line + 8, "invalid")) cfg_complete("配置无法加载，已撤回本次替换。");
+                else cfg_complete("设备未确认配置更新，请查看日志。");
+                return;
+        }
+        unsigned offset;
+        if (cfg_wait_commit || sscanf(line, "cfg:ack,%u", &offset) != 1 ||
+            offset != cfg_sent) return;
+        if (cfg_sent == cfg_length) {
+                cfg_wait_commit = true;
+                ui_text_set_content(g_device_status, "正在校验并重载配置…");
+                cfg_send("cfg:end");
+                return;
+        }
+        static const char hex[] = "0123456789abcdef";
+        char command[360], status[96];
+        int pos = snprintf(command, sizeof(command), "cfg:data,%u,", cfg_sent);
+        for (int i = 0; i < 160 && cfg_sent < cfg_length; ++i) {
+                unsigned byte = cfg_bytes[cfg_sent++];
+                command[pos++] = hex[byte >> 4];
+                command[pos++] = hex[byte & 15];
+        }
+        command[pos] = 0;
+        snprintf(status, sizeof(status), "正在发送 config.txt · %u%%", offset * 100 / cfg_length);
+        ui_text_set_content(g_device_status, status);
+        cfg_send(command);
+}
+
 static void device_received(const char *line)
 {
+        if (cfg_bytes && !strncmp(line, "cfg:", 4)) {
+                cfg_response(line);
+                if (!strncmp(line, "cfg:ack,", 8)) return;
+        }
         if (!strncmp(line, "tp:ack,", 7)) return;
         if (g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM) {
                 device_record("← ", line);
@@ -8945,6 +9002,42 @@ static void on_device_play_anim(ui_widget_t *w, ui_event_t *e, void *arg)
         }
 }
 
+static void on_send_config(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        if (cfg_bytes || !device_connect(g_device_status)) return;
+        wchar_t path[MAX_PATH];
+        if (swprintf(path, MAX_PATH, L"%ls\\config.txt", g_sdcard) < 0) {
+                ui_text_set_content(g_device_status, "工作区路径过长。");
+                return;
+        }
+        FILE *fp = _wfopen(path, L"rb");
+        if (!fp) {
+                ui_text_set_content(g_device_status, "找不到工作区 config.txt，请先加载配置。");
+                return;
+        }
+        cfg_bytes = malloc(65537);
+        cfg_length = cfg_bytes ? (unsigned)fread(cfg_bytes, 1, 65537, fp) : 0;
+        bool valid = !ferror(fp) && cfg_length && cfg_length <= 65536;
+        fclose(fp);
+        if (!valid) {
+                cfg_complete("读取配置失败，请确认文件非空且不超过 64 KiB。");
+                return;
+        }
+        unsigned crc = 0xffffffffu;
+        for (unsigned i = 0; i < cfg_length; ++i) {
+                crc ^= cfg_bytes[i];
+                for (int bit = 0; bit < 8; ++bit)
+                        crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+        }
+        char header[64];
+        snprintf(header, sizeof(header), "cfg:begin,%u,%08x", cfg_length, ~crc);
+        cfg_sent = 0;
+        cfg_wait_commit = false;
+        ui_text_set_content(g_device_status, "正在请求写入 TF 卡配置…");
+        cfg_send(header);
+}
+
 static void on_device_send(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w; (void)arg;
@@ -8973,6 +9066,8 @@ static void on_device_command_key(ui_widget_t *w, ui_event_t *e, void *arg)
 static void device_frame(void)
 {
         if (!g_device_log) return;
+        if (cfg_bytes && (!esp_link_is_open() || GetTickCount64() >= cfg_deadline))
+                cfg_complete("配置更新未获确认，请检查连接和固件是否支持发送配置。");
         if (resource_sync_active()) {
                 int outcome = resource_sync_poll(device_sync_line);
                 if (outcome) {
@@ -8994,7 +9089,7 @@ static void device_frame(void)
                         g_device_sync_anim = -1;
                 }
         } else if (esp_link_is_open() &&
-                   (g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM)) {
+                   (cfg_bytes || g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM)) {
                 char line[512];
                 for (int i = 0; i < 24 && esp_link_read_line(line, sizeof(line), 0); ++i) {
                         /* The shared observer records each reply, including touch data. */
@@ -9042,6 +9137,10 @@ static void build_device_page(ui_widget_t *page)
         st(row, "margin-top", "10px");
         ui_widget_append(card, row);
         ui_widget_append(row, make_action_button("打开资源目录", on_open_workspace, NULL, NULL));
+        button = make_action_button_ex("发送配置", "fill-primary", "fill-primary-hover",
+                                       "fill-primary-press", "fg-primary", on_send_config, NULL, NULL);
+        st(button, "margin-left", "8px");
+        ui_widget_append(row, button);
         button = make_action_button("查询动画", on_device_send, "sa:list", NULL);
         st(button, "margin-left", "8px");
         ui_widget_append(row, button);
@@ -11271,6 +11370,8 @@ void app_editor_init(void)
 void app_ui_destroy(void)
 {
         ed_release_sa_frames();
+        free(cfg_bytes);
+        cfg_bytes = NULL;
         esp_link_observe_lines(NULL);
         main_drag_area = editor_drag_area = NULL;
         if (g_frame_req >= 0) {
