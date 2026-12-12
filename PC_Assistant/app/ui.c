@@ -270,6 +270,7 @@ static bool g_event_open[ESPCFG_EVENT_COUNT];
 static void refresh_event_list(void);
 static float g_event_scroll;
 static int g_event_sel = -1;
+static ui_widget_t *g_event_hint;
 static ui_widget_t *g_event_target;
 static ui_widget_t *g_event_filters[5];
 static ui_widget_t *g_event_counts[ESPCFG_EVENT_COUNT];
@@ -3063,6 +3064,18 @@ static bool event_collect_inputs(char *msg, size_t cap)
 static void event_update_target(void)
 {
         if (!g_event_target) return;
+        if (g_event_hint) {
+                static const char *steps[] = {
+                        "松开时立即执行。新动画可能打断按下动画。",
+                        "按下时立即执行。按住期间不会进入接续阶段。",
+                        "松开后执行。若按下或抬起动画开启了完成回报，会先等回报。",
+                        "接续动作后执行。没有要等的回报时立即执行，可用来恢复待机。"
+                };
+                const char *tip = !espcfg_event(g_event_sel) ? "设备测试使用卡上已生效的指令。" :
+                        g_event_sel == ESPCFG_EVENT_COUNT - 1 ? "首次成功加载配置时执行。" :
+                        steps[g_event_sel % 4];
+                ui_text_set_content(g_event_hint, tip);
+        }
         const event_info_t *event = espcfg_event(g_event_sel);
         char label[128];
         if (event) {
@@ -3706,7 +3719,7 @@ static void event_set_stage_status(int pin, int stage)
         int ev = pin * 4 + (stage == 0 ? 1 : stage == 1 ? 0 : stage == 2 ? 2 : 3);
         const event_info_t *e = espcfg_event(ev);
         char buf[320];
-        static const char *stage_name[4] = {"按下", "抬起", "返回", "结束"};
+        static const char *stage_name[4] = {"按下", "抬起", "接续", "收尾"};
         static const char *pin_name[3] = {"左键", "中键", "右键"};
 
         if (e == NULL) {
@@ -7209,7 +7222,7 @@ static void build_event_page(ui_widget_t *page)
         st(test, "padding", "0 8px");
         st(test, "margin-left", "6px");
         ui_widget_append(tools, test);
-        hint = make_text("设备测试使用卡上已生效的指令。", "12px", "fg-muted", 0);
+        g_event_hint = hint = make_text("设备测试使用卡上已生效的指令。", "12px", "fg-muted", 0);
         st(hint, "width", "100%");
         st(hint, "margin-top", "6px");
         ui_widget_append(right, hint);
@@ -7238,7 +7251,7 @@ static void build_event_page(ui_widget_t *page)
         ui_widget_append(list, list_content);
         g_event_list_content = list_content;
 
-        /* 显示顺序：每个键按 按下(D)、抬起(U)、返回(B)、结束(O) 排列 */
+        /* 显示顺序：每个键按 按下(D)、抬起(U)、接续(B)、收尾(O) 排列 */
         {
                 static const int order[ESPCFG_EVENT_COUNT] = {
                         12,          /* 开机动作 */

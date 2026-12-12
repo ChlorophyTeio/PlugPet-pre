@@ -36,16 +36,16 @@ static bool g_pinned_ui[ESPCFG_MAX_UIS];
 static event_info_t g_events[ESPCFG_EVENT_COUNT] = {
     {"touchLU", "左键抬起", ""},
     {"touchLD", "左键按下", ""},
-    {"touchLB", "左键返回", ""},
-    {"touchLO", "左键结束", ""},
+    {"touchLB", "左键接续", ""},
+    {"touchLO", "左键收尾", ""},
     {"touchMU", "中键抬起", ""},
     {"touchMD", "中键按下", ""},
-    {"touchMB", "中键返回", ""},
-    {"touchMO", "中键结束", ""},
+    {"touchMB", "中键接续", ""},
+    {"touchMO", "中键收尾", ""},
     {"touchRU", "右键抬起", ""},
     {"touchRD", "右键按下", ""},
-    {"touchRB", "右键返回", ""},
-    {"touchRO", "右键结束", ""},
+    {"touchRB", "右键接续", ""},
+    {"touchRO", "右键收尾", ""},
     {"upSD", "开机动作", ""},
 };
 
