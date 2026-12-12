@@ -18,11 +18,7 @@
  *   ul:<class>,<num>   卸载资源；ul:all 卸载全部非常驻资源
  *   cn:ram     查询 PSRAM 占用，应答 "bk:ram,<百分比>"
  *   cn:esp     握手，应答 "bk:esp"（兼容旧写法 "cn esp" -> "bk esp"）
- *   cn:sdr     SD 热更新准备（选择性）：停播、释放缓存、**保留 SD 文件**，应答 "bk:vsd,crc"
- *   cn:sdd     SD 热更新结束：退出更新模式、重载 config，应答 "bk:sdv" 或 "bk:sdconfigerr"
- *   fw:<相对路径>,<字节数>   热更新期间接收文件；设备回 "fw:go" 后主机发原始
- *              字节，写完回 "fw:ok"（失败 "fw:err"）
- *   md:<相对目录>            热更新期间创建目录，回 "md:ok"/"md:err"
+ *   cfg:begin / cfg:data / cfg:end  校验并替换 TF 卡上的 config.txt
  *   su:<idx>[,<lv>]  显示描述型 UI；lv 0=动图下面（默认），1=动图上面
  *              （省略 lv 时用 [ui:idx] 的 lv=；界面之间互斥显示）
  *   ef:<0|1>,rtc  开关 RTC 时间刷新（rtc=1 的 label 每秒更新）
@@ -141,7 +137,7 @@ static const char *TAG = "sys";
 #define SD_SDIO_WIDTH    4
 
 #define UART_INPUT_PORT  UART_NUM_0
-#define UART_RX_BUF_SIZE 16384   /* 热更新文件传输时容纳 SD 写入阻塞的积压 */
+#define UART_RX_BUF_SIZE 16384   /* 串口接收缓冲区 */
 #define UART_BAUD_RATE   115200
 
 /* ============================ 系统配置 ============================ */
@@ -166,10 +162,6 @@ static const char *TAG = "sys";
 #define ANIM_JOB_PREP_ROWS    8      /* 每步最近邻缩放的行数 */
 #define ANIM_JOB_PUMP_MS      4      /* 播放中每轮渲染最多占用的 ms */
 #define ANIM_JOB_PUMP_IDLE_MS 10     /* 空闲时每轮渲染最多占用的 ms */
-
-/* SD 热更新（cn:sdr / cn:sdd） */
-#define SD_UPDATE_FILE_BUF    4096   /* 热更新文件写入缓冲（同时用于 UART 读取） */
-#define SD_UPDATE_FILE_MAX    (16 * 1024 * 1024)
 
 /* 用户事件 [event]：U/D/B/O 四阶段 + upSD，每个事件最多动作数/长度 */
 #define EVT_MAX_ACTIONS      4
@@ -433,8 +425,6 @@ typedef enum {
     SYS_CMD_PRELOAD,
     SYS_CMD_UNLOAD,
     SYS_CMD_RAM,
-    SYS_CMD_SD_BEGIN,       /* cn:sdr：准备资源热更新 */
-    SYS_CMD_SD_END,         /* cn:sdd：结束热更新并重载配置 */
     SYS_CMD_SHOW_UI,        /* su:<idx>：显示描述型 UI */
     SYS_CMD_EF,             /* ef:<0|1>,rtc：开关 RTC 刷新 */
     SYS_CMD_RTC_SET,        /* cn:rtc,y,m,d,h,mi,s */
@@ -500,7 +490,6 @@ static bool s_play_back;
 static bool s_play_reported;
 
 static bool s_uart_ready;
-static volatile bool s_sd_updating;     /* 热更新模式：接收 fw:/md:/fc: */
 
 /* LVGL */
 static lv_disp_t *s_lv_disp;
@@ -561,11 +550,6 @@ static void anim_job_abort(bool failed);
 static void anim_job_finish_sync(void);
 static void anim_load_pump(uint32_t budget_ms);
 static void sd_reply(const char *msg);
-static void sd_update_begin(void);
-static void sd_update_end(void);
-static void sd_update_receive(char *arg);
-static void sd_update_rx_run(const uint8_t *pre, size_t pre_len);
-static void sd_update_mkdir(char *arg);
 static bool ui_parse_desc_file(int idx);
 static void ui_delete_parts(ui_cfg_t *u);
 static void rtc_registry_rebuild(void);
@@ -4471,7 +4455,7 @@ static void cmd_unload(const sys_cmd_t *cmd)
     ui_log_mem("ul");
 }
 
-/* ============================ SD 卡热更新 ============================ */
+/* ============================ TF 卡配置写入与恢复 ============================ */
 
 /* 串口应答（同时写日志），msg 自带换行 */
 static void sd_reply(const char *msg)
@@ -4486,7 +4470,7 @@ static void sd_reply(const char *msg)
     ESP_LOGI(TAG, "serial: %.*s", (int)n, msg);
 }
 
-/* fw:/md: 的路径必须是 /sdcard 下的相对路径 */
+/* 恢复日志中的路径必须是 /sdcard 下的相对路径 */
 static bool sd_update_rel_valid(const char *rel)
 {
     if (rel[0] == '\0' || rel[0] == '/') {
@@ -4588,360 +4572,6 @@ static bool sd_update_commit(const char *path, const char *rel)
         return false;
     }
     return rename(SYNC_NEW, path) == 0;
-}
-
-/* fc:<path> returns the checksum of the file on the mounted volume. */
-static void sd_update_fingerprint(char *arg)
-{
-    char *rel = trim_ws(arg);
-    char path[SYS_PATH_MAX + 16];
-    struct stat st;
-    normalize_rel_path(rel);
-    if (!sd_update_rel_valid(rel)) {
-        sd_reply("fc:err\n");
-        return;
-    }
-    snprintf(path, sizeof(path), SD_MOUNT_POINT "/%s", rel);
-    if (stat(path, &st) != 0) {
-        sd_reply(errno == ENOENT ? "fc:missing\n" : "fc:err\n");
-        return;
-    }
-    if (!S_ISREG(st.st_mode) || st.st_size > SD_UPDATE_FILE_MAX) {
-        sd_reply("fc:err\n");
-        return;
-    }
-    FILE *fp = fopen(path, "rb");
-    if (fp == NULL) {
-        sd_reply("fc:err\n");
-        return;
-    }
-
-    uint8_t buf[1024];
-    uint32_t crc = 0xFFFFFFFFu;
-    size_t total = 0;
-    size_t count;
-    while ((count = fread(buf, 1, sizeof(buf), fp)) != 0) {
-        crc = img_crc32_update(crc, buf, count);
-        total += count;
-    }
-    bool ok = !ferror(fp) && total == (size_t)st.st_size;
-    fclose(fp);
-    if (!ok) {
-        sd_reply("fc:err\n");
-        return;
-    }
-    char reply[48];
-    snprintf(reply, sizeof(reply), "fc:%zu,%08x\n", total, (unsigned)~crc);
-    sd_reply(reply);
-}
-
-/* mkdir -p（rel 为相对路径，已通过校验） */
-static bool sd_mkdir_p(const char *rel)
-{
-    char path[SYS_PATH_MAX + 16];
-    int n = snprintf(path, sizeof(path), SD_MOUNT_POINT "/%s", rel);
-    if (n <= 0 || n >= (int)sizeof(path)) {
-        return false;
-    }
-    for (char *p = path + strlen(SD_MOUNT_POINT) + 1; *p != '\0'; p++) {
-        if (*p != '/') {
-            continue;
-        }
-        *p = '\0';
-        if (mkdir(path, 0777) != 0 && errno != EEXIST) {
-            ESP_LOGE(TAG, "mkdir %s failed: %s", path, strerror(errno));
-            return false;
-        }
-        *p = '/';
-    }
-    if (mkdir(path, 0777) != 0 && errno != EEXIST) {
-        ESP_LOGE(TAG, "mkdir %s failed: %s", path, strerror(errno));
-        return false;
-    }
-    return true;
-}
-
-/* md:<相对目录> -> md:ok / md:err */
-static void sd_update_mkdir(char *arg)
-{
-    char *rel = trim_ws(arg);
-    normalize_rel_path(rel);
-    if (!sd_update_rel_valid(rel)) {
-        ESP_LOGW(TAG, "md: bad path '%s'", rel);
-        sd_reply("md:err\n");
-        return;
-    }
-    if (sd_mkdir_p(rel)) {
-        sd_reply("md:ok\n");
-    } else {
-        sd_reply("md:err\n");
-    }
-}
-
-/*
- * fw:<相对路径>,<字节数>
- *   -> 设备回 fw:go，随后接收正好 <字节数> 原始字节写入文件
- *   -> 成功后回 fw:ok，失败回 fw:err
- * 头部解析只登记待接收文件（sys_input 任务随后调用 sd_update_rx_run），
- * 这样同一批 UART 数据里紧跟头部的字节也不会丢。
- */
-typedef struct {
-    bool active;
-    char rel[SYS_PATH_MAX];
-    char path[SYS_PATH_MAX + 16];
-    long size;
-    FILE *fp;
-    bool has_crc;               /* fw:<path>,<size>,<crc32hex>（可选） */
-    uint32_t expected_crc;
-    uint32_t crc;
-} sd_rx_pending_t;
-
-static sd_rx_pending_t s_sd_rx;
-
-static void sd_update_receive(char *arg)
-{
-    if (s_sd_rx.active) {
-        ESP_LOGW(TAG, "fw: previous file still receiving");
-        sd_reply("fw:err\n");
-        return;
-    }
-
-    /* fw:<相对路径>,<字节数>[,<crc32 十六进制>] */
-    char *comma = strchr(arg, ',');
-    if (comma == NULL) {
-        ESP_LOGW(TAG, "fw: bad header '%s'", arg);
-        sd_reply("fw:err\n");
-        return;
-    }
-    *comma = '\0';
-    char *rel = trim_ws(arg);
-    char *rest = trim_ws(comma + 1);
-    char *crc_s = NULL;
-    char *comma2 = strchr(rest, ',');
-    if (comma2 != NULL) {
-        *comma2 = '\0';
-        crc_s = trim_ws(comma2 + 1);
-        rest = trim_ws(rest);
-    }
-    normalize_rel_path(rel);
-
-    long size;
-    if (!sd_update_rel_valid(rel) || !parse_long(rest, &size) ||
-        size < 0 || size > SD_UPDATE_FILE_MAX) {
-        ESP_LOGW(TAG, "fw: bad path/size '%s,%s'", rel, rest);
-        sd_reply("fw:err\n");
-        return;
-    }
-    bool has_crc = false;
-    uint32_t expected_crc = 0;
-    if (crc_s != NULL && *crc_s != '\0') {
-        char *end = NULL;
-        unsigned long cv = strtoul(crc_s, &end, 16);
-        if (end == crc_s || *trim_ws(end) != '\0') {
-            ESP_LOGW(TAG, "fw: bad crc '%s'", crc_s);
-            sd_reply("fw:err\n");
-            return;
-        }
-        has_crc = true;
-        expected_crc = (uint32_t)cv;
-    }
-
-    char parent[SYS_PATH_MAX];
-    snprintf(parent, sizeof(parent), "%s", rel);
-    char *slash = strrchr(parent, '/');
-    if (slash != NULL) {
-        *slash = '\0';
-        if (!sd_mkdir_p(parent)) {
-            sd_reply("fw:err\n");
-            return;
-        }
-    }
-
-    char path[SYS_PATH_MAX + 16];
-    int pn = snprintf(path, sizeof(path), SD_MOUNT_POINT "/%s", rel);
-    if (pn <= 0 || pn >= (int)sizeof(path)) {
-        sd_reply("fw:err\n");
-        return;
-    }
-    if (!sd_update_recover()) {
-        sd_reply("fw:err\n");
-        return;
-    }
-    FILE *fp = fopen(SYNC_NEW, "wb");
-    if (fp == NULL) {
-        ESP_LOGE(TAG, "SD update: open staging file failed: %s", strerror(errno));
-        sd_reply("fw:err\n");
-        return;
-    }
-
-    memset(&s_sd_rx, 0, sizeof(s_sd_rx));
-    s_sd_rx.active = true;
-    s_sd_rx.size = size;
-    s_sd_rx.fp = fp;
-    s_sd_rx.has_crc = has_crc;
-    s_sd_rx.expected_crc = expected_crc;
-    s_sd_rx.crc = 0xFFFFFFFFu;
-    snprintf(s_sd_rx.rel, sizeof(s_sd_rx.rel), "%s", rel);
-    snprintf(s_sd_rx.path, sizeof(s_sd_rx.path), "%s", path);
-
-    sd_reply("fw:go\n");
-}
-
-/* 接收当前待写文件的剩余字节；pre/pre_len 是同一 UART 读取里多出来的数据 */
-static void sd_update_rx_run(const uint8_t *pre, size_t pre_len)
-{
-    static uint8_t buf[SD_UPDATE_FILE_BUF];
-    sd_rx_pending_t *rx = &s_sd_rx;
-    if (!rx->active) {
-        return;
-    }
-
-    uint32_t t0 = anim_now_ms();
-    long remaining = rx->size;
-    size_t fill = 0;
-    bool ok = true;
-
-    while (pre_len > 0 && remaining > 0) {
-        size_t space = sizeof(buf) - fill;
-        size_t take = pre_len < space ? pre_len : space;
-        if ((long)take > remaining) {
-            take = (size_t)remaining;
-        }
-        memcpy(buf + fill, pre, take);
-        rx->crc = img_crc32_update(rx->crc, buf + fill, take);
-        fill += take;
-        pre += take;
-        pre_len -= take;
-        remaining -= (long)take;
-        if (fill == sizeof(buf)) {
-            if (fwrite(buf, 1, fill, rx->fp) != fill) {
-                ESP_LOGE(TAG, "SD update: write %s failed: %s",
-                         rx->path, strerror(errno));
-                ok = false;
-                break;
-            }
-            fill = 0;
-        }
-    }
-
-    while (ok && remaining > 0) {
-        size_t want = sizeof(buf) - fill;
-        if ((long)want > remaining) {
-            want = (size_t)remaining;
-        }
-        size_t start = fill;
-        int n = uart_read_bytes(UART_INPUT_PORT, buf + fill, (int)want,
-                                pdMS_TO_TICKS(3000));
-        if (n <= 0) {
-            ESP_LOGE(TAG, "SD update: %s receive timeout (%ld B left)",
-                     rx->rel, remaining);
-            ok = false;
-            break;
-        }
-        rx->crc = img_crc32_update(rx->crc, buf + start, (size_t)n);
-        fill += (size_t)n;
-        remaining -= n;
-        if (fill == sizeof(buf) || remaining == 0) {
-            if (fwrite(buf, 1, fill, rx->fp) != fill) {
-                ESP_LOGE(TAG, "SD update: write %s failed: %s",
-                         rx->path, strerror(errno));
-                ok = false;
-                fill = 0;
-                break;
-            }
-            fill = 0;
-        }
-    }
-    if (ok && fill > 0) {
-        if (fwrite(buf, 1, fill, rx->fp) != fill) {
-            ESP_LOGE(TAG, "SD update: write %s failed: %s",
-                     rx->path, strerror(errno));
-            ok = false;
-        }
-    }
-    if (!sd_update_close(rx->fp)) {
-        ok = false;
-    }
-    rx->fp = NULL;
-    if (ok && rx->has_crc) {
-        uint32_t got = ~rx->crc;
-        if (got != rx->expected_crc) {
-            ESP_LOGE(TAG, "SD update: %s CRC mismatch (got %08x want %08x); "
-                     "re-send the file", rx->rel, (unsigned)got,
-                     (unsigned)rx->expected_crc);
-            ok = false;
-        }
-    }
-    if (ok) {
-        ok = sd_update_commit(rx->path, rx->rel);
-    }
-    if (!sd_update_recover()) {
-        ESP_LOGE(TAG, "SD update: replacement recovery pending");
-        ok = false;
-    }
-    if (ok) {
-        ESP_LOGI(TAG, "SD update: %s ok (%ld B, %u ms)", rx->rel, rx->size,
-                 (unsigned)(anim_now_ms() - t0));
-        sd_reply("fw:ok\n");
-    } else {
-        sd_reply("fw:err\n");
-    }
-    rx->active = false;
-}
-
-/*
- * cn:sdr：停止播放、释放资源，回 bk:vsd,crc。
- * 选择性更新：**保留 SD 上已有文件**，只覆盖主机随后发送的文件。
- */
-static void sd_update_begin(void)
-{
-    if (s_sd_updating) {
-        sd_reply("bk:vsd,crc\n");
-        return;
-    }
-    if (!sd_mount()) {
-        ESP_LOGE(TAG, "Resource update: storage not mounted");
-        sd_reply("bk:err\n");
-        return;
-    }
-
-    if (!sd_update_recover()) {
-        sd_reply("bk:err\n");
-        return;
-    }
-
-    ESP_LOGI(TAG, "SD hot update: preparing (stop playback, release caches), "
-             "selective (keep files)");
-    anim_job_abort(false);
-    anim_stop_playing(true);
-    s_cur_anim = -1;
-    s_anim_frame_count = 0;
-    anim_cache_release_all();
-    ui_delete_dynamic();
-    memset(&s_cfg, 0, sizeof(s_cfg));
-    s_cfg.loaded = false;
-    if (s_lv_disp != NULL) {
-        ui_set_screen_style();
-        lv_obj_invalidate(lv_scr_act());
-        ui_refresh();
-    }
-
-    s_sd_updating = true;
-    ESP_LOGI(TAG, "SD hot update: ready for files (selective)");
-    sd_reply("bk:vsd,crc\n");
-}
-
-/* cn:sdd：退出热更新并回报配置加载结果 */
-static void sd_update_end(void)
-{
-    if (!s_sd_updating) {
-        ESP_LOGW(TAG, "SD hot update not active");
-        sd_reply("bk:err\n");
-        return;
-    }
-    s_sd_updating = false;
-    ESP_LOGI(TAG, "SD hot update: files received, reloading config");
-    sd_reply(system_reload() ? "bk:sdv\n" : "bk:sdconfigerr\n");
 }
 
 /* ============================ 系统动作 ============================ */
@@ -5096,28 +4726,19 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
         return;
     }
     if (cmd->type == SYS_CMD_PREVIEW) {
-        if (s_sd_updating || !s_lv_disp) {
+        if (!s_lv_disp) {
             puts("tp:err,busy");
         } else {
             ram_preview_command(cmd->ml_raw);
         }
         return;
     }
-    if (cmd->type == SYS_CMD_STOP || cmd->type == SYS_CMD_PLAY ||
-        cmd->type == SYS_CMD_SD_BEGIN) {
+    if (cmd->type == SYS_CMD_STOP || cmd->type == SYS_CMD_PLAY) {
         ram_preview_clear();
-    }
-    /* Hot update permits a resumed session, completion, and status queries. */
-    if (s_sd_updating && cmd->type != SYS_CMD_SD_END &&
-        cmd->type != SYS_CMD_SD_BEGIN && cmd->type != SYS_CMD_LIST &&
-        cmd->type != SYS_CMD_RAM) {
-        ESP_LOGW(TAG, "SD hot update in progress; command ignored");
-        return;
     }
 
     if (!s_cfg.loaded && cmd->type != SYS_CMD_RELOAD &&
-        cmd->type != SYS_CMD_LIST && cmd->type != SYS_CMD_RAM &&
-        cmd->type != SYS_CMD_SD_BEGIN && cmd->type != SYS_CMD_SD_END) {
+        cmd->type != SYS_CMD_LIST && cmd->type != SYS_CMD_RAM) {
         ESP_LOGW(TAG, "config not loaded, trying reload...");
         system_reload();
     }
@@ -5169,14 +4790,6 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
 
     case SYS_CMD_RAM:
         report_ram(true);
-        break;
-
-    case SYS_CMD_SD_BEGIN:
-        sd_update_begin();
-        break;
-
-    case SYS_CMD_SD_END:
-        sd_update_end();
         break;
 
     case SYS_CMD_SHOW_UI:
@@ -5267,7 +4880,7 @@ static void render_task(void *arg)
 
         if (!s_cfg.loaded) {
             TickType_t now = xTaskGetTickCount();
-            if (!s_sd_updating && (now - last_retry) >= pdMS_TO_TICKS(3000)) {
+            if ((now - last_retry) >= pdMS_TO_TICKS(3000)) {
                 last_retry = now;
                 system_reload();
             }
@@ -6318,8 +5931,6 @@ static bool line_ready_short(void)
            ascii_ieq_n(s_line.buf, "su:", 3) ||
            ascii_ieq_n(s_line.buf, "ef:", 3) ||
            ascii_ieq_n(s_line.buf, "ev:", 3) ||
-           ascii_ieq_n(s_line.buf, "fw:", 3) ||
-           ascii_ieq_n(s_line.buf, "md:", 3) ||
            ascii_ieq_n(s_line.buf, "ml:", 3) ||
            ascii_ieq_n(s_line.buf, "cn", 2);
 }
@@ -6404,38 +6015,20 @@ static void input_task(void *arg)
 
             static char tail[8];
             static int tail_len;
-            if (!s_sd_updating) {
-                /* 热更新期间不做尾串握手扫描，避免把文件数据当成 cn esp */
-                if (tail_len < (int)sizeof(tail)) {
-                    tail[tail_len++] = raw;
-                } else {
-                    memmove(tail, tail + 1, sizeof(tail) - 1);
-                    tail[sizeof(tail) - 1] = raw;
-                }
-                if (tail_matches(tail, tail_len, hello, 6)) {
-                    static const char reply[] = "bk esp\n";
-                    uart_write_bytes(UART_INPUT_PORT, reply, sizeof(reply) - 1);
-                    ESP_LOGI(TAG, "PC handshake: cn esp -> bk esp");
-                    tail_len = 0;
-                }
+            if (tail_len < (int)sizeof(tail)) {
+                tail[tail_len++] = raw;
+            } else {
+                memmove(tail, tail + 1, sizeof(tail) - 1);
+                tail[sizeof(tail) - 1] = raw;
+            }
+            if (tail_matches(tail, tail_len, hello, 6)) {
+                static const char reply[] = "bk esp\n";
+                uart_write_bytes(UART_INPUT_PORT, reply, sizeof(reply) - 1);
+                ESP_LOGI(TAG, "PC handshake: cn esp -> bk esp");
+                tail_len = 0;
             }
 
             utf8_feed((unsigned char)raw);
-
-            /* fw: 头部刚解析完：本批数据里剩下的字节就是文件内容 */
-            if (s_sd_rx.active) {
-                int off = i + 1;
-                if (off < n && (rx_buf[off] == '\r' || rx_buf[off] == '\n')) {
-                    off++;      /* 跳过头部的 CRLF 尾巴 */
-                }
-                sd_update_rx_run(rx_buf + off, (size_t)(n - off));
-                break;
-            }
-        }
-
-        /* 头部由 50ms 超时提交时，本批已没有剩余字节 */
-        if (s_sd_rx.active) {
-            sd_update_rx_run(NULL, 0);
         }
 
         if (n > 0) {
@@ -6477,7 +6070,7 @@ void app_main(void)
            SD_PIN_D2, SD_PIN_D3, SD_SDIO_FREQ_KHZ);
     printf("CFG  : " CFG_PATH " (read at boot; send sr to reload)\n");
     printf("CMD  : sa | sa:stop | sa:list | pl | ul | su | ml | ef | cn:ram/rtc | sr\n");
-    printf("       cn:sdr/sdd (UART resource update: SD or internal Flash)\n");
+    printf("       cfg:begin/data/end (TF card config.txt only)\n");
     printf("==================================================\n\n");
 
     if (display_init() == ESP_OK) {
@@ -6494,7 +6087,6 @@ void app_main(void)
     }
 
     if (uart_ok) {
-        /* 热更新文件写入在 sys_input 里执行，栈要容纳 FATFS + 4KB 缓冲 */
         xTaskCreate(input_task, "sys_input", 8192, NULL, 4, NULL);
     } else {
         ESP_LOGW(TAG, "uart init FAILED; no commands");

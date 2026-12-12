@@ -271,6 +271,9 @@ static void refresh_event_list(void);
 static float g_event_scroll;
 static int g_event_sel = -1;
 static ui_widget_t *g_event_target;
+static ui_widget_t *g_event_filters[5];
+static ui_widget_t *g_event_counts[ESPCFG_EVENT_COUNT];
+static int g_event_filter;
 static ui_widget_t *g_event_transfer;
 static void on_event_send(ui_widget_t *, ui_event_t *, void *);
 static void on_event_test(ui_widget_t *, ui_event_t *, void *);
@@ -2835,10 +2838,13 @@ static void event_body_fill(int i);
 static void event_update_header(int i)
 {
         const event_info_t *event = espcfg_event(i);
-        char label[128];
-        snprintf(label, sizeof(label), "%s  %s    %d / 4",
-                 g_event_open[i] ? "−" : "+", event->label, event_command_count(event->value));
+        char label[128], count[32];
+        int n = event_command_count(event->value);
+        snprintf(label, sizeof(label), "%s   %s", g_event_open[i] ? "−" : "+", event->label);
+        snprintf(count, sizeof(count), "%d / 4", n);
         ui_text_set_content(g_event_value_labels[i], label);
+        ui_text_set_content(g_event_counts[i], n ? count : "未配置");
+        set_paint(g_event_counts[i], n ? "fg-accent" : "fg-muted");
 }
 
 static void on_event_del_cmd(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -3108,6 +3114,42 @@ static void event_list_clamp_scroll(void)
         }
         snprintf(top, sizeof(top), "%.0fpx", -g_event_scroll);
         st(g_event_list_content, "top", top);
+}
+
+static int event_group_default(void)
+{
+        return g_event_filter < 2 ? ESPCFG_EVENT_COUNT - 1 : (g_event_filter - 2) * 4 + 1;
+}
+
+static void on_event_filter(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)arg;
+        if (g_event_play_mode) return;
+        g_event_filter = (int)(intptr_t)e->data;
+        for (int i = 0; i < 5; ++i) {
+                bool selected = i == g_event_filter;
+                set_paint(g_event_filters[i], selected ? "fill-secondary-press" : "fill-chrome");
+                set_paint(ui_widget_get_child(g_event_filters[i], 0),
+                          selected ? "fg-title" : "fg-muted");
+        }
+        for (int i = 0; i < ESPCFG_EVENT_COUNT; ++i) {
+                int group = i == ESPCFG_EVENT_COUNT - 1 ? 1 : 2 + i / 4;
+                st(g_event_items[i]->parent, "display",
+                   !g_event_filter || g_event_filter == group ? "flex" : "none");
+        }
+        if (g_event_filter) {
+                g_event_sel = event_group_default();
+                if (!g_event_open[g_event_sel]) {
+                        g_event_open[g_event_sel] = true;
+                        if (!g_event_add_rows[g_event_sel]) event_body_fill(g_event_sel);
+                        st(g_event_bodies[g_event_sel], "display", "flex");
+                        event_update_header(g_event_sel);
+                }
+        }
+        event_update_target();
+        for (int i = 0; i < ESPCFG_EVENT_COUNT; ++i) apply_event_item_style(i);
+        g_event_scroll = 0;
+        event_list_clamp_scroll();
 }
 
 static void on_event_list_wheel(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -3841,14 +3883,15 @@ static void on_event_play(ui_widget_t *w, ui_event_t *e, void *arg)
         if (g_event_play_mode) {
                 g_event_play_mode = false;
                 event_stop_player();
+                set_canvas_blank(g_event_canvas);
                 g_pin_state = 0;
                 event_release_prepared();
                 event_apply_pin_state();
                 refresh_event_list();
                 if (g_event_play_label) {
-                        ui_text_set_content(g_event_play_label, "播放");
+                        ui_text_set_content(g_event_play_label, "开始模拟");
                 }
-                event_set_status("已退出播放模式，右侧配置已解锁。");
+                event_set_status("已停止模拟，可继续编辑事件。");
                 return;
         }
         if (!event_collect_inputs(msg, sizeof(msg))) {
@@ -3865,9 +3908,12 @@ static void on_event_play(ui_widget_t *w, ui_event_t *e, void *arg)
         event_apply_pin_state();
         refresh_event_list();
         if (g_event_play_label) {
-                ui_text_set_content(g_event_play_label, "停止");
+                ui_text_set_content(g_event_play_label, "停止模拟");
         }
-        event_set_status("播放模式：按住/松开 L/M/R 模拟事件；右侧配置已锁定。");
+        if (g_event_sel >= 0 && g_ev_prep[g_event_sel].kind) {
+                event_show_stage(g_event_sel, 4);
+        }
+        event_set_status("模拟中，可按住或松开左、中、右键。停止模拟后可继续编辑。");
 }
 
 static void on_event_reload(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -3880,17 +3926,18 @@ static void on_event_reload(ui_widget_t *w, ui_event_t *e, void *arg)
         if (g_event_play_mode) {
                 g_event_play_mode = false;
                 event_stop_player();
+                set_canvas_blank(g_event_canvas);
                 g_pin_state = 0;
                 event_release_prepared();
                 if (g_event_play_label) {
-                        ui_text_set_content(g_event_play_label, "播放");
+                        ui_text_set_content(g_event_play_label, "开始模拟");
                 }
         }
         if (!espcfg_load(espcfg_sdcard(), msg, sizeof(msg))) {
                 event_set_status(msg);
                 return;
         }
-        g_event_sel = ESPCFG_EVENT_COUNT - 1;
+        g_event_sel = event_group_default();
         refresh_event_list();
         event_apply_pin_state();
         event_set_status("已重载 config.txt 中的用户事件。");
@@ -6213,7 +6260,7 @@ static void show_page(int page)
                 }
         } else if (page == PAGE_RES) {
                 if (g_event_sel < 0 && espcfg_event_count() > 0) {
-                        g_event_sel = ESPCFG_EVENT_COUNT - 1;
+                        g_event_sel = event_group_default();
                 }
                 event_update_target();
                 for (i = 0; i < ESPCFG_EVENT_COUNT; ++i) apply_event_item_style(i);
@@ -6955,7 +7002,17 @@ static void build_event_page(ui_widget_t *page)
                 st(g_event_transfer, "margin-left", "12px");
                 make_wrap(g_event_transfer);
                 ui_widget_append(bar, g_event_transfer);
-                ui_widget_append(bar, ed_button("保存并发送配置", on_event_send, NULL, 1));
+                ui_widget_t *reload = ed_button("重新加载", on_event_reload, NULL, 0);
+                st(reload, "padding", "0 12px");
+                st(reload, "margin-left", "8px");
+                ui_widget_append(bar, reload);
+                ui_widget_t *save = ed_button("保存到本地", on_event_save, NULL, 0);
+                st(save, "padding", "0 12px");
+                st(save, "margin-left", "8px");
+                ui_widget_append(bar, save);
+                ui_widget_t *send = ed_button("保存并发送配置", on_event_send, NULL, 1);
+                st(send, "margin-left", "8px");
+                ui_widget_append(bar, send);
         }
 
         body = ui_create_widget(NULL);
@@ -6977,11 +7034,24 @@ static void build_event_page(ui_widget_t *page)
         st(left, "flex-shrink", "0");
         ui_widget_append(body, left);
 
-        g_event_canvas = make_canvas();
+        style_preview_panel(left);
+        st(left, "justify-content", "center");
+        ui_widget_t *preview_bar = theme_box("pp-row");
+        st(preview_bar, "width", "100%");
+        st(preview_bar, "margin-bottom", "10px");
+        st(preview_bar, "flex-shrink", "0");
+        ui_widget_t *preview_title = make_text("本地模拟", "16px", "fg-title", 1);
+        ui_widget_add_class(preview_title, "pp-fill");
+        ui_widget_append(preview_bar, preview_title);
+        ui_widget_append(preview_bar, make_action_button(
+            "开始模拟", on_event_play, NULL, &g_event_play_label));
+        ui_widget_append(left, preview_bar);
+        g_event_canvas = make_preview_canvas("选择事件后开始模拟");
         ui_widget_append(left, g_event_canvas);
         pinrow = ui_create_widget(NULL);
         st(pinrow, "display", "flex");
         st(pinrow, "flex-direction", "row");
+        st(pinrow, "width", "100%");
         st(pinrow, "margin-top", "10px");
         st(pinrow, "flex-shrink", "0");
         ui_widget_append(left, pinrow);
@@ -6990,7 +7060,7 @@ static void build_event_page(ui_widget_t *page)
                 ui_widget_t *pl = make_text(pin_names[pin], "15px",
                                             "fg-title", 0);
 
-                st(b, "width", "94px");
+                ui_widget_add_class(b, "pp-fill");
                 st(b, "height", "38px");
                 st(b, "margin-right", pin < 2 ? "8px" : "0px");
                 st(b, "flex-shrink", "0");
@@ -7013,36 +7083,16 @@ static void build_event_page(ui_widget_t *page)
         }
 
         g_event_status = make_text(
-            "先按「播放」准备数据并锁定右侧配置，然后按住/松开 L/M/R 模拟事件。",
+            "开始模拟后，按住和松开按键可预览触摸动作。",
             "13px", "fg-body", 0);
         make_wrap(g_event_status);
         st(g_event_status, "word-break", "break-all");
         st(g_event_status, "width", "100%");
-        st(g_event_status, "margin-top", "8px");
+        st(g_event_status, "min-height", "38px");
+        st(g_event_status, "margin-top", "10px");
         st(g_event_status, "flex-shrink", "0");
         ui_widget_append(left, g_event_status);
 
-        {
-                ui_widget_t *r = ed_row();
-                st(r, "margin-top", "8px");
-                st(r, "flex-shrink", "0");
-                ui_widget_append(left, r);
-                ui_widget_append(r, make_action_button(
-                                        "播放", on_event_play, NULL,
-                                        &g_event_play_label));
-                {
-                        ui_widget_t *b = make_action_button(
-                            "重载", on_event_reload, NULL, NULL);
-                        st(b, "margin-left", "8px");
-                        ui_widget_append(r, b);
-                }
-                {
-                        ui_widget_t *b = make_action_button(
-                            "保存", on_event_save, NULL, NULL);
-                        st(b, "margin-left", "8px");
-                        ui_widget_append(r, b);
-                }
-        }
         event_apply_pin_state();
 
         right = ui_create_widget(NULL);
@@ -7052,8 +7102,35 @@ static void build_event_page(ui_widget_t *page)
         st(right, "flex-basis", "0");
         st(right, "min-width", "0");
         st(right, "min-height", "0");
-        st(right, "padding-left", "16px");
+        st(right, "padding", "12px");
+        st(right, "box-sizing", "border-box");
+        st(right, "border-radius", "12px");
+        set_paint(right, "fill-surface");
+        set_paint(right, "edge-panel");
         ui_widget_append(body, right);
+
+        static const char *groups[] = {"全部", "开机", "左键", "中键", "右键"};
+        ui_widget_t *filters = theme_box("pp-row");
+        st(filters, "padding", "3px");
+        st(filters, "border-radius", "9px");
+        st(filters, "margin-bottom", "12px");
+        st(filters, "flex-shrink", "0");
+        set_paint(filters, "fill-chrome");
+        ui_widget_append(right, filters);
+        for (int i = 0; i < 5; ++i) {
+                ui_widget_t *tab = theme_box("pp-row");
+                g_event_filters[i] = tab;
+                ui_widget_add_class(tab, "pp-fill");
+                st(tab, "justify-content", "center");
+                st(tab, "height", "32px");
+                st(tab, "border-radius", "7px");
+                set_paint(tab, i ? "fill-chrome" : "fill-secondary-press");
+                ui_widget_t *label = make_text(groups[i], "13px", i ? "fg-muted" : "fg-title", 1);
+                st(label, "pointer-events", "none");
+                ui_widget_append(tab, label);
+                ui_widget_on(tab, "click", on_event_filter, (void *)(intptr_t)i);
+                ui_widget_append(filters, tab);
+        }
 
         ui_widget_t *tools = theme_box("pp-row");
         st(tools, "flex-shrink", "0");
@@ -7071,7 +7148,7 @@ static void build_event_page(ui_widget_t *page)
         ui_widget_append(tools, test);
         hint = make_text("设备测试使用卡上已生效的指令。", "12px", "fg-muted", 0);
         st(hint, "width", "100%");
-        st(hint, "margin-top", "2px");
+        st(hint, "margin-top", "6px");
         ui_widget_append(right, hint);
 
         list = ui_create_widget(NULL);
@@ -7081,7 +7158,6 @@ static void build_event_page(ui_widget_t *page)
         st(list, "flex-basis", "0");
         st(list, "min-height", "0");
         st(list, "margin-top", "8px");
-        st(list, "padding-right", "6px");
         st(list, "box-sizing", "border-box");
         st(list, "position", "relative");
         st(list, "overflow", "hidden");
@@ -7122,8 +7198,8 @@ static void build_event_page(ui_widget_t *page)
                         st(wrap, "margin-bottom", k % 4 == 0 ? "8px" : "3px");
                         ui_widget_append(list_content, wrap);
 
-                st(header, "height", "34px");
-                st(header, "padding", "0 10px");
+                st(header, "height", "38px");
+                st(header, "padding", "0 12px");
                 st(header, "box-sizing", "border-box");
                 st(header, "display", "flex");
                 st(header, "align-items", "center");
@@ -7132,7 +7208,11 @@ static void build_event_page(ui_widget_t *page)
                 set_paint(header, "edge-panel");
                 label = make_text("", "13px", "fg-title", 1);
                 st(label, "pointer-events", "none");
+                ui_widget_add_class(label, "pp-fill");
                 ui_widget_append(header, label);
+                g_event_counts[i] = make_text("", "12px", "fg-muted", 0);
+                st(g_event_counts[i], "pointer-events", "none");
+                ui_widget_append(header, g_event_counts[i]);
                 ui_widget_on(header, "click", on_event_item_click, data);
                 ui_widget_append(wrap, header);
 
