@@ -173,7 +173,7 @@ static const char *TAG = "sys";
 
 /* 用户事件 [event]：U/D/B/O 四阶段 + upSD，每个事件最多动作数/长度 */
 #define EVT_MAX_ACTIONS      4
-#define EVT_ACTION_LEN       80
+#define EVT_ACTION_LEN       81 /* 80 bytes plus NUL */
 #define EVT_COUNT            13
 #define EVT_BTN_COUNT        3
 
@@ -2884,7 +2884,7 @@ static bool sys_config_load(void)
     int valid_imgs = 0;
     int valid_uis = 0;
 
-    char line[SYS_LINE_MAX];
+    char line[512]; /* Four bracketed 80-byte actions plus key and delimiters. */
     while (fgets(line, sizeof(line), fp) != NULL) {
         char *s = trim_ws(line);
         if (*s == '\0' || *s == '#' || *s == ';') {
@@ -4982,11 +4982,19 @@ static bool system_reload(void)
                  s_cfg.mirror_x ? "x" : s_cfg.mirror_y ? "y" : "none");
     }
 
+    memset(s_btn_state, 0, sizeof(s_btn_state));
     ui_build_from_config();
     preload_always();
     lv_fs_selftest();
     ui_debug_stats();
     print_config_list();
+    /* Run once after the first successful load, including a delayed mount.
+       A startup action may itself request sr, so mark it before dispatch. */
+    static bool startup_done;
+    if (!startup_done) {
+        startup_done = true;
+        event_apply(EVT_UPSD);
+    }
     return true;
 }
 

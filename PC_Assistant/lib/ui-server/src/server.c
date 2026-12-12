@@ -331,11 +331,11 @@ void ui_server_connect(ui_widget_t *widget, ptk_window_t *window)
         ptk_process_native_events(PTK_PROCESS_EVENTS_ALL_IF_PRESENT);
 }
 
-static void get_rendering_layer_size(int *width, int *height)
+static void get_rendering_layer_size(ui_connection_t *conn, int *width, int *height)
 {
-        *width = (int)ptk_screen_get_width();
+        *width = ptk_window_get_width(conn->window);
         *height =
-            (int)ptk_screen_get_height() / ui_server.num_rendering_threads + 1;
+            ptk_window_get_height(conn->window) / ui_server.num_rendering_threads + 1;
         if (*height < 200) {
                 *height = 200;
         }
@@ -357,7 +357,7 @@ static void ui_server_dump_rects(ui_connection_t *conn, list_t *out_rects)
 
         list_create(&rects);
         ui_widget_get_dirty_rects(conn->widget, &rects);
-        get_rendering_layer_size(&layer_width, &layer_height);
+        get_rendering_layer_size(conn, &layer_width, &layer_height);
         max_dirty = (int)(0.8 * layer_width * layer_height);
         layers =
             malloc(sizeof(ui_dirty_layer_t) * ui_server.num_rendering_threads);
@@ -527,7 +527,7 @@ static size_t ui_server_render_window(ui_connection_t *conn)
         list_node_t *node;
 
         list_create(&rects);
-        get_rendering_layer_size(&layer_width, &layer_height);
+        get_rendering_layer_size(conn, &layer_width, &layer_height);
         ui_server_dump_rects(conn, &rects);
         if (rects.length < 1) {
                 return 0;

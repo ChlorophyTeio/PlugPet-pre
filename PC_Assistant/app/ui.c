@@ -329,6 +329,8 @@ enum {
 
 static int g_ed_canvas_side = 220;
 static ui_widget_t *g_ed_preview_panel;
+static ui_widget_t *g_ed_anim_choices;
+static int g_ed_choice_height;
 #define ED_MAX_FIELDS 24
 
 static ui_widget_t *g_ed_win;
@@ -419,7 +421,7 @@ static int g_ed_su_use_cfg = 1;
 static int g_ed_res_class;          /* 0 anim / 1 img / 2 ui */
 static int g_ed_res_num;
 static int g_ed_ul_mode;            /* 0 pl / 1 ul / 2 ul:all / 3 ul:n */
-static int g_ed_cn_kind;            /* 0 esp 1 ram 2 sdr 3 sdd 4 rtc */
+static int g_ed_cn_kind;            /* 0 esp 1 ram 2 rtc */
 static char g_ed_rtc[64];
 static int g_ed_misc_kind;
 static int g_ed_ev_num;
@@ -2979,7 +2981,7 @@ static void event_body_fill(int i)
         }
 }
 
-static void event_collect_inputs(char *msg, size_t cap)
+static bool event_collect_inputs(char *msg, size_t cap)
 {
         int i;
         char value[640];
@@ -2991,13 +2993,15 @@ static void event_collect_inputs(char *msg, size_t cap)
                         continue;
                 }
                 event_value_from_inputs(i, -1, value, sizeof(value));
+                if (strcmp(value, e->value) == 0) continue;
                 if (!espcfg_event_set(i, value, msg, cap)) {
-                        return;
+                        return false;
                 }
         }
         if (msg && cap) {
-                snprintf(msg, cap, "已保存用户事件配置。");
+                snprintf(msg, cap, "已保存到工作区。请将 config.txt 复制到 TF 卡根目录并重启设备。");
         }
+        return true;
 }
 
 static void apply_event_item_style(int i)
@@ -3080,7 +3084,7 @@ static void refresh_event_list(void)
                         bool open = g_event_open[i];
 
                         st(g_event_bodies[i], "display", open ? "flex" : "none");
-                        if (open) {
+                        if (open || g_event_add_rows[i]) {
                                 event_body_fill(i);
                         }
                 }
@@ -3100,7 +3104,11 @@ static void on_event_item_click(ui_widget_t *w, ui_event_t *e, void *arg)
         }
         g_event_sel = arr;
         g_event_open[arr] = !g_event_open[arr];
-        refresh_event_list();
+        /* Expanding another event must not recreate unsaved text inputs. */
+        if (g_event_open[arr] && !g_event_add_rows[arr]) event_body_fill(arr);
+        st(g_event_bodies[arr], "display", g_event_open[arr] ? "flex" : "none");
+        for (int i = 0; i < ESPCFG_EVENT_COUNT; ++i) apply_event_item_style(i);
+        event_list_clamp_scroll();
 }
 
 static void event_preview_clear(void)
@@ -3787,7 +3795,10 @@ static void on_event_play(ui_widget_t *w, ui_event_t *e, void *arg)
                 event_set_status("已退出播放模式，右侧配置已解锁。");
                 return;
         }
-        event_collect_inputs(msg, sizeof(msg));
+        if (!event_collect_inputs(msg, sizeof(msg))) {
+                event_set_status(msg);
+                return;
+        }
         if (event_prepare_all(msg, sizeof(msg)) <= 0) {
                 event_set_status("没有可预览的 sa / su 事件，无法进入播放模式。");
                 return;
@@ -3836,8 +3847,7 @@ static void on_event_save(ui_widget_t *w, ui_event_t *e, void *arg)
         (void)w;
         (void)e;
         (void)arg;
-        event_collect_inputs(msg, sizeof(msg));
-        refresh_event_list();
+        if (event_collect_inputs(msg, sizeof(msg))) refresh_event_list();
         event_set_status(msg);
 }
 
@@ -4258,7 +4268,7 @@ static void on_ed_target(ui_widget_t *w, ui_event_t *e, void *arg)
         g_ed_target = (int)(intptr_t)e->data;
         ed_show_event_picker(false);
         ed_update_event_label();
-        ui_text_set_content(g_ed_status, "");
+        ui_text_set_content(g_ed_status, "已选择事件，点击「添加到事件」保存当前指令。");
 }
 
 static void on_ed_bind(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -4281,9 +4291,13 @@ static void on_ed_bind(ui_widget_t *w, ui_event_t *e, void *arg)
                 ui_text_set_content(g_ed_status, "请先选择要添加指令的触摸事件。");
                 return;
         }
+        if (!g_editor_standalone && !event_collect_inputs(msg, sizeof(msg))) {
+                ui_text_set_content(g_ed_status, msg);
+                return;
+        }
         if (espcfg_event_append(g_ed_target, g_ed_cmd, msg, sizeof(msg))) {
                 const event_info_t *ev = espcfg_event(g_ed_target);
-                snprintf(msg, sizeof(msg), "已添加到「%s」，保存至工作区配置。", ev->label);
+                snprintf(msg, sizeof(msg), "已添加到「%s」。请将工作区 config.txt 复制到 TF 卡并重启。", ev->label);
                 refresh_event_list();
         }
         ed_update_event_label();
@@ -4497,6 +4511,8 @@ static void ed_build_chrome(void)
 
 static void ed_build_content(void)
 {
+        g_ed_anim_choices = NULL;
+        g_ed_choice_height = 0;
         ui_widget_empty(g_ed_body);
         g_ed_playing = false;
         g_ed_drag = false;
@@ -5205,13 +5221,13 @@ static void ed_cmd_res(void)
 
 static void ed_cmd_cn(void)
 {
-        static const char *names[] = {"esp", "ram", "sdr", "sdd", "rtc"};
+        static const char *names[] = {"esp", "ram", "rtc"};
 
-        if (g_ed_cn_kind == 4) {
+        if (g_ed_cn_kind == 2) {
                 snprintf(g_ed_cmd, sizeof(g_ed_cmd), "cn:rtc,%s", g_ed_rtc);
         } else {
                 snprintf(g_ed_cmd, sizeof(g_ed_cmd), "cn:%s",
-                         names[g_ed_cn_kind % 5]);
+                         names[g_ed_cn_kind]);
         }
 }
 
@@ -5289,7 +5305,7 @@ static bool ed_refresh_command(bool collect)
                         break;
                 case ED_K_RES: ed_cmd_res(); break;
                 case ED_K_CN:
-                        if (g_ed_cn_kind == 4 && !ed_valid_rtc()) {
+                        if (g_ed_cn_kind == 2 && !ed_valid_rtc()) {
                                 snprintf(issue, sizeof(issue), "请输入有效日期和时间，格式为 年,月,日,时,分,秒。");
                         } else {
                                 ed_cmd_cn();
@@ -5650,6 +5666,7 @@ static void ed_build_sa(void)
                 return;
         }
         ui_widget_t *list = ed_wrap_row(form);
+        g_ed_anim_choices = list;
         for (int i = 0; i < count; i++) {
                 const anim_info_t *anim = espcfg_anim(i);
                 char label[96];
@@ -5887,18 +5904,16 @@ static void ed_build_res(void)
 
 static void ed_build_cn(void)
 {
-        static const char *actions[] = {"检查连接", "查询内存", "开始 SD 更新", "结束 SD 更新", "设置设备时间"};
+        static const char *actions[] = {"检查连接", "查询内存", "设置设备时间"};
         static const char *details[] = {
                 "询问设备是否在线，设备正常时回复 bk:esp。",
                 "读取 ESP32 的 PSRAM 占用。",
-                "开始接收 SD 更新资源。通常由资源同步工具调用。",
-                "结束更新并重读 SD 配置。通常由资源同步工具调用。",
                 "设置设备内部时钟。设备显示时间的组件会使用这个时间。",
         };
         ed_heading(g_ed_body, "选择设备操作");
-        ed_choices(g_ed_body, actions, 5, g_ed_cn_kind, 0, on_ed_cn_kind);
+        ed_choices(g_ed_body, actions, 3, g_ed_cn_kind, 0, on_ed_cn_kind);
         ed_hint(g_ed_body, details[g_ed_cn_kind]);
-        if (g_ed_cn_kind == 4) {
+        if (g_ed_cn_kind == 2) {
                 g_ed_in_rtc = ed_text(ed_form_row(g_ed_body), "年,月,日,时,分,秒", "260px",
                                       g_ed_rtc, sizeof(g_ed_rtc));
                 ui_widget_append(ed_form_row(g_ed_body),
@@ -10742,6 +10757,33 @@ static ui_widget_t *make_window_button(app_icon_t kind, const char *base,
         return btn;
 }
 
+/* LCUI measures a wrapped row as one line inside the editor's flex column.
+ * Reserve the full height using the actual thumbnail and label widths. */
+static void ed_fit_anim_choices(void)
+{
+        ui_widget_t *list = g_ed_anim_choices;
+        if (!list || list->content_box.width <= 0) return;
+        float used = 0;
+        int rows = 1;
+        for (int i = 0; ; ++i) {
+                ui_widget_t *button = ui_widget_get_child(list, i);
+                if (!button) break;
+                float width = button->outer_box.width;
+                if (used > 0 && used + width > list->content_box.width) {
+                        ++rows;
+                        used = 0;
+                }
+                used += width;
+        }
+        int height = rows * 31;
+        if (height != g_ed_choice_height) {
+                char size[24];
+                snprintf(size, sizeof(size), "%dpx", height);
+                st(list, "min-height", size);
+                g_ed_choice_height = height;
+        }
+}
+
 static void editor_scroll_frame(void)
 {
         static ui_widget_t *last_view;
@@ -10750,6 +10792,7 @@ static void editor_scroll_frame(void)
                 last_view = NULL;
                 return;
         }
+        ed_fit_anim_choices();
         ui_widget_t *view = g_editor_scroll.view;
         if (view != last_view || view->content_box.height != last_height) {
                 last_view = view;

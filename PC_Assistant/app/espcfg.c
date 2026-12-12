@@ -46,7 +46,7 @@ static event_info_t g_events[ESPCFG_EVENT_COUNT] = {
     {"touchRD", "右键按下", ""},
     {"touchRB", "右键返回", ""},
     {"touchRO", "右键结束", ""},
-    {"upSD", "SD 更新完成", ""},
+    {"upSD", "开机动作", ""},
 };
 
 static bool u8_to_w(const char *s, wchar_t *out, int cap)
