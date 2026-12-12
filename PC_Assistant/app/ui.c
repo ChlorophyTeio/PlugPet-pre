@@ -270,6 +270,11 @@ static bool g_event_open[ESPCFG_EVENT_COUNT];
 static void refresh_event_list(void);
 static float g_event_scroll;
 static int g_event_sel = -1;
+static ui_widget_t *g_event_target;
+static ui_widget_t *g_event_transfer;
+static void on_event_send(ui_widget_t *, ui_event_t *, void *);
+static void on_event_test(ui_widget_t *, ui_event_t *, void *);
+static ui_widget_t *ed_button(const char *, ui_event_handler_t, void *, int);
 static int g_pin_pressed = -1;
 static int g_ev_pending_pin = -1;
 static int g_ev_pending_stage;
@@ -2769,7 +2774,7 @@ static void event_set_status(const char *text)
 
 static ui_widget_t *event_make_input(const char *cmd)
 {
-        ui_widget_t *inp = make_text_input(cmd, "300px", "");
+        ui_widget_t *inp = make_text_input(cmd, "300px", "例如 sa:0");
 
         st(inp, "height", "26px");
         st(inp, "font-size", "12px");
@@ -2799,15 +2804,13 @@ static void event_input_text(ui_widget_t *inp, char *out, size_t cap)
 }
 
 /* 把某个事件的输入框内容拼成 [cmd],[cmd] 形式；skip>=0 时跳过一条。 */
-static void event_value_from_inputs(int i, int skip, char *value, size_t cap)
+static bool event_value_from_inputs(int i, int skip, char *value, size_t cap)
 {
         int k;
-        char u8[700];
-        char one[240];
+        char u8[1024];
+        char one[84];
 
-        if (value == NULL || cap == 0) {
-                return;
-        }
+        if (value == NULL || cap == 0) return false;
         value[0] = '\0';
         for (k = 0; k < g_event_input_count[i]; k++) {
                 if (k == skip) {
@@ -2817,15 +2820,25 @@ static void event_value_from_inputs(int i, int skip, char *value, size_t cap)
                 if (u8[0] == '\0') {
                         continue;
                 }
-                snprintf(one, sizeof(one), "[%s]", u8);
-                if (strlen(value) + strlen(one) + 2 >= cap) {
-                        break;
-                }
+                if (strlen(u8) > 80 || strpbrk(u8, "[]\r\n")) return false;
+                snprintf(one, sizeof(one), "[%.80s]", u8);
+                if (strlen(value) + strlen(one) + 2 > cap) return false;
                 if (value[0]) {
                         strncat(value, ",", cap - strlen(value) - 1);
                 }
                 strncat(value, one, cap - strlen(value) - 1);
         }
+        return true;
+}
+
+static void event_body_fill(int i);
+static void event_update_header(int i)
+{
+        const event_info_t *event = espcfg_event(i);
+        char label[128];
+        snprintf(label, sizeof(label), "%s  %s    %d / 4",
+                 g_event_open[i] ? "−" : "+", event->label, event_command_count(event->value));
+        ui_text_set_content(g_event_value_labels[i], label);
 }
 
 static void on_event_del_cmd(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -2844,13 +2857,35 @@ static void on_event_del_cmd(ui_widget_t *w, ui_event_t *e, void *arg)
         if (k < 0 || k >= g_event_input_count[i]) {
                 return;
         }
-        event_value_from_inputs(i, k, value, sizeof(value));
+        if (!event_value_from_inputs(i, k, value, sizeof(value))) {
+                event_set_status("请检查其他指令，每行最多 80 字节，无需方括号。");
+                return;
+        }
         if (!espcfg_event_set(i, value, msg, sizeof(msg))) {
                 event_set_status(msg);
                 return;
         }
-        refresh_event_list();
-        event_set_status("已删除一条指令（已保存）。");
+        event_body_fill(i);
+        event_update_header(i);
+        ui_text_set_content(g_event_transfer, "工作区已更新，待发送");
+        event_set_status("已从工作区删除一条指令。");
+}
+
+static void on_event_move_up(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)arg;
+        int code = (int)(intptr_t)e->data;
+        int i = code >> 4, k = code & 15;
+        if (g_event_play_mode || i < 0 || i >= ESPCFG_EVENT_COUNT ||
+            k < 1 || k >= g_event_input_count[i]) return;
+        ui_widget_t **inputs = g_event_inputs[i];
+        char current[1024], previous[1024];
+        event_input_text(inputs[k], current, sizeof(current));
+        event_input_text(inputs[k - 1], previous, sizeof(previous));
+        ui_textinput_set_text(inputs[k - 1], current);
+        ui_textinput_set_text(inputs[k], previous);
+        ui_set_focus(inputs[k - 1]);
+        event_set_status("已调整执行顺序，请保存。");
 }
 
 static ui_widget_t *event_make_cmd_row(int i, int cmd_index, const char *cmd,
@@ -2867,6 +2902,14 @@ static ui_widget_t *event_make_cmd_row(int i, int cmd_index, const char *cmd,
         st(row, "width", "100%");
         st(row, "margin-top", "4px");
         ui_widget_append(row, inp);
+        if (cmd_index > 0) {
+                ui_widget_t *up = ed_button("上移", on_event_move_up,
+                                            (void *)(intptr_t)((i << 4) | cmd_index), 0);
+                st(up, "padding", "0 6px");
+                st(up, "height", "26px");
+                st(up, "margin-left", "6px");
+                ui_widget_append(row, up);
+        }
         st(del, "margin-left", "6px");
         ui_widget_append(row, del);
         if (input_out) {
@@ -2983,25 +3026,42 @@ static void event_body_fill(int i)
 
 static bool event_collect_inputs(char *msg, size_t cap)
 {
-        int i;
-        char value[640];
-
-        for (i = 0; i < ESPCFG_EVENT_COUNT; i++) {
+        char values[ESPCFG_EVENT_COUNT][512];
+        const char *changes[ESPCFG_EVENT_COUNT] = {0};
+        bool changed = false;
+        for (int i = 0; i < ESPCFG_EVENT_COUNT; i++) {
                 const event_info_t *e = espcfg_event(i);
 
                 if (e == NULL || g_event_input_count[i] <= 0) {
                         continue;
                 }
-                event_value_from_inputs(i, -1, value, sizeof(value));
-                if (strcmp(value, e->value) == 0) continue;
-                if (!espcfg_event_set(i, value, msg, cap)) {
+                if (!event_value_from_inputs(i, -1, values[i], sizeof(values[i]))) {
+                        snprintf(msg, cap, "请检查「%s」：每行一条指令，最多 80 字节，无需方括号。", e->label);
                         return false;
                 }
+                if (strcmp(values[i], e->value) == 0) continue;
+                changes[i] = values[i];
+                changed = true;
         }
+        if (changed && !espcfg_events_save(changes, msg, cap)) return false;
+        if (changed) ui_text_set_content(g_event_transfer, "工作区已更新，待发送");
         if (msg && cap) {
-                snprintf(msg, cap, "已保存到工作区。请在设备页点击「发送配置」。");
+                snprintf(msg, cap, "已保存到工作区。点击「保存并发送配置」更新设备。");
         }
         return true;
+}
+
+static void event_update_target(void)
+{
+        if (!g_event_target) return;
+        const event_info_t *event = espcfg_event(g_event_sel);
+        char label[128];
+        if (event) {
+                snprintf(label, sizeof(label), "%s   ·   ev:%d", event->label, g_event_sel);
+                ui_text_set_content(g_event_target, label);
+        } else {
+                ui_text_set_content(g_event_target, "请选择事件");
+        }
 }
 
 static void apply_event_item_style(int i)
@@ -3066,20 +3126,14 @@ static void on_event_list_wheel(ui_widget_t *w, ui_event_t *e, void *arg)
 static void refresh_event_list(void)
 {
         int i;
+        event_update_target();
 
         for (i = 0; i < ESPCFG_EVENT_COUNT; i++) {
                 const event_info_t *e = espcfg_event(i);
-                char buf[256];
-                int n;
-
                 if (e == NULL || g_event_items[i] == NULL) {
                         continue;
                 }
-                n = event_command_count(e->value);
-                snprintf(buf, sizeof(buf), "%s   [%d 条]", e->label, n);
-                if (g_event_value_labels[i]) {
-                        ui_text_set_content(g_event_value_labels[i], buf);
-                }
+                event_update_header(i);
                 if (g_event_bodies[i]) {
                         bool open = g_event_open[i];
 
@@ -3103,10 +3157,12 @@ static void on_event_item_click(ui_widget_t *w, ui_event_t *e, void *arg)
                 return;
         }
         g_event_sel = arr;
+        event_update_target();
         g_event_open[arr] = !g_event_open[arr];
         /* Expanding another event must not recreate unsaved text inputs. */
         if (g_event_open[arr] && !g_event_add_rows[arr]) event_body_fill(arr);
         st(g_event_bodies[arr], "display", g_event_open[arr] ? "flex" : "none");
+        event_update_header(arr);
         for (int i = 0; i < ESPCFG_EVENT_COUNT; ++i) apply_event_item_style(i);
         event_list_clamp_scroll();
 }
@@ -3834,7 +3890,7 @@ static void on_event_reload(ui_widget_t *w, ui_event_t *e, void *arg)
                 event_set_status(msg);
                 return;
         }
-        g_event_sel = -1;
+        g_event_sel = ESPCFG_EVENT_COUNT - 1;
         refresh_event_list();
         event_apply_pin_state();
         event_set_status("已重载 config.txt 中的用户事件。");
@@ -4297,7 +4353,8 @@ static void on_ed_bind(ui_widget_t *w, ui_event_t *e, void *arg)
         }
         if (espcfg_event_append(g_ed_target, g_ed_cmd, msg, sizeof(msg))) {
                 const event_info_t *ev = espcfg_event(g_ed_target);
-                snprintf(msg, sizeof(msg), "已添加到「%s」。请在设备页发送配置。", ev->label);
+                if (g_event_transfer) ui_text_set_content(g_event_transfer, "工作区已更新，待发送");
+                snprintf(msg, sizeof(msg), "已添加到「%s」。请在事件页保存并发送配置。", ev->label);
                 refresh_event_list();
         }
         ed_update_event_label();
@@ -6156,9 +6213,11 @@ static void show_page(int page)
                 }
         } else if (page == PAGE_RES) {
                 if (g_event_sel < 0 && espcfg_event_count() > 0) {
-                        g_event_sel = 0;
+                        g_event_sel = ESPCFG_EVENT_COUNT - 1;
                 }
-                refresh_event_list();
+                event_update_target();
+                for (i = 0; i < ESPCFG_EVENT_COUNT; ++i) apply_event_item_style(i);
+                event_list_clamp_scroll();
         } else if (page == PAGE_MON) {
                 /* 第一次进入（或 config 尚未读取）时自动读取 PC_Monitor。 */
                 if (!g_mon_loaded) {
@@ -6886,9 +6945,17 @@ static void build_event_page(ui_widget_t *page)
         {
                 ui_widget_t *heading = make_text("触摸事件", "24px", "fg-title", 1);
 
-                st(heading, "margin-bottom", "12px");
-                st(heading, "flex-shrink", "0");
-                ui_widget_append(page, heading);
+                ui_widget_t *bar = theme_box("pp-row");
+                st(bar, "margin-bottom", "12px");
+                st(bar, "flex-shrink", "0");
+                ui_widget_append(page, bar);
+                ui_widget_append(bar, heading);
+                g_event_transfer = make_text("", "12px", "fg-muted", 0);
+                ui_widget_add_class(g_event_transfer, "pp-fill");
+                st(g_event_transfer, "margin-left", "12px");
+                make_wrap(g_event_transfer);
+                ui_widget_append(bar, g_event_transfer);
+                ui_widget_append(bar, ed_button("保存并发送配置", on_event_send, NULL, 1));
         }
 
         body = ui_create_widget(NULL);
@@ -6988,14 +7055,21 @@ static void build_event_page(ui_widget_t *page)
         st(right, "padding-left", "16px");
         ui_widget_append(body, right);
 
-        title = make_text("用户事件", "18px", "fg-title", 1);
-        ui_widget_append(right, title);
-        hint = make_text("点击事件行展开/收起，可同时展开多个。", "13px",
-                         "fg-muted", 0);
-        st(hint, "width", "100%");
-        st(hint, "margin-top", "4px");
-        ui_widget_append(right, hint);
-        hint = make_text("用「添加指令」追加新指令。", "13px", "fg-muted", 0);
+        ui_widget_t *tools = theme_box("pp-row");
+        st(tools, "flex-shrink", "0");
+        ui_widget_append(right, tools);
+        title = make_text("", "14px", "fg-title", 1);
+        g_event_target = title;
+        ui_widget_add_class(title, "pp-fill");
+        ui_widget_append(tools, title);
+        ui_widget_t *edit = ed_button("编辑指令", on_event_editor_open, NULL, 0);
+        st(edit, "padding", "0 8px");
+        ui_widget_append(tools, edit);
+        ui_widget_t *test = ed_button("设备测试", on_event_test, NULL, 0);
+        st(test, "padding", "0 8px");
+        st(test, "margin-left", "6px");
+        ui_widget_append(tools, test);
+        hint = make_text("设备测试使用卡上已生效的指令。", "12px", "fg-muted", 0);
         st(hint, "width", "100%");
         st(hint, "margin-top", "2px");
         ui_widget_append(right, hint);
@@ -7028,10 +7102,10 @@ static void build_event_page(ui_widget_t *page)
         /* 显示顺序：每个键按 按下(D)、抬起(U)、返回(B)、结束(O) 排列 */
         {
                 static const int order[ESPCFG_EVENT_COUNT] = {
+                        12,          /* 开机动作 */
                         1, 0, 2, 3,  /* 左键 D U B O */
                         5, 4, 6, 7,  /* 中键 D U B O */
                         9, 8, 10, 11,/* 右键 D U B O */
-                        12           /* upSD */
                 };
 
                 for (k = 0; k < ESPCFG_EVENT_COUNT; k++) {
@@ -7045,11 +7119,11 @@ static void build_event_page(ui_widget_t *page)
                         st(wrap, "display", "flex");
                         st(wrap, "flex-direction", "column");
                         st(wrap, "flex-shrink", "0");
-                        st(wrap, "margin-bottom", "2px");
+                        st(wrap, "margin-bottom", k % 4 == 0 ? "8px" : "3px");
                         ui_widget_append(list_content, wrap);
 
-                st(header, "height", "28px");
-                st(header, "padding", "0 8px");
+                st(header, "height", "34px");
+                st(header, "padding", "0 10px");
                 st(header, "box-sizing", "border-box");
                 st(header, "display", "flex");
                 st(header, "align-items", "center");
@@ -8870,6 +8944,7 @@ static void cfg_complete(const char *status)
         free(cfg_bytes);
         cfg_bytes = NULL;
         ui_text_set_content(g_device_status, status);
+        if (g_event_transfer) ui_text_set_content(g_event_transfer, status);
 }
 
 static void cfg_send(const char *line)
@@ -8896,6 +8971,7 @@ static void cfg_response(const char *line)
         if (cfg_sent == cfg_length) {
                 cfg_wait_commit = true;
                 ui_text_set_content(g_device_status, "正在校验并重载配置…");
+                ui_text_set_content(g_event_transfer, "正在校验并重载配置…");
                 cfg_send("cfg:end");
                 return;
         }
@@ -8910,6 +8986,7 @@ static void cfg_response(const char *line)
         command[pos] = 0;
         snprintf(status, sizeof(status), "正在发送 config.txt · %u%%", offset * 100 / cfg_length);
         ui_text_set_content(g_device_status, status);
+        ui_text_set_content(g_event_transfer, status);
         cfg_send(command);
 }
 
@@ -8920,7 +8997,7 @@ static void device_received(const char *line)
                 if (!strncmp(line, "cfg:ack,", 8)) return;
         }
         if (!strncmp(line, "tp:ack,", 7)) return;
-        if (g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM) {
+        if (g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM || g_active_page == PAGE_RES) {
                 device_record("← ", line);
         }
 }
@@ -9005,15 +9082,15 @@ static void on_device_play_anim(ui_widget_t *w, ui_event_t *e, void *arg)
 static void on_send_config(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         (void)w; (void)e; (void)arg;
-        if (cfg_bytes || !device_connect(g_device_status)) return;
+        if (cfg_bytes || !device_connect(g_active_page == PAGE_RES ? g_event_transfer : g_device_status)) return;
         wchar_t path[MAX_PATH];
         if (swprintf(path, MAX_PATH, L"%ls\\config.txt", g_sdcard) < 0) {
-                ui_text_set_content(g_device_status, "工作区路径过长。");
+                cfg_complete("工作区路径过长。");
                 return;
         }
         FILE *fp = _wfopen(path, L"rb");
         if (!fp) {
-                ui_text_set_content(g_device_status, "找不到工作区 config.txt，请先加载配置。");
+                cfg_complete("找不到工作区 config.txt，请先加载配置。");
                 return;
         }
         cfg_bytes = malloc(65537);
@@ -9035,7 +9112,38 @@ static void on_send_config(ui_widget_t *w, ui_event_t *e, void *arg)
         cfg_sent = 0;
         cfg_wait_commit = false;
         ui_text_set_content(g_device_status, "正在请求写入 TF 卡配置…");
+        ui_text_set_content(g_event_transfer, "正在请求写入 TF 卡配置…");
         cfg_send(header);
+}
+
+static void on_event_send(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        char msg[512];
+        if (cfg_bytes) return;
+        if (!event_collect_inputs(msg, sizeof(msg))) {
+                event_set_status(msg);
+                return;
+        }
+        refresh_event_list();
+        event_set_status("已保存到工作区。");
+        on_send_config(w, e, arg);
+}
+
+static void on_event_test(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        const event_info_t *event = espcfg_event(g_event_sel);
+        if (!event || cfg_bytes || g_event_play_mode) {
+                event_set_status("请先停止模拟、等待发送完成并选择事件。");
+                return;
+        }
+        if (!device_connect(g_event_status)) return;
+        char cmd[24], status[160];
+        snprintf(cmd, sizeof(cmd), "ev:%d", g_event_sel);
+        if (device_send(cmd, g_event_status)) {
+                snprintf(status, sizeof(status), "已发送 %s，测试卡上的「%s」。", cmd, event->label);
+                event_set_status(status);
+        }
 }
 
 static void on_device_send(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -9089,7 +9197,7 @@ static void device_frame(void)
                         g_device_sync_anim = -1;
                 }
         } else if (esp_link_is_open() &&
-                   (cfg_bytes || g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM)) {
+                   (cfg_bytes || g_active_page == PAGE_RES || g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM)) {
                 char line[512];
                 for (int i = 0; i < 24 && esp_link_read_line(line, sizeof(line), 0); ++i) {
                         /* The shared observer records each reply, including touch data. */

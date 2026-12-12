@@ -842,53 +842,66 @@ const event_info_t *espcfg_event(int i)
         return &g_events[i];
 }
 
-bool espcfg_event_set(int i, const char *value, char *err, size_t cap)
+static bool update_event_lines(line_list_t *ll, int i, const char *value)
 {
-        wchar_t cfg[MAX_PATH];
-        line_list_t ll;
         char want[640];
         int start, end, k;
         bool found = false;
-
-        if (i < 0 || i >= ESPCFG_EVENT_COUNT) {
-                snprintf(err, cap, "事件索引无效。");
-                return false;
-        }
-        join_path(cfg, MAX_PATH, g_sdcard, L"config.txt");
-        if (!read_lines(cfg, &ll)) {
-                snprintf(err, cap, "读取 config.txt 失败。");
-                return false;
-        }
         snprintf(want, sizeof(want), "%s=%s", g_events[i].key,
                  value ? value : "");
-        if (!find_named_section(&ll, "event", &start, &end)) {
-                found = ll_add(&ll, "") && ll_add(&ll, "[event]") && ll_add(&ll, want);
+        if (!find_named_section(ll, "event", &start, &end)) {
+                found = ll_add(ll, "") && ll_add(ll, "[event]") && ll_add(ll, want);
         } else {
                 for (k = end - 1; k > start; k--) {
-                        if (setting_value(ll.items[k], g_events[i].key)) {
+                        if (setting_value(ll->items[k], g_events[i].key)) {
                                 char *replacement = _strdup(want);
                                 if (replacement) {
-                                        free(ll.items[k]);
-                                        ll.items[k] = replacement;
+                                        free(ll->items[k]);
+                                        ll->items[k] = replacement;
                                         found = true;
                                 }
                                 break;
                         }
                 }
-                if (k == start) found = ll_insert(&ll, end, want);
+                if (k == start) found = ll_insert(ll, end, want);
         }
-        if (!found) {
-                ll_free(&ll);
-                snprintf(err, cap, "内存不足。");
+        return found;
+}
+
+bool espcfg_events_save(const char *const values[], char *err, size_t cap)
+{
+        wchar_t cfg[MAX_PATH];
+        line_list_t ll;
+        join_path(cfg, MAX_PATH, g_sdcard, L"config.txt");
+        if (!read_lines(cfg, &ll)) {
+                snprintf(err, cap, "读取 config.txt 失败。");
                 return false;
         }
-        if (!write_lines(cfg, &ll)) {
-                ll_free(&ll);
+        for (int i = 0; i < ESPCFG_EVENT_COUNT; ++i) {
+                if (values[i] && !update_event_lines(&ll, i, values[i])) {
+                        ll_free(&ll);
+                        snprintf(err, cap, "无法更新%s，配置未写入。", g_events[i].label);
+                        return false;
+                }
+        }
+        bool saved = write_lines(cfg, &ll);
+        ll_free(&ll);
+        if (!saved) {
                 snprintf(err, cap, "写入 config.txt 失败。");
                 return false;
         }
-        ll_free(&ll);
-        if (!espcfg_load(g_sdcard, err, cap)) return false;
+        return espcfg_load(g_sdcard, err, cap);
+}
+
+bool espcfg_event_set(int i, const char *value, char *err, size_t cap)
+{
+        if (i < 0 || i >= ESPCFG_EVENT_COUNT) {
+                snprintf(err, cap, "事件索引无效。");
+                return false;
+        }
+        const char *values[ESPCFG_EVENT_COUNT] = {0};
+        values[i] = value ? value : "";
+        if (!espcfg_events_save(values, err, cap)) return false;
         snprintf(err, cap, "已更新 %s。", g_events[i].key);
         return true;
 }

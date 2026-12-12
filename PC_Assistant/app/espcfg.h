@@ -77,6 +77,8 @@ const event_info_t *espcfg_event(int i);
 /* 追加一条动作（固件单条上限 80 字符，每个事件最多 4 条）。 */
 bool espcfg_event_append(int i, const char *cmd, char *err, size_t cap);
 /* 直接覆盖某个事件的绑定值（不含外层 [event]）。 */
+/* NULL entries leave the corresponding event untouched. */
+bool espcfg_events_save(const char *const values[], char *err, size_t cap);
 bool espcfg_event_set(int i, const char *value, char *err, size_t cap);
 
 /* 把播放间隔或 UI 图层写回 config.txt。 */
