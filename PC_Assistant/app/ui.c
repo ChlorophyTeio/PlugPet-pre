@@ -338,8 +338,8 @@ enum {
 
 static int g_ed_canvas_side = 220;
 static ui_widget_t *g_ed_preview_panel;
-static ui_widget_t *g_ed_anim_choices;
-static int g_ed_choice_height;
+static struct { ui_widget_t *row; int height; } g_ed_choice_rows[16];
+static int g_ed_choice_count;
 #define ED_MAX_FIELDS 24
 
 static ui_widget_t *g_ed_win;
@@ -352,8 +352,6 @@ static bool g_ed_initialized;
 static ui_widget_t *g_ed_event_panel;
 static ui_widget_t *g_ed_event_label;
 static unsigned char *cfg_bytes;
-static bool cfg_from_boot;
-static void on_send_config(ui_widget_t *, ui_event_t *, void *);
 static ui_widget_t *g_ed_play_label;
 static bool g_ed_event_picker_open;
 static int g_ed_target = -1;
@@ -4404,43 +4402,6 @@ static void on_ed_target(ui_widget_t *w, ui_event_t *e, void *arg)
         ui_text_set_content(g_ed_status, "已选择事件，点击「添加到事件」保存当前指令。");
 }
 
-static void on_ed_boot(ui_widget_t *w, ui_event_t *e, void *arg)
-{
-        const int boot = ESPCFG_EVENT_COUNT - 1;
-        char msg[512], value[84];
-        if (cfg_bytes || g_ed_kind != ED_K_SA || !ed_refresh_command(true)) return;
-        if (query_deadline) {
-                ui_text_set_content(g_ed_status, "正在查询动画，请稍后再设置。");
-                return;
-        }
-        if (g_ed_sa_anim >= ESPCFG_MAX_ANIMS) {
-                ui_text_set_content(g_ed_status, "请先从 TF 卡复制 config.txt 和 anim 到本地 sdcard，再重新加载。");
-                return;
-        }
-        if (strlen(g_ed_cmd) > 80) {
-                ui_text_set_content(g_ed_status, "开机指令不能超过 80 字节。");
-                return;
-        }
-        if (MessageBoxW(app_window_hwnd(),
-                L"将当前动画设为唯一开机动作，并把整份工作区配置写入 TF 卡？\n"
-                L"原有开机动作会被替换。请确认动画帧已复制到卡上。",
-                L"设置开机动画", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
-        if (!g_editor_standalone && !event_collect_inputs(msg, sizeof(msg))) {
-                ui_text_set_content(g_ed_status, msg);
-                return;
-        }
-        snprintf(value, sizeof(value), "[%.80s]", g_ed_cmd);
-        if (!espcfg_event_set(boot, value, msg, sizeof(msg))) {
-                ui_text_set_content(g_ed_status, msg);
-                return;
-        }
-        g_ed_target = boot;
-        ed_update_event_label();
-        if (!g_editor_standalone) refresh_event_list();
-        cfg_from_boot = true;
-        on_send_config(w, e, arg);
-}
-
 static void on_ed_bind(ui_widget_t *w, ui_event_t *e, void *arg)
 {
         char msg[1024];
@@ -4682,8 +4643,7 @@ static void ed_build_chrome(void)
 
 static void ed_build_content(void)
 {
-        g_ed_anim_choices = NULL;
-        g_ed_choice_height = 0;
+        g_ed_choice_count = 0;
         ui_widget_empty(g_ed_body);
         g_ed_playing = false;
         g_ed_drag = false;
@@ -5736,6 +5696,10 @@ static ui_widget_t *ed_wrap_row(ui_widget_t *parent)
         st(row, "flex-wrap", "wrap");
         st(row, "align-items", "flex-start");
         st(row, "min-height", "31px");
+        if (g_ed_choice_count < (int)(sizeof(g_ed_choice_rows) / sizeof(g_ed_choice_rows[0]))) {
+                g_ed_choice_rows[g_ed_choice_count].row = row;
+                g_ed_choice_rows[g_ed_choice_count++].height = 31;
+        }
         return row;
 }
 
@@ -5830,7 +5794,7 @@ static void ed_build_sa(void)
         static const char *mirrors[] = {"原图", "水平翻转", "垂直翻转", "双向翻转"};
         static const char *finish[] = {"默认结束", "停在指定帧", "在指定帧清屏"};
         const int count = espcfg_anim_count();
-        ui_widget_t *form = ed_preview_form("设备画面 · 240 × 240", "拖动画面可调整动画位置。", count > 0);
+        ui_widget_t *form = ed_preview_form("设备画面 · 240 x 240", "拖动画面可调整动画位置。", count > 0);
 
         ui_widget_append(ed_form_row(form), ed_button("读取设备动画", query_animations, NULL, 0));
         int extra = 0;
@@ -5843,7 +5807,6 @@ static void ed_build_sa(void)
                 return;
         }
         ui_widget_t *list = ed_wrap_row(form);
-        g_ed_anim_choices = list;
         for (int i = 0; i < 2 * ESPCFG_MAX_ANIMS; i++) {
                 const anim_info_t *anim = ed_anim(i);
                 bool remote = i >= ESPCFG_MAX_ANIMS;
@@ -5874,7 +5837,6 @@ static void ed_build_sa(void)
         ui_widget_append(row, center);
         ed_heading(form, "方向");
         ed_choices(form, mirrors, 4, g_ed_mirror, 0, on_ed_sa_mirror);
-        ui_widget_append(ed_form_row(form), ed_button("设为开机动画并写入设备", on_ed_boot, NULL, 1));
         ed_advanced_toggle(form, &g_ed_sa_advanced, "进阶设置 · 结束方式、回报");
         if (!g_ed_sa_advanced) {
                 ed_update_canvas();
@@ -5903,7 +5865,7 @@ static void ed_build_ml(void)
         static const char *motion[] = {"不移动", "按偏移移动", "移动到坐标"};
         static const char *paths[] = {"匀速", "加速", "减速", "先加速后减速", "过冲", "弹跳", "阶跃"};
         static const char *removal[] = {"保留", "移动后移除", "定时移除"};
-        ui_widget_t *form = ed_preview_form("设备画面 · 240 × 240",
+        ui_widget_t *form = ed_preview_form("设备画面 · 240 x 240",
                                             "拖动轮廓设置位置。组件预览为示意。", true);
         const int kind = g_ed_ml_kind;
 
@@ -6011,7 +5973,7 @@ static int ed_su_render(void)
 static void ed_build_su(void)
 {
         static const char *layers[] = {"按界面配置", "显示在动画下方", "显示在动画上方"};
-        ui_widget_t *form = ed_preview_form("界面预览 · 240 × 240", "所选界面会显示在这里。", false);
+        ui_widget_t *form = ed_preview_form("界面预览 · 240 x 240", "所选界面会显示在这里。", false);
         st(g_ed_res, "display", "none");
         ed_heading(form, "选择界面");
         const int count = espcfg_ui_count();
@@ -9098,7 +9060,6 @@ static void cfg_status(const char *status)
 {
         if (g_device_status) ui_text_set_content(g_device_status, status);
         if (g_event_transfer) ui_text_set_content(g_event_transfer, status);
-        if (cfg_from_boot && g_ed_status) ui_text_set_content(g_ed_status, status);
 }
 
 static void cfg_complete(const char *status)
@@ -9107,7 +9068,6 @@ static void cfg_complete(const char *status)
         cfg_bytes = NULL;
         checking_config = false;
         cfg_status(status);
-        cfg_from_boot = false;
 }
 
 static void cfg_send(const char *line)
@@ -9119,11 +9079,7 @@ static void cfg_send(const char *line)
 static void cfg_response(const char *line)
 {
         if (!strcmp(line, "cfg:ok") && cfg_wait_commit) {
-                if (cfg_from_boot && esp_link_send_line("ev:12")) {
-                        cfg_complete("开机动画已写入 TF 卡，已发送开机动作测试指令。");
-                } else {
-                        cfg_complete("配置已写入 TF 卡并重载。开机动作将在下次启动时执行。");
-                }
+                cfg_complete("配置已写入 TF 卡并重载。开机动作将在下次启动时执行。");
                 return;
         }
         if (!strncmp(line, "cfg:err,", 8)) {
@@ -9341,15 +9297,7 @@ static void on_send_config(ui_widget_t *w, ui_event_t *e, void *arg)
                 cfg_complete("正在查询动画，请稍后再发送配置。");
                 return;
         }
-        if (g_editor_standalone) {
-                char detail[256];
-                if (!esp_link_is_open() && !esp_link_connect_auto(NULL, detail, sizeof(detail))) {
-                        cfg_complete("仅保存到本地，设备连接失败。请检查串口并重试。");
-                        return;
-                }
-                esp_link_observe_lines(device_received);
-        } else if (!device_connect(g_active_page == PAGE_RES ? g_event_transfer : g_device_status)) {
-                if (cfg_from_boot) cfg_complete("仅保存到本地，设备连接失败。请检查串口并重试。");
+        if (!device_connect(g_active_page == PAGE_RES ? g_event_transfer : g_device_status)) {
                 return;
         }
         wchar_t path[MAX_PATH];
@@ -11239,9 +11187,8 @@ static ui_widget_t *make_window_button(app_icon_t kind, const char *base,
 
 /* LCUI measures a wrapped row as one line inside the editor's flex column.
  * Reserve the full height using the actual thumbnail and label widths. */
-static void ed_fit_anim_choices(void)
+static void ed_fit_choices(ui_widget_t *list, int *previous)
 {
-        ui_widget_t *list = g_ed_anim_choices;
         if (!list || list->content_box.width <= 0) return;
         float used = 0;
         int rows = 1;
@@ -11256,11 +11203,11 @@ static void ed_fit_anim_choices(void)
                 used += width;
         }
         int height = rows * 31;
-        if (height != g_ed_choice_height) {
+        if (*previous != height) {
+                *previous = height;
                 char size[24];
                 snprintf(size, sizeof(size), "%dpx", height);
                 st(list, "min-height", size);
-                g_ed_choice_height = height;
         }
 }
 
@@ -11272,7 +11219,8 @@ static void editor_scroll_frame(void)
                 last_view = NULL;
                 return;
         }
-        ed_fit_anim_choices();
+        for (int i = 0; i < g_ed_choice_count; ++i)
+                ed_fit_choices(g_ed_choice_rows[i].row, &g_ed_choice_rows[i].height);
         ui_widget_t *view = g_editor_scroll.view;
         if (view != last_view || view->content_box.height != last_height) {
                 last_view = view;
