@@ -90,6 +90,11 @@
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <stdatomic.h>
+#include <stdarg.h>
+#include <sys/param.h>
+#include "ff.h"
+#include "diskio_sdmmc.h"
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -418,6 +423,8 @@ typedef struct {
     size_t added;           /* 基础帧累计字节 */
     size_t mirror_added;    /* 当前镜像模式累计字节 */
     bool room_reserved, compact, startup;
+    int64_t started_us;
+    uint32_t open_us, read_us, crc_us, copy_us, compact_us, lcd_us, bytes_read;
 } anim_load_job_t;
 
 typedef enum {
@@ -433,6 +440,7 @@ typedef enum {
     SYS_CMD_RTC_SET,        /* cn:rtc,y,m,d,h,mi,s */
     SYS_CMD_EVENT,          /* 用户事件（触摸 U/D 或 ev: 调试触发） */
     SYS_CMD_CONFIG,
+    SYS_CMD_SD_DIAG,
     SYS_CMD_PREVIEW,
     SYS_CMD_ML,             /* ml:c/k,...：动态 LVGL 组件创建/销毁 */
 } sys_cmd_type_t;
@@ -504,7 +512,27 @@ static unsigned s_splash_max_gap;
 static sys_cmd_t s_boot_play;
 static bool s_boot_anim_pending;
 static int64_t s_app_start_us;
+static unsigned s_boot_logo_ms, s_boot_play_ms, s_boot_load_ms, s_boot_read_ms;
 static DMA_ATTR uint8_t s_anim_read_buf[ANIM_JOB_IO_CHUNK];
+
+/* One outstanding read. Only the render task owns the file, cache and LVGL.
+ * The worker borrows the fd and destination until it signals completion. */
+typedef struct {
+    int fd;
+    uint8_t *dst;
+    size_t size;
+    ssize_t result;
+    uint32_t elapsed_us;
+} anim_read_t;
+
+static anim_read_t s_read;
+static TaskHandle_t s_reader;
+static SemaphoreHandle_t s_read_done;
+static StaticSemaphore_t s_read_done_storage;
+static bool s_read_pending;
+static uint8_t *s_boot_dma;
+#define BOOT_DMA_SIZE (32 * 1024)
+
 static esp_timer_handle_t s_lv_tick_timer;
 
 /* RTC（ef:1,rtc + cn:rtc,...）：每秒刷新 rtc=1 的描述型文本 */
@@ -1165,7 +1193,11 @@ static void ui_tick_cb(void *arg)
 static void ui_flush_pending(void)
 {
     if (s_ui_dirty) {
+        int64_t before = esp_timer_get_time();
         lcd_draw(0, 0, LCD_H_RES, LCD_V_RES, s_lcd_fb);
+        if (s_anim_job.active) {
+            s_anim_job.lcd_us += esp_timer_get_time() - before;
+        }
         s_ui_dirty = false;
     }
 }
@@ -1205,6 +1237,59 @@ static void splash_refresh(void)
     ui_flush_pending();
 }
 
+static void anim_reader(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        if (s_read.fd < 0) {
+            vTaskDelete(NULL);
+            return;
+        }
+        int64_t start = esp_timer_get_time();
+        s_read.result = read(s_read.fd, s_read.dst, s_read.size);
+        s_read.elapsed_us = (uint32_t)(esp_timer_get_time() - start);
+        xSemaphoreGive(s_read_done);
+    }
+}
+
+static void boot_reader_start(void)
+{
+    s_read_done = xSemaphoreCreateBinaryStatic(&s_read_done_storage);
+    if (!s_read_done) {
+        return;
+    }
+    if (xTaskCreatePinnedToCore(anim_reader, "boot_read", 4096, NULL, 4,
+                                &s_reader, 0) != pdPASS) {
+        s_read_done = NULL;
+        s_reader = NULL;
+        return;
+    }
+    s_boot_dma = heap_caps_aligned_alloc(64, BOOT_DMA_SIZE, MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
+    ESP_LOGI(TAG, "boot DMA buffer: %u bytes", s_boot_dma ? BOOT_DMA_SIZE : ANIM_JOB_IO_CHUNK);
+}
+
+static void boot_read_drain(void)
+{
+    if (s_read_pending) {
+        xSemaphoreTake(s_read_done, portMAX_DELAY);
+        s_read_pending = false;
+    }
+}
+
+static void boot_reader_stop(void)
+{
+    if (s_reader) {
+        boot_read_drain();
+        s_read.fd = -1;
+        xTaskNotifyGive(s_reader);
+        s_reader = NULL;
+        s_read_done = NULL;
+        free(s_boot_dma);
+        s_boot_dma = NULL;
+    }
+}
+
 static void splash_show(void)
 {
     if (!s_lv_disp) {
@@ -1228,6 +1313,7 @@ static void splash_show(void)
     lv_obj_set_style_bg_color(s_splash_progress, lv_color_hex(0x77F4D2), LV_PART_INDICATOR);
     lv_refr_now(s_lv_disp);
     ui_flush_pending();
+    s_boot_logo_ms = esp_log_timestamp();
     s_splash_start = s_splash_last = lv_tick_get();
     ESP_LOGI(TAG, "PlugPet splash: %lld us since app_main",
              (long long)(esp_timer_get_time() - s_app_start_us));
@@ -1235,6 +1321,7 @@ static void splash_show(void)
 
 static void splash_close(void)
 {
+    boot_reader_stop();
     if (s_splash) {
         lv_obj_del(s_splash);
         s_splash = NULL;
@@ -3519,6 +3606,7 @@ static void anim_job_abort(bool failed)
         return;
     }
     int idx = j->idx;
+    boot_read_drain();
     if (j->fd >= 0) {
         close(j->fd);
     }
@@ -3543,6 +3631,7 @@ static void anim_job_finish_frame(void)
     // Binary transparency can use LVGL's RGB565 color key without changing TF files.
     b->keyed = false;
     if (j->compact && b->bpp == 3) {
+        int64_t before = esp_timer_get_time();
         lv_color_t key = LV_COLOR_CHROMA_KEY;
         size_t pixels = (size_t)b->w * b->h;
         for (size_t k = 0; k < pixels; ++k) {
@@ -3568,6 +3657,7 @@ static void anim_job_finish_frame(void)
         b->cap = pixels * 2;
         b->bpp = 2;
         b->keyed = true;
+        j->compact_us += esp_timer_get_time() - before;
     }
     size_t bytes = (size_t)b->w * b->h * (size_t)img_buf_bpp(b);
     j->added += bytes;
@@ -3590,6 +3680,16 @@ static void anim_job_finish_frame(void)
     c->valid = true;
     c->last_use_ms = anim_now_ms();
 
+    if (s_boot_anim_pending && s_boot_play.index == j->idx) {
+        s_boot_load_ms = (unsigned)((esp_timer_get_time() - j->started_us) / 1000);
+        s_boot_read_ms = j->read_us / 1000;
+    }
+    ESP_LOGI(TAG, "profile [%d] ms: total=%u open=%u read=%u crc=%u copy=%u compact=%u lcd=%u bytes=%u",
+             j->idx, (unsigned)((esp_timer_get_time() - j->started_us) / 1000),
+             (unsigned)(j->open_us / 1000), (unsigned)(j->read_us / 1000),
+             (unsigned)(j->crc_us / 1000), (unsigned)(j->copy_us / 1000),
+             (unsigned)(j->compact_us / 1000), (unsigned)(j->lcd_us / 1000),
+             (unsigned)j->bytes_read);
     ESP_LOGI(TAG, "anim [%d] %s cached: %d frame(s) %ux%u, base %u KB (total %u KB)",
              j->idx, a->name, j->count, c->base[0].w, c->base[0].h,
              (unsigned)(j->added / 1024), (unsigned)(s_anim_cache_bytes / 1024));
@@ -3708,7 +3808,9 @@ static bool anim_job_step(void)
     switch (j->phase) {
     case ANIM_JOB_OPEN: {
         anim_frame_path(a, j->frame, j->path, sizeof(j->path));
+        int64_t before = esp_timer_get_time();
         j->fd = open(j->path, O_RDONLY);
+        j->open_us += esp_timer_get_time() - before;
         if (j->fd < 0) {
             ESP_LOGE(TAG, "preload anim [%d]: open %s failed: %s",
                      j->idx, j->path, strerror(errno));
@@ -3724,6 +3826,7 @@ static bool anim_job_step(void)
     }
 
     case ANIM_JOB_HEADER: {
+        int64_t before = esp_timer_get_time();
         ssize_t n = read(j->fd, j->hdr + j->hdr_read,
                          sizeof(j->hdr) - (size_t)j->hdr_read);
         if (n <= 0) {
@@ -3732,6 +3835,8 @@ static bool anim_job_step(void)
             anim_job_abort(true);
             return false;
         }
+        j->read_us += esp_timer_get_time() - before;
+        j->bytes_read += n;
         j->hdr_read += n;
         if (j->hdr_read < (int)sizeof(j->hdr)) {
             return true;
@@ -3822,20 +3927,42 @@ static bool anim_job_step(void)
         img_buf_t *b = j->dst;
         size_t left = j->pixel_bytes - j->read_off;
         size_t offset = sizeof(j->hdr) + j->read_off;
-        size_t chunk = ANIM_JOB_IO_CHUNK - offset % ANIM_JOB_IO_CHUNK;
-        size_t want = left < chunk ? left : chunk;
-        /* FATFS consumes the rest of the first sector before DMA.
-           Offset the destination so the following full sectors stay aligned. */
-        uint8_t *read_buf = s_anim_read_buf + offset % ANIM_JOB_IO_CHUNK;
-        ssize_t n = read(j->fd, read_buf, want);
+        size_t capacity = s_boot_dma ? BOOT_DMA_SIZE : ANIM_JOB_IO_CHUNK;
+        size_t skip = offset % capacity;
+        size_t want = left < capacity - skip ? left : capacity - skip;
+        uint8_t *read_buf = (s_boot_dma ? s_boot_dma : s_anim_read_buf) + skip;
+        ssize_t n;
+        int64_t before;
+        if (s_reader) {
+            if (!s_read_pending) {
+                s_read = (anim_read_t){ .fd = j->fd, .dst = read_buf, .size = want };
+                s_read_pending = true;
+                xTaskNotifyGive(s_reader);
+            }
+            if (xSemaphoreTake(s_read_done, pdMS_TO_TICKS(4)) != pdTRUE) {
+                return true;
+            }
+            s_read_pending = false;
+            n = s_read.result;
+            j->read_us += s_read.elapsed_us;
+        } else {
+            before = esp_timer_get_time();
+            n = read(j->fd, read_buf, want);
+            j->read_us += esp_timer_get_time() - before;
+        }
         if (n <= 0) {
             ESP_LOGE(TAG, "preload anim [%d]: %s pixel read failed",
                      j->idx, j->path);
             anim_job_abort(true);
             return false;
         }
+        j->bytes_read += n;
+        before = esp_timer_get_time();
         j->crc = img_crc32_update(j->crc, read_buf, n);
+        int64_t copied_at = esp_timer_get_time();
+        j->crc_us += copied_at - before;
         memcpy(b->data + j->read_off, read_buf, n);
+        j->copy_us += esp_timer_get_time() - copied_at;
         j->read_off += (uint32_t)n;
         if (j->read_off < j->pixel_bytes) {
             return true;
@@ -3991,6 +4118,7 @@ static bool anim_job_begin(int idx)
     c->last_use_ms = anim_now_ms();
 
     memset(&s_anim_job, 0, sizeof(s_anim_job));
+    s_anim_job.started_us = esp_timer_get_time();
     s_anim_job.fd = -1;
     s_anim_job.active = true;
     s_anim_job.phase = ANIM_JOB_OPEN;
@@ -4166,6 +4294,7 @@ static void anim_start(const sys_cmd_t *cmd, bool startup)
     if (startup) {
         lv_refr_now(s_lv_disp);
         ui_flush_pending();
+        s_boot_play_ms = esp_log_timestamp();
     } else {
         ui_refresh();
     }
@@ -4721,10 +4850,10 @@ static bool sd_update_commit(const char *path, const char *rel)
 
 static bool system_reload(void)
 {
+    anim_job_abort(false);
     if (s_boot_anim_pending) {
         splash_close();
     }
-    anim_job_abort(false);
     anim_stop_playing(true);
     s_cur_anim = -1;
     s_anim_frame_count = 0;
@@ -4934,8 +5063,176 @@ static void cfg_command(const char *line)
     sd_reply(ack);
 }
 
+/* Snapshot the selected animation before leaving the render task. The worker
+ * never accesses LVGL or the mutable configuration. */
+typedef struct {
+    anim_cfg_t anim;
+    int index;
+    bool deep;
+} sd_test_t;
+
+static atomic_bool s_testing;
+
+static void diag_line(const char *format, ...)
+{
+    char line[192];
+    va_list args;
+    va_start(args, format);
+    int len = vsnprintf(line, sizeof(line) - 1, format, args);
+    va_end(args);
+    if (len > 0 && len < sizeof(line) - 1) {
+        line[len++] = '\n';
+        uart_write_bytes(UART_INPUT_PORT, line, len);
+    }
+}
+
+static void diag_volume(void)
+{
+    BYTE drive = ff_diskio_get_pdrv_card(s_sd_card);
+    char path[] = "0:";
+    FATFS *fs;
+    DWORD clusters;
+    if (drive >= FF_VOLUMES) {
+        diag_line("sd:skip,volume");
+        return;
+    }
+    path[0] += drive;
+    if (f_getfree(path, &clusters, &fs) != FR_OK) {
+        diag_line("sd:skip,volume");
+        return;
+    }
+    const char *kind = fs->fs_type == FS_FAT32 ? "FAT32" :
+                       fs->fs_type == FS_FAT16 ? "FAT16" :
+                       fs->fs_type == FS_FAT12 ? "FAT12" : "other";
+    uint64_t unit = (uint64_t)fs->csize * s_sd_card->csd.sector_size;
+    diag_line("sd:volume,%s,%u,%u,%u,%u", kind, (unsigned)((fs->n_fatent - 2) * unit >> 20),
+              (unsigned)(clusters * unit >> 20), (unsigned)unit,
+              (unsigned)(((uint64_t)s_sd_card->csd.capacity * s_sd_card->csd.sector_size) >> 20));
+}
+
+static void diag_files(const sd_test_t *test, uint8_t *buf, bool multi)
+{
+    char path[SYS_PATH_MAX + 32];
+    int count = multi ? MIN(test->anim.frames, 3) : 1;
+    unsigned total = 0;
+    int64_t start = esp_timer_get_time();
+    for (int frame = 0; frame < count; frame++) {
+        anim_frame_path(&test->anim, frame, path, sizeof(path));
+        int fd = open(path, O_RDONLY);
+        if (fd < 0) {
+            diag_line("sd:skip,file");
+            return;
+        }
+        ssize_t n;
+        unsigned bytes = 0;
+        do {
+            n = read(fd, buf, 4096);
+            if (n > 0) bytes += n;
+        } while (n > 0 && bytes < 256 * 1024);
+        close(fd);
+        if (n < 0 || !bytes) {
+            diag_line("sd:skip,file");
+            return;
+        }
+        total += bytes;
+    }
+    diag_line("sd:sample,%s,%d,%u,%u", multi ? "anim" : "file", count, total,
+              (unsigned)(esp_timer_get_time() - start));
+}
+
+static void diag_worker(void *arg)
+{
+    sd_test_t *test = arg;
+    diag_volume();
+    if (test) {
+        unsigned sector = s_sd_card->csd.sector_size;
+        unsigned limit = test->deep ? 256 * 1024 : 128 * 1024;
+        for (unsigned chunk = 4096; chunk <= (test->deep ? 32768 : 4096); chunk *= 2) {
+            uint8_t *buf = heap_caps_aligned_alloc(64, chunk, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA);
+            if (!buf) {
+                diag_line("sd:skip,dma,%u", chunk / 1024);
+                continue;
+            }
+            bool ok = sector && chunk % sector == 0 && limit / sector <= s_sd_card->csd.capacity;
+            int64_t start = esp_timer_get_time();
+            for (unsigned pos = 0; ok && pos < limit; pos += chunk) {
+                ok = sdmmc_read_sectors(s_sd_card, buf, pos / sector, chunk / sector) == ESP_OK;
+            }
+            if (ok) {
+                diag_line("sd:sample,raw,%u,%u,%u", chunk / 1024, limit,
+                          (unsigned)(esp_timer_get_time() - start));
+            } else {
+                diag_line("sd:skip,raw,%u", chunk / 1024);
+            }
+            if (chunk == 4096 && test->index >= 0 && ok) {
+                diag_line("sd:target,%d,%d", test->index, test->anim.frames);
+                diag_files(test, buf, false);
+                if (test->deep) diag_files(test, buf, true);
+            }
+            free(buf);
+            if (!ok) break;
+        }
+        if (test->index < 0) diag_line("sd:skip,target");
+        free(test);
+    }
+    diag_line("sd:done");
+    atomic_store(&s_testing, false);
+    vTaskDelete(NULL);
+}
+
+static void diag_start(const char *command)
+{
+    diag_line("sd:boot,%u,%u,%u,%u", s_boot_logo_ms, s_boot_play_ms,
+              s_boot_load_ms, s_boot_read_ms);
+    if (!s_sd_card || !s_sd_mounted) {
+        diag_line("sd:error,%s", s_sd_mounted ? "flash" : "card");
+        return;
+    }
+    if (cfg_text || s_anim_job.active || atomic_load(&s_testing)) {
+        diag_line("sd:error,busy");
+        return;
+    }
+    char name[sizeof(s_sd_card->cid.name) + 1] = {0};
+    memcpy(name, s_sd_card->cid.name, sizeof(s_sd_card->cid.name));
+    for (char *p = name; *p; p++) {
+        if (!isalnum((unsigned char)*p)) *p = '_';
+    }
+    diag_line("sd:card,%s,%u,%d,%u,%u", name[0] ? name : "SD",
+              (unsigned)s_sd_card->host.get_bus_width(s_sd_card->host.slot),
+              s_sd_card->real_freq_khz, (unsigned)heap_caps_get_free_size(MALLOC_CAP_DMA),
+              (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_DMA));
+    sd_test_t *test = NULL;
+    if (strcmp(command, "sd:info")) {
+        test = calloc(1, sizeof(*test));
+        if (!test) {
+            diag_line("sd:error,memory");
+            return;
+        }
+        test->deep = !strcmp(command, "sd:bench,deep");
+        test->index = -1;
+        for (int i = 0; i < SYS_MAX_ANIMS; i++) {
+            if (s_cfg.anims[i].valid && s_cfg.anims[i].frames > 0) {
+                test->index = i;
+                test->anim = s_cfg.anims[i];
+                if (i == s_cur_anim || s_cur_anim < 0) break;
+            }
+        }
+    }
+    atomic_store(&s_testing, true);
+    if (xTaskCreate(diag_worker, "sd_diag", 5120, test, 2, NULL) != pdPASS) {
+        atomic_store(&s_testing, false);
+        free(test);
+        diag_line("sd:error,memory");
+    }
+}
+
+
 static void sys_cmd_apply(const sys_cmd_t *cmd)
 {
+    if (cmd->type == SYS_CMD_SD_DIAG) {
+        diag_start(cmd->ml_raw);
+        return;
+    }
     if (cmd->type == SYS_CMD_CONFIG) {
         cfg_command(cmd->ml_raw);
         return;
@@ -4950,8 +5247,8 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
     }
     if (cmd->type == SYS_CMD_STOP || cmd->type == SYS_CMD_PLAY) {
         if (s_boot_anim_pending) {
-            splash_close();
             anim_job_abort(false);
+            splash_close();
         }
         ram_preview_clear();
     }
@@ -5059,6 +5356,7 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
         event_apply(cmd->event_id);
         break;
 
+    case SYS_CMD_SD_DIAG:
     case SYS_CMD_CONFIG:
     case SYS_CMD_PREVIEW:
         break;
@@ -5076,6 +5374,7 @@ static void render_task(void *arg)
     TickType_t last_retry = xTaskGetTickCount();
 
     splash_show();
+    boot_reader_start();
     system_reload();
 
     while (true) {
@@ -5393,6 +5692,7 @@ static void print_help(void)
     printf("pl:anim,<n> | pl:img,<n> | pl:ui,<n>       preload resource\n");
     printf("ul:anim,<n> | ul:img,<n> | ul:ui,<n> | ul:all   unload (incl. ml)\n");
     printf("cn:ram -> bk:ram,<pct> | cn:esp -> bk:esp | cn:touch -> touch readings\n");
+    puts("sd:info | sd:bench | sd:bench,deep");
     printf("cfg:read,<offset> | cfg:begin,<size>,<crc32> | cfg:data,<offset>,<hex> | cfg:end (TF config.txt only)\n");
     printf("su:<idx>[,<lv>] show UI (lv 0=below anim / 1=above)\n");
     printf("ef:1,rtc / ef:0,rtc RTC refresh\n");
@@ -5610,6 +5910,12 @@ static void handle_line(char *line)
         return;
     }
 
+    if (!strcmp(s, "sd:info") || !strcmp(s, "sd:bench") || !strcmp(s, "sd:bench,deep")) {
+        sys_cmd_t cmd = { .type = SYS_CMD_SD_DIAG };
+        strcpy(cmd.ml_raw, s);
+        queue_cmd(&cmd);
+        return;
+    }
     if (!strncmp(s, "cfg:", 4)) {
         sys_cmd_t cmd = { .type = SYS_CMD_CONFIG };
         if (strlen(s) >= sizeof(cmd.ml_raw)) {
@@ -6323,7 +6629,8 @@ void app_main(void)
 
     if (display_init() == ESP_OK) {
         ui_init();
-        xTaskCreate(render_task, "sys_render", 8192, NULL, 3, NULL);
+        xTaskCreatePinnedToCore(render_task, "sys_render", 8192, NULL, 3, NULL,
+                                CONFIG_FREERTOS_NUMBER_OF_CORES - 1);
     } else {
         ESP_LOGE(TAG, "display init FAILED");
     }

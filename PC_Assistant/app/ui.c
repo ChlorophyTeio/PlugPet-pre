@@ -9327,8 +9327,205 @@ static void query_animations(ui_widget_t *w, ui_event_t *e, void *arg)
         } else ui_text_set_content(g_ed_status, "查询失败，请检查连接。");
 }
 
+/* Modeless window: the existing device observer owns all serial I/O. */
+static HWND sd_window, sd_output, sd_status;
+static HFONT sd_font;
+static ULONGLONG sd_deadline;
+static char sd_report[6144];
+static double sd_raw_rate, sd_file_rate;
+static bool sd_partial;
+
+static void sd_append(const char *fmt, ...)
+{
+        size_t used = strlen(sd_report);
+        va_list args;
+        va_start(args, fmt);
+        vsnprintf(sd_report + used, sizeof(sd_report) - used, fmt, args);
+        va_end(args);
+        if (sd_output) {
+                wchar_t text[4096];
+                if (MultiByteToWideChar(CP_UTF8, 0, sd_report, -1, text, 4096))
+                        SetWindowTextW(sd_output, text);
+        }
+}
+
+static void sd_finish(const wchar_t *message)
+{
+        sd_deadline = 0;
+        if (!sd_window) return;
+        SetWindowTextW(sd_status, message);
+        EnableWindow(GetDlgItem(sd_window, 101), TRUE);
+        EnableWindow(GetDlgItem(sd_window, 102), TRUE);
+}
+
+static void sd_line(const char *line)
+{
+        if (!sd_deadline || strncmp(line, "sd:", 3)) return;
+        unsigned a, b, c, d;
+        char name[24];
+        if (sscanf(line, "sd:boot,%u,%u,%u,%u", &a, &b, &c, &d) == 4) {
+                sd_append("本次启动    Logo %u ms", a);
+                if (b) sd_append("    开机动画 %u ms", b);
+                else sd_append("    开机动画暂无记录");
+                if (c) sd_append("\r\n动画缓存    %u ms，其中读卡 %u ms", c, d);
+                sd_append("\r\n\r\n");
+        } else if (sscanf(line, "sd:card,%23[^,],%u,%u,%u,%u", name, &a, &b, &c, &d) == 5) {
+                sd_append("已挂载    %s    SDIO %u 位    %.2f MHz\r\nDMA 可用 %u KiB，最大连续块 %u KiB\r\n",
+                          name, a, b / 1000.0, c / 1024, d / 1024);
+        } else if (sscanf(line, "sd:volume,%23[^,],%u,%u,%u,%u", name, &a, &b, &c, &d) == 5) {
+                sd_append("卡报告容量 %u MiB    %s    每簇 %u B\r\n卷容量 %u MiB，剩余 %u MiB\r\n\r\n",
+                          d, name, c, a, b);
+        } else if (sscanf(line, "sd:volume,%23[^,],%u,%u", name, &a, &b) == 3) {
+                sd_append("%s    卷容量 %u MiB，剩余 %u MiB\r\n\r\n", name, a, b);
+        } else if (sscanf(line, "sd:target,%u,%u", &a, &b) == 2) {
+                sd_append("动画 %u    共 %u 帧\r\n", a, b);
+        } else if (sscanf(line, "sd:sample,%23[^,],%u,%u,%u", name, &a, &b, &c) == 4 && c) {
+                double rate = (double)b / c;
+                if (!strcmp(name, "raw")) {
+                        sd_append("原始扇区 · %u KiB 缓冲", a);
+                        if (a == 4) sd_raw_rate = rate;
+                } else if (!strcmp(name, "file")) {
+                        sd_append("单帧文件 · 4 KiB 缓冲");
+                        sd_file_rate = rate;
+                } else if (!strcmp(name, "anim")) {
+                        sd_append("连续打开 %u 帧 · 4 KiB 缓冲", a);
+                } else return;
+                sd_append("    %.2f MB/s    %.1f KiB / %.1f ms\r\n", rate, b / 1024.0, c / 1000.0);
+        } else if (!strncmp(line, "sd:skip,", 8)) {
+                sd_partial = true;
+                if (sscanf(line, "sd:skip,dma,%u", &a) == 1)
+                        sd_append("%u KiB 缓冲跳过，连续 DMA 内存不足。\r\n", a);
+                else if (sscanf(line, "sd:skip,raw,%u", &a) == 1)
+                        sd_append("%u KiB 扇区读取失败，请检查卡和接线。\r\n", a);
+                else if (!strcmp(line + 8, "volume")) sd_append("无法读取卷容量。\r\n");
+                else if (!strcmp(line + 8, "target")) sd_append("没有可测速的动画资源。\r\n");
+                else sd_append("帧文件读取失败，请核对目录和帧编号。\r\n");
+        } else if (!strncmp(line, "sd:error,", 9)) {
+                const char *reason = line + 9;
+                sd_append("%s\r\n", !strcmp(reason, "busy") ? "设备正在加载、传输或测速，请稍后重试。" :
+                          !strcmp(reason, "flash") ? "TF 卡未挂载，当前使用板载 Flash。" :
+                          !strcmp(reason, "memory") ? "设备内存不足，无法启动检测。" : "TF 卡未挂载，请检查插卡和接线。");
+                sd_finish(L"检测未完成");
+        } else if (!strcmp(line, "sd:done")) {
+                if (sd_raw_rate && sd_file_rate) {
+                        sd_append("\r\n%s\r\n", sd_file_rate < sd_raw_rate * 0.5 ?
+                                  "文件读取明显慢于扇区读取。建议对比缓冲大小，检查文件布局和打开开销。" :
+                                  sd_raw_rate < 1.0 ? "扇区读取低于 1 MB/s。建议检查总线频率、接线，并用另一张卡对照。" :
+                                  "文件与扇区速度接近。若开机仍慢，请对照动画缓存与读卡耗时。");
+                }
+                sd_finish(sd_partial ? L"检测结束，部分项目未完成" : L"检测完成");
+        }
+}
+
+static void sd_begin(bool deep)
+{
+        if (sd_deadline) return;
+        if (cfg_bytes || query_deadline || resource_sync_active()) {
+                sd_finish(L"请等待当前传输或查询结束");
+                return;
+        }
+        if (!device_connect(g_device_status) ||
+            !device_send(deep ? "sd:bench,deep" : "sd:bench", g_device_status)) {
+                sd_finish(L"连接或发送失败，请检查设备页");
+                return;
+        }
+        sd_report[0] = 0;
+        sd_partial = false;
+        sd_raw_rate = sd_file_rate = 0;
+        sd_append("PlugPet · TF 卡%s检测\r\n\r\n", deep ? "深度" : "快速");
+        sd_deadline = GetTickCount64() + 45000;
+        SetWindowTextW(sd_status, L"正在设备上只读测速…");
+        EnableWindow(GetDlgItem(sd_window, 101), FALSE);
+        EnableWindow(GetDlgItem(sd_window, 102), FALSE);
+}
+
+static LRESULT CALLBACK sd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+        if (msg == WM_COMMAND) {
+                switch (LOWORD(wp)) {
+                case 101: sd_begin(false); return 0;
+                case 102: sd_begin(true); return 0;
+                case 103:
+                        SetWindowTextW(sd_status, sd_report[0] && copy_clipboard(sd_report) ?
+                                       L"报告已复制" : L"暂无报告或剪贴板不可用");
+                        return 0;
+                }
+        } else if (msg == WM_DESTROY) {
+                sd_window = sd_output = sd_status = NULL;
+                if (sd_font) DeleteObject(sd_font);
+                sd_font = NULL;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+static void on_sd_open(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        if (sd_window) {
+                ShowWindow(sd_window, SW_RESTORE);
+                SetForegroundWindow(sd_window);
+                return;
+        }
+        HWND owner = app_window_hwnd();
+        HINSTANCE instance = GetModuleHandleW(NULL);
+        WNDCLASSW wc = {0};
+        wc.hInstance = instance;
+        wc.lpfnWndProc = sd_proc;
+        wc.lpszClassName = L"PlugPetSDDiagnostics";
+        wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+        wc.hbrBackground = (HBRUSH)(COLOR_BTNFACE + 1);
+        RegisterClassW(&wc);
+        RECT bounds;
+        GetWindowRect(owner, &bounds);
+        HDC dc = GetDC(owner);
+        int dpi = GetDeviceCaps(dc, LOGPIXELSY);
+        ReleaseDC(owner, dc);
+        int width = MulDiv(610, dpi, 96), height = MulDiv(500, dpi, 96);
+        MONITORINFO monitor = { .cbSize = sizeof(monitor) };
+        GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &monitor);
+        RECT area = monitor.rcWork;
+        width = min(width, area.right - area.left);
+        height = min(height, area.bottom - area.top);
+        int x = max(area.left, min(area.right - width, (bounds.left + bounds.right - width) / 2));
+        int y = max(area.top, min(area.bottom - height, (bounds.top + bounds.bottom - height) / 2));
+        sd_window = CreateWindowExW(0, wc.lpszClassName, L"TF 卡诊断 · PlugPet",
+                                    WS_CAPTION | WS_SYSMENU, x, y, width, height,
+                                    owner, NULL, instance, NULL);
+        if (!sd_window) {
+                ui_text_set_content(g_device_status, "无法创建诊断窗口。");
+                return;
+        }
+        GetClientRect(sd_window, &bounds);
+        int pad = MulDiv(14, dpi, 96), h = MulDiv(34, dpi, 96);
+        int bw = (bounds.right - 4 * pad) / 3;
+        sd_font = CreateFontW(-MulDiv(15, dpi, 96), 0, 0, 0, FW_NORMAL, 0, 0, 0,
+                              DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"Microsoft YaHei UI");
+        const wchar_t *actions[] = {L"快速检测", L"深度检测", L"复制报告"};
+        for (int i = 0; i < 3; i++) {
+                HWND btn = CreateWindowW(L"BUTTON", actions[i], WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                         pad + i * (bw + pad), pad, bw, h, sd_window,
+                                         (HMENU)(INT_PTR)(101 + i), instance, NULL);
+                SendMessageW(btn, WM_SETFONT, (WPARAM)sd_font, FALSE);
+                if (sd_deadline && i < 2) EnableWindow(btn, FALSE);
+        }
+        sd_status = CreateWindowW(L"STATIC", sd_deadline ? L"正在设备上只读测速…" :
+                                  L"快速检测读取扇区和单帧。深度检测另测多帧及不同缓冲大小。",
+                                  WS_CHILD | WS_VISIBLE, pad, 2 * pad + h, bounds.right - 2 * pad,
+                                  h, sd_window, NULL, instance, NULL);
+        sd_output = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
+                                    WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_MULTILINE | ES_READONLY,
+                                    pad, 2 * (pad + h), bounds.right - 2 * pad,
+                                    bounds.bottom - 3 * pad - 2 * h, sd_window, NULL, instance, NULL);
+        SendMessageW(sd_status, WM_SETFONT, (WPARAM)sd_font, FALSE);
+        SendMessageW(sd_output, WM_SETFONT, (WPARAM)sd_font, FALSE);
+        sd_append("%s", "");
+        ShowWindow(sd_window, SW_SHOW);
+}
+
+
 static void device_received(const char *line)
 {
+        sd_line(line);
         inventory_line(line);
         if (cfg_bytes && !checking_config && !strncmp(line, "cfg:", 4)) {
                 if (cfg_download) {
@@ -9516,6 +9713,10 @@ static void on_device_command_key(ui_widget_t *w, ui_event_t *e, void *arg)
 
 static void device_frame(void)
 {
+        if (sd_deadline && (!esp_link_is_open() || GetTickCount64() >= sd_deadline)) {
+                sd_append("%s\r\n", esp_link_is_open() ? "检测超时，请确认固件支持 sd:bench。" : "串口已断开。");
+                sd_finish(L"检测中断");
+        }
         if (query_deadline && (!esp_link_is_open() || GetTickCount64() >= query_deadline)) {
                 query_deadline = 0;
                 listing = false;
@@ -9546,7 +9747,7 @@ static void device_frame(void)
                         g_device_sync_anim = -1;
                 }
         } else if (esp_link_is_open() &&
-                   (cfg_bytes || query_deadline || g_active_page == PAGE_RES || g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM)) {
+                   (sd_deadline || cfg_bytes || query_deadline || g_active_page == PAGE_RES || g_active_page == PAGE_DEVICE || g_active_page == PAGE_ANIM)) {
                 char line[512];
                 for (int i = 0; i < 24 && esp_link_read_line(line, sizeof(line), 0); ++i) {
                         /* The shared observer records each reply, including touch data. */
@@ -9622,6 +9823,9 @@ static void build_device_page(ui_widget_t *page)
         ui_widget_on(g_device_command_input, "keyup", on_device_command_key, NULL);
         ui_widget_append(row, g_device_command_input);
         button = make_action_button("发送", on_device_send, NULL, NULL);
+        st(button, "margin-left", "8px");
+        ui_widget_append(row, button);
+        button = make_action_button("TF 卡诊断", on_sd_open, NULL, NULL);
         st(button, "margin-left", "8px");
         ui_widget_append(row, button);
         button = make_action_button("复制日志", on_device_copy_log, NULL, NULL);
