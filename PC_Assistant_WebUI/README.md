@@ -4,6 +4,8 @@
 
 ## 使用首版
 
+启动脚本默认设置 `WEBUI_HOST=0.0.0.0`，通过 Windows HTTP.sys 的通配前缀监听所有网卡（也可能包含 IPv6）。同一局域网的设备可访问窗口中显示的 LAN 地址，例如 `http://192.168.130.11:8765/`。页面无登录验证，请仅在可信网络使用。若只需本机访问，改为 `WEBUI_HOST=127.0.0.1`。脚本不更改防火墙或 URL 权限。远程 HTTP 页面通常无法使用 Web Serial，串口调试请在连接 ESP32 的电脑上使用本机地址。
+
 在 Windows 发布包中双击 [Start_WebUI.bat](../release/Start_WebUI.bat)，脚本使用 Windows PowerShell 启动本机服务，自动打开 http://127.0.0.1:8765/ 。关闭命令窗口即可停止服务。修改 BAT 顶部的 `set "WEBUI_PORT=8765"` 后重启即可更换端口。不同端口的浏览器草稿不互通，建议先保存工程。服务只提供同目录的 PC_Assistant.html。npm run build 会同步更新发布目录的 HTML。
 
 直接用桌面 Chrome 或 Edge 打开 [PC_Assistant.html](PC_Assistant.html)，无需安装 Node 或访问外网。示例是可编辑的桌宠时钟。点击图层或画布选中组件，拖动或按方向键移动，Shift 加方向键移动 10 像素。点空白调整底色。浏览器草稿只保留最近一份，换电脑或替换 HTML 前请用「保存工程」下载 .pproj，重开时点「打开」。
