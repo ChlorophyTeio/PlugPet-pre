@@ -376,6 +376,46 @@ pre {
 form {
   margin-top: 12px;
 }
+.context {
+  position: fixed;
+  z-index: 20;
+  width: min(218px, calc(100vw - 16px));
+  max-height: calc(100dvh - 16px);
+  overflow: auto;
+  padding: 6px;
+  background: white;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow:
+    0 8px 32px #23194626,
+    0 2px 5px #2319460c;
+  outline: none;
+}
+.context button {
+  width: 100%;
+  justify-content: flex-start;
+  font-size: 13px;
+  gap: 11px;
+}
+.context button:enabled:is(:hover, :focus-visible) {
+  background: #ede9ff;
+  color: var(--accent);
+}
+.context .danger {
+  color: #c93646;
+}
+.context hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 5px;
+}
+.context kbd {
+  margin-left: auto;
+  color: #797b90;
+  font:
+    12px "Segoe UI",
+    sans-serif;
+}
 .toast {
   position: fixed;
   bottom: 40px;

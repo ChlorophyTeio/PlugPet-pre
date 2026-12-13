@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from "vue";
+import { ref, computed, watch, nextTick, onUnmounted } from "vue";
 import {
   Bot,
   Layers,
@@ -17,6 +17,11 @@ import {
   Minus,
   Trash2,
   Copy,
+  ClipboardPaste,
+  Scissors,
+  CopyPlus,
+  ChevronsUp,
+  ChevronsDown,
   Eye,
   EyeOff,
   Lock,
@@ -142,7 +147,7 @@ function move(x: number, y: number) {
   a.value.y = clamp(y, 240 - a.value.h);
 }
 function drag(e: PointerEvent, i: number) {
-  if (panel.value) return;
+  if (panel.value || e.button !== 0) return;
   sel.value = i;
   if (a.value.locked) return;
   const el = e.currentTarget as HTMLElement;
@@ -176,17 +181,232 @@ function adjust(k: (typeof dims)[number] | "radius" | "value", ev: Event) {
   l[k] = clamp(+field.value, max[k], k === "w" || k === "h" ? 1 : 0);
   field.value = String(l[k]);
 }
+const clipboard = ref<Layer>();
+const menu = ref<{
+  left: number;
+  top: number;
+  point?: { x: number; y: number };
+}>();
+const popup = ref<HTMLElement>();
+function dismiss() {
+  menu.value = undefined;
+}
+function outside(e: Event) {
+  if (menu.value && !popup.value?.contains(e.target as Node)) dismiss();
+}
+document.addEventListener("pointerdown", outside, true);
+window.addEventListener("blur", dismiss);
+window.addEventListener("resize", dismiss);
+document.addEventListener("scroll", outside, true);
+onUnmounted(() => {
+  document.removeEventListener("pointerdown", outside, true);
+  window.removeEventListener("blur", dismiss);
+  window.removeEventListener("resize", dismiss);
+  document.removeEventListener("scroll", outside, true);
+});
+async function context(e: MouseEvent, index = -1) {
+  if (panel.value || e.shiftKey) return;
+  e.preventDefault();
+  sel.value = index;
+  const rect = (e.target as Element)
+    .closest(".canvas")
+    ?.getBoundingClientRect();
+  const point = rect
+    ? {
+        x: (e.clientX - rect.left) / zoom.value,
+        y: (e.clientY - rect.top) / zoom.value,
+      }
+    : undefined;
+  menu.value = { left: e.clientX, top: e.clientY, point };
+  await nextTick();
+  if (!menu.value || !popup.value) return;
+  menu.value.left = clamp(
+    e.clientX,
+    innerWidth - popup.value.offsetWidth - 8,
+    8,
+  );
+  menu.value.top = clamp(
+    e.clientY,
+    innerHeight - popup.value.offsetHeight - 8,
+    8,
+  );
+  popup.value.focus({ preventScroll: true });
+}
+function copyLayer(cut = false) {
+  if (!a.value || (cut && a.value.locked)) return;
+  clipboard.value = { ...a.value };
+  if (cut) remove();
+}
+function insert(layer: Layer, offset = 0, here = true) {
+  const pt = here ? menu.value?.point : undefined;
+  const x = pt ? pt.x - layer.w / 2 : layer.x + offset;
+  const y = pt ? pt.y - layer.h / 2 : layer.y + offset;
+  add({
+    ...layer,
+    x: clamp(x, 240 - layer.w),
+    y: clamp(y, 240 - layer.h),
+    locked: false,
+    hidden: false,
+  });
+}
+function duplicate() {
+  if (a.value) insert({ ...a.value, name: a.value.name + " 副本" }, 6, false);
+}
+function paste() {
+  if (clipboard.value) insert(clipboard.value, 6);
+}
+function toggle(k: "hidden" | "locked") {
+  remember();
+  a.value[k] = !a.value[k];
+}
+const menuItems = computed(() => {
+  const l = a.value,
+    full = p.value.layers.length >= 24,
+    last = p.value.layers.length - 1;
+  const pasteItem = {
+    label: "粘贴",
+    icon: ClipboardPaste,
+    hot: "Ctrl+V",
+    run: paste,
+    disabled: !clipboard.value || full,
+  };
+  if (!l)
+    return [
+      ...kinds.map((k) => ({
+        label: "添加" + names[k],
+        icon: icons[k],
+        run: () => insert(make(k)),
+        disabled: full,
+      })),
+      { ...pasteItem, divider: true },
+      {
+        label: "撤销",
+        icon: Undo2,
+        hot: "Ctrl+Z",
+        run: () => travel(),
+        disabled: !undo.value.length,
+      },
+      {
+        label: "重做",
+        icon: Redo2,
+        hot: "Ctrl+Y",
+        run: () => travel(false),
+        disabled: !redo.value.length,
+      },
+    ];
+  return [
+    {
+      label: "剪切",
+      icon: Scissors,
+      hot: "Ctrl+X",
+      run: () => copyLayer(true),
+      disabled: l.locked,
+    },
+    { label: "复制", icon: Copy, hot: "Ctrl+C", run: () => copyLayer() },
+    pasteItem,
+    {
+      label: "创建副本",
+      icon: CopyPlus,
+      hot: "Ctrl+D",
+      run: duplicate,
+      disabled: full,
+    },
+    {
+      label: "置于顶层",
+      icon: ChevronsUp,
+      divider: true,
+      run: () => reorder(last - sel.value),
+      disabled: l.locked || sel.value === last,
+    },
+    {
+      label: "上移一层",
+      icon: ChevronUp,
+      run: () => reorder(1),
+      disabled: l.locked || sel.value === last,
+    },
+    {
+      label: "下移一层",
+      icon: ChevronDown,
+      run: () => reorder(-1),
+      disabled: l.locked || sel.value === 0,
+    },
+    {
+      label: "置于底层",
+      icon: ChevronsDown,
+      run: () => reorder(-sel.value),
+      disabled: l.locked || sel.value === 0,
+    },
+    {
+      label: l.hidden ? "显示" : "隐藏",
+      icon: l.hidden ? Eye : EyeOff,
+      divider: true,
+      run: () => toggle("hidden"),
+    },
+    {
+      label: l.locked ? "解锁" : "锁定",
+      icon: l.locked ? Unlock : Lock,
+      run: () => toggle("locked"),
+    },
+    {
+      label: "删除",
+      icon: Trash2,
+      hot: "Del",
+      danger: true,
+      divider: true,
+      run: remove,
+      disabled: l.locked,
+    },
+  ];
+});
+function menuKey(e: KeyboardEvent) {
+  if (!popup.value) return;
+  if (e.key === "Tab") return dismiss();
+  if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
+  e.preventDefault();
+  const buttons = Array.from(
+    popup.value.querySelectorAll<HTMLButtonElement>("button:enabled"),
+  );
+  const i = buttons.indexOf(document.activeElement as HTMLButtonElement);
+  const n = buttons.length;
+  const dest =
+    e.key === "Home"
+      ? 0
+      : e.key === "End"
+        ? n - 1
+        : e.key === "ArrowDown"
+          ? (i + 1) % n
+          : i <= 0
+            ? n - 1
+            : i - 1;
+  buttons[dest]?.focus();
+}
 window.onkeydown = (e) => {
+  if (e.key === "Escape" && menu.value) return dismiss();
   if (e.key === "Escape") panel.value = "";
   if (
     panel.value ||
     /INPUT|SELECT|TEXTAREA/.test((e.target as HTMLElement).tagName)
   )
     return;
-  if (e.ctrlKey && e.key === "z") {
-    e.preventDefault();
-    travel(!e.shiftKey);
+  if (e.ctrlKey || e.metaKey) {
+    const shortcuts: Record<string, () => void> = {
+      z: () => travel(!e.shiftKey),
+      y: () => travel(false),
+      v: paste,
+      ...(a.value
+        ? { c: () => copyLayer(), x: () => copyLayer(true), d: duplicate }
+        : {}),
+    };
+    const action = shortcuts[e.key.toLowerCase()];
+    if (action) {
+      e.preventDefault();
+      action();
+      dismiss();
+    }
+    return;
   }
+  if (menu.value && e.key !== "Delete") return menuKey(e);
+  dismiss();
   if (!a.value || a.value.locked) return;
   if (e.key === "Delete") remove();
   if (e.key.startsWith("Arrow")) {
@@ -367,11 +587,12 @@ async function connect() {
           <SlidersHorizontal />
         </button>
       </h3>
-      <div class="list">
+      <div class="list" @contextmenu="context($event)">
         <div
           v-for="{ item, i } in stack"
           :key="i"
           class="row"
+          @contextmenu.stop="context($event, i)"
           :class="{ active: sel === i }"
           @click="sel = i"
         >
@@ -430,6 +651,7 @@ async function connect() {
       </nav>
       <div
         class="workspace"
+        @contextmenu="context($event)"
         :class="{ preview: panel === '界面预览' }"
         @pointerdown.self="sel = -1"
       >
@@ -450,6 +672,7 @@ async function connect() {
               :key="i"
               v-show="!l.hidden"
               class="layer"
+              @contextmenu.stop="context($event, i)"
               :class="{ selected: !panel && sel === i, locked: l.locked }"
               :style="{
                 left: l.x + 'px',
@@ -509,10 +732,7 @@ async function connect() {
             <button title="上移一层" @click="reorder(1)"><ChevronUp /></button
             ><button title="下移一层" @click="reorder(-1)">
               <ChevronDown /></button
-            ><button
-              title="复制"
-              @click="add({ ...a, name: a.name + ' 副本' })"
-            >
+            ><button title="创建副本" @click="duplicate">
               <Copy /></button
             ><button title="删除" @click="remove"><Trash2 /></button>
           </div>
@@ -640,6 +860,32 @@ async function connect() {
         </button>
       </template>
     </div>
+  </div>
+  <div
+    v-if="menu"
+    ref="popup"
+    class="context"
+    role="menu"
+    tabindex="-1"
+    :aria-label="a?.name || '画布'"
+    :style="{ left: menu.left + 'px', top: menu.top + 'px' }"
+    @contextmenu.prevent
+  >
+    <template v-for="entry in menuItems" :key="entry.label">
+      <hr v-if="'divider' in entry && entry.divider" />
+      <button
+        role="menuitem"
+        :disabled="'disabled' in entry && entry.disabled"
+        :class="{ danger: 'danger' in entry && entry.danger }"
+        @click="
+          entry.run();
+          dismiss();
+        "
+      >
+        <component :is="entry.icon" />{{ entry.label
+        }}<kbd v-if="'hot' in entry">{{ entry.hot }}</kbd>
+      </button>
+    </template>
   </div>
   <div v-if="notice" class="toast">{{ notice }}</div>
 </template>
