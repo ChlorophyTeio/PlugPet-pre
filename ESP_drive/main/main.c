@@ -89,6 +89,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
@@ -108,6 +109,7 @@
 #include "esp_lcd_panel_st7789.h"
 #include "esp_lcd_panel_vendor.h"
 #include "esp_log.h"
+#include "esp_attr.h"
 #include "esp_timer.h"
 #include "esp_vfs_fat.h"
 #include "sdmmc_cmd.h"
@@ -158,7 +160,7 @@ static const char *TAG = "sys";
 #define IMAGE_MEMORY_CAPS     (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
 
 /* 后台预加载分片：每次只做一小步，保证动画播放不被长时间阻塞 */
-#define ANIM_JOB_IO_CHUNK     2048   /* 每步从 SD 读取的字节数 */
+#define ANIM_JOB_IO_CHUNK     8192   /* 每步从 SD 读取的字节数 */
 #define ANIM_JOB_PREP_ROWS    8      /* 每步最近邻缩放的行数 */
 #define ANIM_JOB_PUMP_MS      4      /* 播放中每轮渲染最多占用的 ms */
 #define ANIM_JOB_PUMP_IDLE_MS 10     /* 空闲时每轮渲染最多占用的 ms */
@@ -235,6 +237,7 @@ typedef struct {
     uint16_t w;
     uint16_t h;
     uint8_t bpp;        /* 2 = RGB565，3 = RGB565 + alpha8（.espimg format=1） */
+    bool keyed;
 } img_buf_t;
 
 static int img_buf_bpp(const img_buf_t *b)
@@ -402,7 +405,7 @@ typedef struct {
     int frame;              /* 当前基础帧 */
     int mirror_mode;        /* 1..3；>= MIRROR_MODE_COUNT 表示完成 */
     int mirror_frame;
-    FILE *fp;
+    int fd;
     char path[SYS_PATH_MAX + 32];
     img_buf_t *dst;         /* 当前基础帧的目标缓冲 */
     uint8_t hdr[IMG_HEADER_SIZE];
@@ -414,7 +417,7 @@ typedef struct {
     int scale_w, scale_h, scale_y;
     size_t added;           /* 基础帧累计字节 */
     size_t mirror_added;    /* 当前镜像模式累计字节 */
-    bool room_reserved;
+    bool room_reserved, compact, startup;
 } anim_load_job_t;
 
 typedef enum {
@@ -495,6 +498,12 @@ static bool s_uart_ready;
 static lv_disp_t *s_lv_disp;
 static lv_obj_t *s_anim_img;        /* 当前动画的 lv_img 控件 */
 static bool s_ui_dirty;
+static bool s_boot_anim_pending;
+static bool s_boot_frame_pending;
+static int64_t s_boot_last_flush;
+static unsigned s_boot_frames, s_boot_max_gap_ms;
+static int64_t s_app_start_us;
+static DMA_ATTR uint8_t s_anim_read_buf[ANIM_JOB_IO_CHUNK];
 static esp_timer_handle_t s_lv_tick_timer;
 
 /* RTC（ef:1,rtc + cn:rtc,...）：每秒刷新 rtc=1 的描述型文本 */
@@ -541,13 +550,17 @@ static void ui_refresh(void);
 static void ui_debug_stats(void);
 static bool image_build_one(int i);
 static bool ui_build_one(int i);
-static void preload_always(void);
+static void preload_always(bool animations, bool other);
+static void handle_sa_fields(char *arg, bool startup);
+static void fill_frame_dsc_from(const img_buf_t *frames, int i);
+static void event_normalize_cmd(char *cmd);
 static void report_ram(bool reply);
 static const char *res_class_name(res_class_t cls);
 static void send_over(int index);
 static void queue_cmd(const sys_cmd_t *cmd);
 static void anim_job_abort(bool failed);
 static void anim_job_finish_sync(void);
+static void anim_tick(void);
 static void anim_load_pump(uint32_t budget_ms);
 static void sd_reply(const char *msg);
 static bool ui_parse_desc_file(int idx);
@@ -1152,7 +1165,23 @@ static void ui_tick_cb(void *arg)
 static void ui_flush_pending(void)
 {
     if (s_ui_dirty) {
-        lcd_draw(0, 0, LCD_H_RES, LCD_V_RES, s_lcd_fb);
+        bool sent = lcd_draw(0, 0, LCD_H_RES, LCD_V_RES, s_lcd_fb);
+        if (sent && s_boot_anim_pending && s_boot_last_flush && s_anim_active) {
+            int64_t now = esp_timer_get_time();
+            unsigned gap = (unsigned)((now - s_boot_last_flush) / 1000);
+            if (gap > s_boot_max_gap_ms) {
+                s_boot_max_gap_ms = gap;
+            }
+            s_boot_last_flush = now;
+            s_boot_frames++;
+        }
+        if (sent && s_boot_frame_pending) {
+            int64_t now = esp_timer_get_time();
+            s_boot_last_flush = now;
+            s_boot_frame_pending = false;
+            ESP_LOGI(TAG, "boot first animation frame transferred: %lld us since app_main, %lld us on device",
+                     (long long)(now - s_app_start_us), (long long)now);
+        }
         s_ui_dirty = false;
     }
 }
@@ -3413,6 +3442,7 @@ static bool anim_cache_build_mirror(anim_cache_t *c, int mode)
         dst->w = src->w;
         dst->h = src->h;
         dst->bpp = src->bpp;
+        dst->keyed = src->keyed;
         img_mirror_in_place(dst, (mode & 1) != 0, (mode & 2) != 0);
         added += bytes;
     }
@@ -3439,8 +3469,8 @@ static void anim_job_abort(bool failed)
         return;
     }
     int idx = j->idx;
-    if (j->fp != NULL) {
-        fclose(j->fp);
+    if (j->fd >= 0) {
+        close(j->fd);
     }
     free(j->scale_out);
     memset(j, 0, sizeof(*j));
@@ -3460,11 +3490,43 @@ static void anim_job_finish_frame(void)
     anim_cache_t *c = &s_anim_cache[j->idx];
     img_buf_t *b = j->dst;
 
+    // Binary transparency can use LVGL's RGB565 color key without changing TF files.
+    b->keyed = false;
+    if (j->compact && b->bpp == 3) {
+        lv_color_t key = LV_COLOR_CHROMA_KEY;
+        size_t pixels = (size_t)b->w * b->h;
+        for (size_t k = 0; k < pixels; ++k) {
+            const uint8_t *px = b->data + 3 * k;
+            uint16_t color;
+            memcpy(&color, px, sizeof(color));
+            if (px[2] && (px[2] != 255 || color == key.full)) {
+                ESP_LOGE(TAG, "anim [%d] cannot compact frame %d", j->idx, j->frame);
+                anim_job_abort(true);
+                return;
+            }
+            if (!px[2]) {
+                color = key.full;
+            }
+            memcpy(b->data + 2 * k, &color, sizeof(color));
+        }
+        uint8_t *small = realloc(b->data, pixels * 2);
+        if (!small) {
+            anim_job_abort(true);
+            return;
+        }
+        b->data = small;
+        b->cap = pixels * 2;
+        b->bpp = 2;
+        b->keyed = true;
+    }
     size_t bytes = (size_t)b->w * b->h * (size_t)img_buf_bpp(b);
     j->added += bytes;
     c->bytes += bytes;
     s_anim_cache_bytes += bytes;
 
+    if (j->startup && s_cur_anim == j->idx) {
+        fill_frame_dsc_from(c->base, j->frame);
+    }
     j->frame++;
     if (j->frame < j->count) {
         j->phase = ANIM_JOB_OPEN;
@@ -3486,7 +3548,9 @@ static void anim_job_finish_frame(void)
              (unsigned)(j->added / 1024), (unsigned)(s_anim_cache_bytes / 1024));
 
     j->phase = ANIM_JOB_MIRROR;
-    j->mirror_mode = 1;
+    /* Startup uses the base frames. Leave room for resident resources
+       and build other mirror modes on demand. */
+    j->mirror_mode = j->startup ? MIRROR_MODE_COUNT : 1;
     j->mirror_frame = 0;
     j->mirror_added = 0;
 }
@@ -3570,6 +3634,7 @@ static void anim_job_mirror_step(void)
     dst->w = src->w;
     dst->h = src->h;
     dst->bpp = src->bpp;
+    dst->keyed = src->keyed;
     img_mirror_in_place(dst, (mode & 1) != 0, (mode & 2) != 0);
 
     c->mirror_count[mode] = j->mirror_frame + 1;
@@ -3596,13 +3661,15 @@ static bool anim_job_step(void)
     switch (j->phase) {
     case ANIM_JOB_OPEN: {
         anim_frame_path(a, j->frame, j->path, sizeof(j->path));
-        j->fp = fopen(j->path, "rb");
-        if (j->fp == NULL) {
+        j->fd = open(j->path, O_RDONLY);
+        if (j->fd < 0) {
             ESP_LOGE(TAG, "preload anim [%d]: open %s failed: %s",
                      j->idx, j->path, strerror(errno));
             anim_job_abort(true);
             return false;
         }
+        /* Read large aligned blocks into internal RAM so SDMMC can use
+           multi-sector DMA instead of bouncing each sector to PSRAM. */
         j->dst = &c->base[j->frame];
         j->hdr_read = 0;
         j->phase = ANIM_JOB_HEADER;
@@ -3610,8 +3677,8 @@ static bool anim_job_step(void)
     }
 
     case ANIM_JOB_HEADER: {
-        int n = (int)fread(j->hdr + j->hdr_read, 1,
-                           sizeof(j->hdr) - (size_t)j->hdr_read, j->fp);
+        ssize_t n = read(j->fd, j->hdr + j->hdr_read,
+                         sizeof(j->hdr) - (size_t)j->hdr_read);
         if (n <= 0) {
             ESP_LOGE(TAG, "preload anim [%d]: %s header read failed",
                      j->idx, j->path);
@@ -3654,13 +3721,20 @@ static bool anim_job_step(void)
             size_t frame = (size_t)j->scale_w * j->scale_h * (size_t)j->bpp;
             size_t base_need = frame * (size_t)j->count;
             size_t total_need = base_need * MIRROR_MODE_COUNT;
-            if (total_need <= SYS_ANIM_CACHE_MAX && anim_cache_make_room(total_need, j->idx)) {
+            if (!j->startup && total_need <= SYS_ANIM_CACHE_MAX &&
+                anim_cache_make_room(total_need, j->idx)) {
                 /* 完整预留成功 */
             } else {
-                ESP_LOGW(TAG, "anim [%d]: %u B base, %u B with mirrors > cap %u B; "
-                         "load base only, mirrors best-effort",
-                         j->idx, (unsigned)base_need, (unsigned)total_need,
-                         (unsigned)SYS_ANIM_CACHE_MAX);
+                if (!j->startup) {
+                    ESP_LOGW(TAG, "anim [%d]: %u B base, %u B with mirrors (cap %u B); "
+                             "load base first",
+                             j->idx, (unsigned)base_need, (unsigned)total_need,
+                             (unsigned)SYS_ANIM_CACHE_MAX);
+                }
+                if (j->bpp == 3 && base_need > SYS_ANIM_CACHE_MAX) {
+                    j->compact = true;
+                    base_need = base_need / 3 * 2;
+                }
                 if (!anim_cache_make_room(base_need, j->idx)) {
                     anim_job_abort(true);
                     return false;
@@ -3700,21 +3774,27 @@ static bool anim_job_step(void)
     case ANIM_JOB_PIXELS: {
         img_buf_t *b = j->dst;
         size_t left = j->pixel_bytes - j->read_off;
-        size_t want = left < ANIM_JOB_IO_CHUNK ? left : ANIM_JOB_IO_CHUNK;
-        size_t n = fread(b->data + j->read_off, 1, want, j->fp);
-        if (n == 0) {
+        size_t offset = sizeof(j->hdr) + j->read_off;
+        size_t chunk = ANIM_JOB_IO_CHUNK - offset % ANIM_JOB_IO_CHUNK;
+        size_t want = left < chunk ? left : chunk;
+        /* FATFS consumes the rest of the first sector before DMA.
+           Offset the destination so the following full sectors stay aligned. */
+        uint8_t *read_buf = s_anim_read_buf + offset % ANIM_JOB_IO_CHUNK;
+        ssize_t n = read(j->fd, read_buf, want);
+        if (n <= 0) {
             ESP_LOGE(TAG, "preload anim [%d]: %s pixel read failed",
                      j->idx, j->path);
             anim_job_abort(true);
             return false;
         }
-        j->crc = img_crc32_update(j->crc, b->data + j->read_off, n);
+        j->crc = img_crc32_update(j->crc, read_buf, n);
+        memcpy(b->data + j->read_off, read_buf, n);
         j->read_off += (uint32_t)n;
         if (j->read_off < j->pixel_bytes) {
             return true;
         }
-        fclose(j->fp);
-        j->fp = NULL;
+        close(j->fd);
+        j->fd = -1;
         if (~j->crc != j->expected_crc) {
             ESP_LOGE(TAG, "preload anim [%d]: %s CRC mismatch", j->idx, j->path);
             anim_job_abort(true);
@@ -3796,6 +3876,9 @@ static bool anim_job_step(void)
 static void anim_job_finish_sync(void)
 {
     while (s_anim_job.active) {
+        if (s_boot_anim_pending && s_anim_job.idx != s_cur_anim) {
+            anim_tick();
+        }
         if (!anim_job_step()) {
             break;
         }
@@ -3863,6 +3946,7 @@ static bool anim_job_begin(int idx)
     c->last_use_ms = anim_now_ms();
 
     memset(&s_anim_job, 0, sizeof(s_anim_job));
+    s_anim_job.fd = -1;
     s_anim_job.active = true;
     s_anim_job.phase = ANIM_JOB_OPEN;
     s_anim_job.idx = idx;
@@ -3909,7 +3993,8 @@ static void fill_frame_dsc_from(const img_buf_t *frames, int i)
 {
     const img_buf_t *b = &frames[i];
     int bpp = img_buf_bpp(b);
-    s_frame_dsc[i].header.cf = bpp == 3 ? LV_IMG_CF_TRUE_COLOR_ALPHA
+    s_frame_dsc[i].header.cf = b->keyed ? LV_IMG_CF_TRUE_COLOR_CHROMA_KEYED
+                                        : bpp == 3 ? LV_IMG_CF_TRUE_COLOR_ALPHA
                                         : LV_IMG_CF_TRUE_COLOR;
     s_frame_dsc[i].header.always_zero = 0;
     s_frame_dsc[i].header.reserved = 0;
@@ -3930,7 +4015,7 @@ static void send_over(int index)
     event_on_back(index);
 }
 
-static void anim_start(const sys_cmd_t *cmd)
+static void anim_start(const sys_cmd_t *cmd, bool startup)
 {
     int idx = cmd->index;
     if (!s_cfg.loaded || idx < 0 || idx >= SYS_MAX_ANIMS ||
@@ -3948,7 +4033,20 @@ static void anim_start(const sys_cmd_t *cmd)
     }
 
     bool was_cached = s_anim_cache[idx].valid;
-    anim_cache_t *c = anim_cache_ensure(idx);
+    int mode = (cmd->mirror_x ? 1 : 0) | (cmd->mirror_y ? 2 : 0);
+    anim_cache_t *c = &s_anim_cache[idx];
+    bool progressive = startup && mode == 0 && anim_job_begin(idx);
+    if (progressive) {
+        s_anim_job.startup = true;
+        while (s_anim_job.active && s_anim_job.frame == 0) {
+            anim_job_step();
+        }
+        if (!s_anim_job.active) {
+            c = NULL;
+        }
+    } else {
+        c = anim_cache_ensure(idx);
+    }
     if (c == NULL && !was_cached && s_cur_anim >= 0 && s_cur_anim != idx &&
         !s_anim_cache[s_cur_anim].pinned) {
         /* 大动画（3B/px）切换时旧缓存可能占满预算且被“正在播放”保护：
@@ -3968,7 +4066,6 @@ static void anim_start(const sys_cmd_t *cmd)
         return;
     }
     int count = c->count;
-    int mode = (cmd->mirror_x ? 1 : 0) | (cmd->mirror_y ? 2 : 0);
     const img_buf_t *active = c->base;
 
     if (mode != 0) {
@@ -3988,13 +4085,14 @@ static void anim_start(const sys_cmd_t *cmd)
         }
     }
 
-    for (int i = 0; i < count; i++) {
+    int ready = progressive ? s_anim_job.frame : count;
+    for (int i = 0; i < ready; i++) {
         fill_frame_dsc_from(active, i);
     }
 
     s_anim_frame_count = count;
     s_cur_anim = idx;
-    s_cur_frame = count > 1 ? 1 : 0;
+    s_cur_frame = 0;
     s_anim_active = true;
     s_anim_interval_ms = a->interval_ms;
     s_play_times = cmd->times;
@@ -4033,8 +4131,16 @@ static void anim_start(const sys_cmd_t *cmd)
     lv_img_set_src(s_anim_img, &s_frame_dsc[0]);
     lv_obj_set_pos(s_anim_img, x, y);
     lv_obj_clear_flag(s_anim_img, LV_OBJ_FLAG_HIDDEN);
+    if (startup) {
+        s_boot_frame_pending = x < LCD_H_RES && y < LCD_V_RES &&
+                               x > -fw && y > -fh;
+        lv_refr_now(s_lv_disp);
+        ui_flush_pending();
+        s_boot_frame_pending = false;
+    } else {
+        ui_refresh();
+    }
     s_next_tick = xTaskGetTickCount() + pdMS_TO_TICKS(a->interval_ms);
-    ui_refresh();
 
     ESP_LOGI(TAG, "play [%d] %s at (%d,%d): %d ms/frame, times=%d, stop=%d, clean=%d, "
              "back=%d, cache=%s%s mirror=%s",
@@ -4060,6 +4166,11 @@ static void anim_tick(void)
 
     anim_cfg_t *a = &s_cfg.anims[s_cur_anim];
     int next = s_cur_frame + 1;
+    if (s_anim_job.active && s_anim_job.startup && s_anim_job.idx == s_cur_anim) {
+        if (next < s_anim_frame_count && next >= s_anim_job.frame) {
+            return;  /* Keep the last complete image while the next frame loads. */
+        }
+    }
     if (next >= s_anim_frame_count) {
         s_play_cycles++;
         bool completed = (s_play_times > 0 &&
@@ -4128,13 +4239,16 @@ static const char *res_class_name(res_class_t cls)
 }
 
 /* [always] 的资源：初始化即加载并 pin，ul 不可卸载 */
-static void preload_always(void)
+static void preload_always(bool animations, bool other)
 {
     if (!s_cfg.loaded) {
         return;
     }
     for (int i = 0; i < s_cfg.always_count; i++) {
         const always_item_t *it = &s_cfg.always[i];
+        if (it->cls == RES_CLASS_ANIM ? !animations : !other) {
+            continue;
+        }
         switch (it->cls) {
         case RES_CLASS_ANIM: {
             if (!s_cfg.anims[it->num].valid) {
@@ -4585,6 +4699,7 @@ static bool sd_update_commit(const char *path, const char *rel)
 
 static bool system_reload(void)
 {
+    s_boot_anim_pending = false;
     anim_job_abort(false);
     anim_stop_playing(true);
     s_cur_anim = -1;
@@ -4623,13 +4738,25 @@ static bool system_reload(void)
 
     memset(s_btn_state, 0, sizeof(s_btn_state));
     ui_build_from_config();
-    preload_always();
+    /* Run once after the first successful load, including a delayed mount. */
+    static bool startup_done;
+    const event_cfg_t *boot = &s_cfg.events[EVT_UPSD];
+    if (!startup_done && boot->count == 1) {
+        char action[EVT_ACTION_LEN];
+        snprintf(action, sizeof(action), "%s", boot->actions[0]);
+        event_normalize_cmd(action);
+        if (ascii_ieq_n(action, "sa:", 3) && isdigit((unsigned char)action[3])) {
+            startup_done = true;
+            preload_always(false, true);
+            handle_sa_fields(action + 3, true);
+            s_boot_anim_pending = true;
+            return true;
+        }
+    }
+    preload_always(true, true);
     lv_fs_selftest();
     ui_debug_stats();
     print_config_list();
-    /* Run once after the first successful load, including a delayed mount.
-       A startup action may itself request sr, so mark it before dispatch. */
-    static bool startup_done;
     if (!startup_done) {
         startup_done = true;
         event_apply(EVT_UPSD);
@@ -4761,6 +4888,9 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
         break;
 
     case SYS_CMD_STOP:
+        if (s_anim_job.active && s_anim_job.startup && s_anim_job.idx == s_cur_anim) {
+            anim_job_abort(false);
+        }
         if (s_cur_anim >= 0 && s_cur_anim < SYS_MAX_ANIMS &&
             s_anim_cache[s_cur_anim].valid) {
             int idx = s_cur_anim;
@@ -4784,7 +4914,7 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
         break;
 
     case SYS_CMD_PLAY:
-        anim_start(cmd);
+        anim_start(cmd, false);
         break;
 
     case SYS_CMD_PRELOAD:
@@ -4866,6 +4996,14 @@ static void render_task(void *arg)
     system_reload();
 
     while (true) {
+        if (s_boot_anim_pending && !s_anim_job.active) {
+            preload_always(true, false);
+            s_boot_anim_pending = false;
+            ESP_LOGI(TAG, "boot loading: %u subsequent transfers, max gap %u ms",
+                     s_boot_frames, s_boot_max_gap_ms);
+            lv_fs_selftest();
+            ui_debug_stats();
+        }
         if (s_cmd_queue != NULL) {
             sys_cmd_t cmd;
             while (xQueueReceive(s_cmd_queue, &cmd, 0) == pdTRUE) {
@@ -5174,7 +5312,7 @@ static void print_help(void)
     printf("------------------------\n\n");
 }
 
-static void handle_sa_fields(char *arg)
+static void handle_sa_fields(char *arg, bool startup)
 {
     char *f[8];
     int nf = 0;
@@ -5277,7 +5415,11 @@ static void handle_sa_fields(char *arg)
         cmd.stop_frame = -1;
     }
 
-    queue_cmd(&cmd);
+    if (startup) {
+        anim_start(&cmd, true);
+    } else {
+        queue_cmd(&cmd);
+    }
     ESP_LOGI(TAG, "cmd: sa:%ld x=%d y=%d m=%s%s times=%d stop=%d clean=%d back=%d",
              idx, cmd.x, cmd.y,
              cmd.mirror_x ? "x" : "", cmd.mirror_y ? "y" : "",
@@ -5599,7 +5741,7 @@ static void handle_line(char *line)
         print_help();
         return;
     }
-    handle_sa_fields(arg);
+    handle_sa_fields(arg, false);
 }
 
 /* ======================== 用户事件 [event]（U/D/B/O） ======================== */
@@ -6055,6 +6197,7 @@ static void input_task(void *arg)
 
 void app_main(void)
 {
+    s_app_start_us = esp_timer_get_time();
     setvbuf(stdout, NULL, _IONBF, 0);
     img_crc32_init();
 
