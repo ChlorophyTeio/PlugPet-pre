@@ -4605,6 +4605,7 @@ static void sd_reply(const char *msg)
     if (s_uart_ready) {
         uart_write_bytes(UART_INPUT_PORT, msg, strlen(msg));
     }
+    if (!strncmp(msg, "cfg:file,", 9)) return;  /* Never echo configuration bytes into logs. */
     size_t n = strlen(msg);
     if (n > 0 && msg[n - 1] == '\n') {
         n--;
@@ -4794,6 +4795,7 @@ static bool system_reload(void)
 
 /* Only the render task owns this transfer and changes the active config. */
 static uint8_t *cfg_text;
+static bool cfg_reading;
 static unsigned cfg_size, cfg_used, cfg_crc;
 static TickType_t cfg_activity;
 
@@ -4801,6 +4803,7 @@ static void cfg_finish(const char *reply)
 {
     free(cfg_text);
     cfg_text = NULL;
+    cfg_reading = false;
     if (reply) sd_reply(reply);
 }
 
@@ -4833,10 +4836,60 @@ static int cfg_digit(char c)
     return -1;
 }
 
+/* Snapshot the active resource file once. Read sessions cannot commit writes. */
+static void cfg_read_chunk(unsigned offset)
+{
+    if (!offset) {
+        if (cfg_text && !cfg_reading) {
+            sd_reply("cfg:err,busy\n");
+            return;
+        }
+        cfg_finish(NULL);
+        FILE *fp = s_sd_mounted ? fopen(CFG_PATH, "rb") : NULL;
+        if (!fp) {
+            sd_reply("cfg:err,open\n");
+            return;
+        }
+        cfg_text = malloc(65537);
+        cfg_size = cfg_text ? fread(cfg_text, 1, 65537, fp) : 0;
+        bool failed = ferror(fp);
+        fclose(fp);
+        if (failed || !cfg_size || cfg_size > 65536 || memchr(cfg_text, 0, cfg_size)) {
+            cfg_finish("cfg:err,read\n");
+            return;
+        }
+        cfg_crc = img_crc32(cfg_text, cfg_size);
+        cfg_used = 0;
+        cfg_reading = true;
+    }
+    if (!cfg_reading || offset != cfg_used) {
+        sd_reply("cfg:err,offset\n");
+        return;
+    }
+    char reply[240];
+    int n = snprintf(reply, sizeof(reply), "cfg:file,%u,%08x,%u,", cfg_size, cfg_crc, offset);
+    const char *hex = "0123456789abcdef";
+    while (cfg_used < cfg_size && cfg_used - offset < 96) {
+        uint8_t c = cfg_text[cfg_used++];
+        reply[n++] = hex[c >> 4];
+        reply[n++] = hex[c & 15];
+    }
+    reply[n++] = '\n';
+    reply[n] = 0;
+    cfg_activity = xTaskGetTickCount();
+    if (cfg_used == cfg_size) cfg_finish(NULL);
+    sd_reply(reply);
+}
+
 static void cfg_command(const char *line)
 {
     unsigned size, crc;
     char extra;
+    unsigned read_offset;
+    if (sscanf(line, "cfg:read,%u%c", &read_offset, &extra) == 1) {
+        cfg_read_chunk(read_offset);
+        return;
+    }
     if (sscanf(line, "cfg:begin,%u,%8x%c", &size, &crc, &extra) == 2) {
         cfg_finish(NULL);
         if (!s_sd_mounted || !s_sd_card) {
@@ -4850,7 +4903,7 @@ static void cfg_command(const char *line)
         cfg_size = size;
         cfg_crc = crc;
         cfg_used = 0;
-    } else if (!cfg_text) {
+    } else if (!cfg_text || cfg_reading) {
         sd_reply("cfg:err,session\n");
         return;
     } else if (!strcmp(line, "cfg:end")) {
@@ -5340,7 +5393,7 @@ static void print_help(void)
     printf("pl:anim,<n> | pl:img,<n> | pl:ui,<n>       preload resource\n");
     printf("ul:anim,<n> | ul:img,<n> | ul:ui,<n> | ul:all   unload (incl. ml)\n");
     printf("cn:ram -> bk:ram,<pct> | cn:esp -> bk:esp | cn:touch -> touch readings\n");
-    printf("cfg:begin,<size>,<crc32> | cfg:data,<offset>,<hex> | cfg:end (TF config.txt only)\n");
+    printf("cfg:read,<offset> | cfg:begin,<size>,<crc32> | cfg:data,<offset>,<hex> | cfg:end (TF config.txt only)\n");
     printf("su:<idx>[,<lv>] show UI (lv 0=below anim / 1=above)\n");
     printf("ef:1,rtc / ef:0,rtc RTC refresh\n");
     printf("cn:rtc,<y>,<m>,<d>,<h>,<mi>[,<s>] set RTC time\n");

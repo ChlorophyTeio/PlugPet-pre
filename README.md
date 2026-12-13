@@ -143,6 +143,8 @@ pio device monitor -e esp32s3_n16r8 --port COM7 --echo --eol LF
 
 ### 4. 打开 Windows 上位机
 
+**换电脑恢复配置**：先连接 ESP32，在「设备」或「触摸事件」点击「读取设备配置」。没有本地工作区时可直接从「设备」进入。校验通过后确认替换，程序会备份已有文件到 `sdcard/config.txt.*.bak` 并重新加载。未保存的编辑会丢失，请提前保存。只读取设备当前挂载的 `config.txt`（最多 64 KiB），不会写卡。预览用的图片、动画帧、字体及独立界面文件请另从 TF 卡复制。需要支持 `cfg:read` 的固件，旧版可用读卡器将卡根目录的配置复制回本地。
+
 **只改触摸事件、开机动作或播放参数时**，保存后点击「设备 → 发送配置」，通过 UART 更新 TF 卡上的 `config.txt`。需要支持 [配置传输协议](ESP_drive/README.md#更新-tf-卡配置) 的固件。新增素材仍需复制到卡上。
 
 1. 打开 [PC_Assistant.exe](release/PC_Assistant.exe)，进入 **工作区 → 加载配置**。应用使用同级的 `sdcard/` 和 `PC_Monitor/`，使用发布包时请保留这两个目录。

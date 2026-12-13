@@ -276,6 +276,7 @@ static ui_widget_t *g_event_filters[5];
 static ui_widget_t *g_event_counts[ESPCFG_EVENT_COUNT];
 static int g_event_filter;
 static ui_widget_t *g_event_transfer;
+static void on_read_config(ui_widget_t *, ui_event_t *, void *);
 static void on_event_send(ui_widget_t *, ui_event_t *, void *);
 static void on_event_test(ui_widget_t *, ui_event_t *, void *);
 static ui_widget_t *ed_button(const char *, ui_event_handler_t, void *, int);
@@ -6188,7 +6189,7 @@ static void on_open_workspace(ui_widget_t *w, ui_event_t *e, void *arg)
 
 /* ---------------- 加载/重置 ---------------- */
 
-static void do_load(void)
+static bool do_load(void)
 {
         char msg[1024];
 
@@ -6196,7 +6197,7 @@ static void do_load(void)
                 g_load_attempted = true;
                 ui_text_set_content(g_load_status, msg);
                 set_paint(g_load_status, "fg-error");
-                return;
+                return false;
         }
         g_ready = true;
         complete_workspace_load(msg);
@@ -6211,6 +6212,7 @@ static void do_load(void)
         refresh_ui_list();
         g_event_sel = -1;
         refresh_event_list();
+        return true;
 }
 
 static void on_load_click(ui_widget_t *w, ui_event_t *e, void *arg)
@@ -7044,6 +7046,9 @@ static void build_event_page(ui_widget_t *page)
                 st(reload, "padding", "0 12px");
                 st(reload, "margin-left", "8px");
                 ui_widget_append(bar, reload);
+                ui_widget_t *read_cfg = ed_button("读取设备配置", on_read_config, NULL, 0);
+                st(read_cfg, "margin-left", "8px");
+                ui_widget_append(bar, read_cfg);
                 ui_widget_t *save = ed_button("保存到本地", on_event_save, NULL, 0);
                 st(save, "padding", "0 12px");
                 st(save, "margin-left", "8px");
@@ -9054,7 +9059,8 @@ static void device_record(const char *prefix, const char *text)
 
 static unsigned cfg_length, cfg_sent;
 static ULONGLONG cfg_deadline;
-static bool cfg_wait_commit;
+static bool cfg_wait_commit, cfg_download, cfg_received;
+static unsigned cfg_expected_crc;
 
 static void cfg_status(const char *status)
 {
@@ -9066,6 +9072,7 @@ static void cfg_complete(const char *status)
 {
         free(cfg_bytes);
         cfg_bytes = NULL;
+        cfg_download = cfg_received = false;
         checking_config = false;
         cfg_status(status);
 }
@@ -9074,6 +9081,124 @@ static void cfg_send(const char *line)
 {
         cfg_deadline = GetTickCount64() + (cfg_wait_commit ? 20000 : 5000);
         if (!esp_link_send_line(line)) cfg_complete("配置发送失败，请检查连接后重试。");
+}
+
+static unsigned cfg_checksum(void)
+{
+        unsigned crc = 0xffffffffu;
+        for (unsigned i = 0; i < cfg_length; ++i) {
+                crc ^= cfg_bytes[i];
+                for (int bit = 0; bit < 8; ++bit)
+                        crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
+        }
+        return ~crc;
+}
+
+static void on_read_config(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        (void)w; (void)e; (void)arg;
+        if (cfg_bytes) return;
+        if (g_event_play_mode || query_deadline || resource_sync_active()) {
+                cfg_status("请停止模拟并等待其他传输完成。");
+                return;
+        }
+        if (!device_connect(g_active_page == PAGE_RES ? g_event_transfer : g_device_status)) return;
+        cfg_bytes = malloc(65537);
+        if (!cfg_bytes) {
+                cfg_status("配置接收内存不足。");
+                return;
+        }
+        cfg_length = cfg_sent = 0;
+        cfg_download = true;
+        cfg_wait_commit = false;
+        cfg_status("正在读取 ESP32 配置…");
+        cfg_send("cfg:read,0");
+}
+
+static void cfg_receive_file(const char *line)
+{
+        unsigned size, crc, offset;
+        int pos = 0;
+        if (!strcmp(line, "cfg:err,session")) {
+                cfg_complete("请先更新支持 cfg:read 的 ESP32 固件。");
+                return;
+        }
+        if (!strncmp(line, "cfg:err,", 8)) {
+                cfg_complete("设备无法读取配置，请检查存储和 config.txt。");
+                return;
+        }
+        if (sscanf(line, "cfg:file,%5u,%8x,%5u,%n", &size, &crc, &offset, &pos) != 3 ||
+            !pos || !size || size > 65536 || offset != cfg_sent || offset >= size ||
+            (offset && (size != cfg_length || crc != cfg_expected_crc))) goto invalid;
+        cfg_length = size;
+        cfg_expected_crc = crc;
+        const char *data = line + pos;
+        size_t len = strlen(data);
+        if (!len || len % 2 || len > 192 || len / 2 > size - offset) goto invalid;
+        const char *hex = "0123456789abcdef";
+        for (size_t i = 0; i < len; i += 2) {
+                const char *hi = strchr(hex, data[i]), *lo = strchr(hex, data[i+1]);
+                if (!hi || !lo) goto invalid;
+                unsigned byte = (unsigned)((hi - hex) * 16 + (lo - hex));
+                if (!byte) goto invalid;
+                cfg_bytes[cfg_sent++] = (unsigned char)byte;
+        }
+        if (cfg_sent == size) {
+                if (cfg_checksum() != crc) goto invalid;
+                cfg_bytes[size] = 0;
+                cfg_received = true;
+        } else {
+                char msg[80];
+                snprintf(msg, sizeof(msg), "正在读取 ESP32 配置 · %u%%", cfg_sent * 100 / size);
+                cfg_status(msg);
+                snprintf(msg, sizeof(msg), "cfg:read,%u", cfg_sent);
+                cfg_send(msg);
+        }
+        return;
+invalid:
+        cfg_complete("接收数据不完整或校验失败，本地配置未修改。");
+}
+
+static void cfg_restore_local(void)
+{
+        wchar_t path[MAX_PATH], temp[MAX_PATH], backup[MAX_PATH];
+        cfg_received = false;
+        if (g_ed_open || g_event_play_mode || resource_sync_active()) {
+                cfg_complete("请关闭编辑器、停止模拟和同步后重新读取。");
+                return;
+        }
+        if (MessageBoxW(app_window_hwnd(),
+            L"设备配置校验通过。要替换本地 sdcard\\config.txt 并重新加载吗？\n"
+            L"原文件会备份为 config.txt.*.bak，未保存的编辑将丢失。\n"
+            L"不会修改设备。图片和动画帧仍需从 TF 卡复制。",
+            L"读取 ESP32 配置", MB_OKCANCEL | MB_DEFBUTTON2 | MB_ICONQUESTION) != IDOK) {
+                cfg_complete("已取消，本地配置未修改。");
+                return;
+        }
+        if (wcslen(g_sdcard) + 40 >= MAX_PATH ||
+            (!CreateDirectoryW(g_sdcard, NULL) && GetLastError() != ERROR_ALREADY_EXISTS)) {
+                cfg_complete("无法创建工作区，请检查目录权限和路径长度。");
+                return;
+        }
+        path_join(path, MAX_PATH, g_sdcard, L"config.txt");
+        swprintf(backup, MAX_PATH, L"%ls.%llu.bak", path, (unsigned long long)GetTickCount64());
+        if (!CopyFileW(path, backup, TRUE) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+                cfg_complete("备份失败，本地配置未修改。");
+                return;
+        }
+        FILE *fp = config_open_temp(path, temp);
+        if (!fp || fwrite(cfg_bytes, 1, cfg_length, fp) != cfg_length) {
+                if (fp) { fclose(fp); DeleteFileW(temp); }
+                cfg_complete("写入临时文件失败，本地配置未修改。");
+                return;
+        }
+        if (!config_replace(fp, temp, path)) {
+                cfg_complete("无法替换本地配置，请检查文件权限。");
+                return;
+        }
+        g_ed_initialized = false;
+        memset(remote_anim, 0, sizeof(remote_anim));
+        cfg_complete(do_load() ? "配置已恢复。预览素材需从 TF 卡复制。" : "配置已写入，但加载失败，请检查工作区。");
 }
 
 static void cfg_response(const char *line)
@@ -9203,6 +9328,10 @@ static void device_received(const char *line)
 {
         inventory_line(line);
         if (cfg_bytes && !checking_config && !strncmp(line, "cfg:", 4)) {
+                if (cfg_download) {
+                        if (!cfg_received) cfg_receive_file(line);
+                        return;
+                }
                 cfg_response(line);
                 if (!strncmp(line, "cfg:ack,", 8)) return;
         }
@@ -9318,13 +9447,7 @@ static void on_send_config(ui_widget_t *w, ui_event_t *e, void *arg)
                 cfg_complete("读取配置失败，请确认文件非空且不超过 64 KiB。");
                 return;
         }
-        unsigned crc = 0xffffffffu;
-        for (unsigned i = 0; i < cfg_length; ++i) {
-                crc ^= cfg_bytes[i];
-                for (int bit = 0; bit < 8; ++bit)
-                        crc = (crc >> 1) ^ ((crc & 1) ? 0xedb88320u : 0);
-        }
-        snprintf(cfg_header, sizeof(cfg_header), "cfg:begin,%u,%08x", cfg_length, ~crc);
+        snprintf(cfg_header, sizeof(cfg_header), "cfg:begin,%u,%08x", cfg_length, cfg_checksum());
         cfg_sent = 0;
         cfg_wait_commit = false;
         listing = false;
@@ -9395,9 +9518,10 @@ static void device_frame(void)
                 listing = false;
                 if (g_ed_open) ui_text_set_content(g_ed_status, "设备动画查询超时，请重试。");
         }
+        if (cfg_received) cfg_restore_local();
         if (!g_device_log && !cfg_bytes && !query_deadline) return;
         if (cfg_bytes && (!esp_link_is_open() || GetTickCount64() >= cfg_deadline))
-                cfg_complete("配置更新未获确认，请检查连接和固件是否支持发送配置。");
+                cfg_complete(cfg_download ? "读取超时，请检查连接和固件是否支持 cfg:read。" : "配置更新未获确认，请检查连接和固件是否支持发送配置。");
         if (resource_sync_active()) {
                 int outcome = resource_sync_poll(device_sync_line);
                 if (outcome) {
@@ -9467,6 +9591,9 @@ static void build_device_page(ui_widget_t *page)
         st(row, "margin-top", "10px");
         ui_widget_append(card, row);
         ui_widget_append(row, make_action_button("打开资源目录", on_open_workspace, NULL, NULL));
+        button = make_action_button("读取设备配置", on_read_config, NULL, NULL);
+        st(button, "margin-left", "8px");
+        ui_widget_append(row, button);
         button = make_action_button_ex("发送配置", "fill-primary", "fill-primary-hover",
                                        "fill-primary-press", "fg-primary", on_send_config, NULL, NULL);
         st(button, "margin-left", "8px");
