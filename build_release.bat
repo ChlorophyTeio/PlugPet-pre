@@ -53,6 +53,11 @@ if not "%ERRORLEVEL%"=="0" goto fail
 set "STEP=Publish PC_Assistant"
 call :copy_file "%ROOT%\PC_Assistant\release\PC_Assistant.exe" "%OUT%\PC_Assistant.exe"
 if not "%ERRORLEVEL%"=="0" goto fail
+set "STEP=Publish WebUI"
+call :copy_file "%ROOT%\PC_Assistant_WebUI\PC_Assistant.html" "%OUT%\PC_Assistant.html"
+if not "%ERRORLEVEL%"=="0" goto fail
+call :seed "%ROOT%\release\Start_WebUI.bat" "%OUT%\Start_WebUI.bat"
+if not "%ERRORLEVEL%"=="0" goto fail
 set "STEP=Seed release resources"
 call :seed "%ROOT%\release\README.md" "%OUT%\README.md"
 if not "%ERRORLEVEL%"=="0" goto fail

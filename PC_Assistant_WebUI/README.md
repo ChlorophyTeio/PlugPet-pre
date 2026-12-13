@@ -4,6 +4,8 @@
 
 ## 使用首版
 
+在 Windows 发布包中双击 [Start_WebUI.bat](../release/Start_WebUI.bat)，脚本使用 Windows PowerShell 启动本机服务，自动打开 http://127.0.0.1:8765/ 。关闭命令窗口即可停止服务。修改 BAT 顶部的 `set "WEBUI_PORT=8765"` 后重启即可更换端口。不同端口的浏览器草稿不互通，建议先保存工程。服务只提供同目录的 PC_Assistant.html。npm run build 会同步更新发布目录的 HTML。
+
 直接用桌面 Chrome 或 Edge 打开 [PC_Assistant.html](PC_Assistant.html)，无需安装 Node 或访问外网。示例是可编辑的桌宠时钟。点击图层或画布选中组件，拖动或按方向键移动，Shift 加方向键移动 10 像素。点空白调整底色。浏览器草稿只保留最近一份，换电脑或替换 HTML 前请用「保存工程」下载 .pproj，重开时点「打开」。
 
 「导出」生成 TF 卡资源 ZIP。建议先选择 TF 卡原有 UTF-8 config.txt，再指定空闲编号（0 至 7）。原配置内容保留在新文件开头，程序会追加界面索引。未提供配置时只生成独立示例。每个界面最多 24 层，隐藏图层不导出。解压到空目录，核对 config.txt 和 ui/webN.txt，备份卡上文件后再合并。导入的卡配置只用于本次导出，不随工程保存。手工检查卡上是否有同名未索引文件。
