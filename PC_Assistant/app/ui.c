@@ -1609,7 +1609,10 @@ static void on_frame(uint64_t timestamp, void *data)
         static uint64_t last_serial_check;
         if (timestamp - last_serial_check >= 1000) {
                 last_serial_check = timestamp;
-                if (!esp_link_check()) {
+                static int last_shared;
+                int shared = esp_link_shared();
+                if (!esp_link_check() || shared != last_shared) {
+                        last_shared = shared;
                         mon_update_conn_ui();
                 }
         }
@@ -8949,7 +8952,7 @@ static void mon_update_conn_ui(void)
         if (g_mon_conn_status) {
                 char buf[128];
                 if (esp_link_is_open()) {
-                        snprintf(buf, sizeof(buf), "已连接 %s", port);
+                        snprintf(buf, sizeof(buf), "已连接 %s%s", port, esp_link_shared() ? " · 与 Monitor 共享" : "");
                 } else {
                         strcpy(buf, "未连接");
                 }
@@ -8961,7 +8964,7 @@ static void mon_update_conn_ui(void)
                 if (resource_sync_active()) {
                         snprintf(detail, sizeof(detail), "正在同步");
                 } else if (esp_link_is_open()) {
-                        snprintf(detail, sizeof(detail), "已连接 %s", port);
+                        snprintf(detail, sizeof(detail), "已连接 %s%s", port, esp_link_shared() ? " · 与 Monitor 共享" : "");
                 } else {
                         snprintf(detail, sizeof(detail), "未连接");
                 }

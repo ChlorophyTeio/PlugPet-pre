@@ -1422,7 +1422,7 @@ uint32_t min_tick_locked()
     for (int i = 0; i < s_loaded_count; i++) {
         const LoadedPlugin &lp = s_loaded[i];
         bool active = (lp.category == CAT_M) || lp.enabled;
-        if (active && lp.tick_ms > 0) {
+        if (active && lp.tick_ms > 0 && lp.api && lp.api->on_tick) {
             if (m == 0 || lp.tick_ms < m) {
                 m = lp.tick_ms;
             }

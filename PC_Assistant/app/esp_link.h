@@ -28,6 +28,7 @@ int esp_link_connect_auto(const wchar_t *preferred, char *msg,
 void esp_link_close(void);
 
 int esp_link_is_open(void);
+int esp_link_shared(void);
 
 /* 当前串口名（未连接时返回空串）。 */
 const wchar_t *esp_link_port(void);

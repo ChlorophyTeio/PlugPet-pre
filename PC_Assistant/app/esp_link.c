@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define PP_ROLE 0
+#include "../../shared/serial_bus.h"
+
 static HANDLE s_port = INVALID_HANDLE_VALUE;
 static wchar_t s_port_name[64];
 static char s_rx[4096];
@@ -26,6 +29,18 @@ static void rx_clear(void)
         s_rx_len = 0;
 }
 
+int esp_link_shared(void)
+{
+        if (!pp_bus.history) return 0;
+        DWORD pid = pp_bus.history->peer[1].pid;
+        if (!pid) return 0;
+        HANDLE peer = OpenProcess(SYNCHRONIZE, FALSE, pid);
+        if (!peer) return 0;
+        DWORD state = WaitForSingleObject(peer, 0);
+        CloseHandle(peer);
+        return state == WAIT_TIMEOUT;
+}
+
 int esp_link_is_open(void)
 {
         return s_port != INVALID_HANDLE_VALUE;
@@ -40,8 +55,7 @@ int esp_link_send_line(const char *line)
 {
         char buf[1024];
         size_t len;
-        DWORD written;
-        size_t off = 0;
+
 
         if (!esp_link_is_open() || line == NULL) {
                 return 0;
@@ -54,17 +68,7 @@ int esp_link_send_line(const char *line)
         if (len == 0 || buf[len - 1] != '\n') {
                 buf[len++] = '\n';
         }
-        while (off < len) {
-                if (!WriteFile(s_port, buf + off, (DWORD)(len - off), &written,
-                               NULL)) {
-                        return 0;
-                }
-                if (written == 0) {
-                        return 0;
-                }
-                off += written;
-        }
-        return 1;
+        return pp_write(s_port, buf, (DWORD)len);
 }
 
 static void rx_push(const char *data, DWORD n)
@@ -190,21 +194,12 @@ int esp_link_read_line(char *buf, size_t cap, int timeout_ms)
                         return 0;
                 }
                 if (timeout_ms == 0) {
-                        COMSTAT status;
-                        DWORD errors;
-
-                        if (polled++ || !ClearCommError(s_port, &errors, &status) ||
-                            !status.cbInQue) {
-                                return 0;
-                        }
-                        if (status.cbInQue < limit) {
-                                limit = status.cbInQue;
-                        }
+                        if (polled++) return 0;
                 } else if (timeout_ms > 0 &&
                            GetTickCount64() - start >= (ULONGLONG)timeout_ms) {
                         return 0;
                 }
-                if (ReadFile(s_port, tmp, limit, &n, NULL) && n) {
+                if (pp_read(s_port, tmp, limit, &n) && n) {
                         rx_push(tmp, n);
                 } else if (timeout_ms != 0) {
                         Sleep(5);
@@ -215,8 +210,7 @@ int esp_link_read_line(char *buf, size_t cap, int timeout_ms)
 int esp_link_open(const wchar_t *port, char *err, size_t err_cap)
 {
         wchar_t path[128];
-        DCB dcb;
-        COMMTIMEOUTS to;
+
 
         if (err && err_cap) {
                 err[0] = '\0';
@@ -235,8 +229,7 @@ int esp_link_open(const wchar_t *port, char *err, size_t err_cap)
         }
         path[127] = L'\0';
 
-        s_port = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, 0, NULL,
-                             OPEN_EXISTING, 0, NULL);
+        s_port = pp_open(path);
         if (s_port == INVALID_HANDLE_VALUE) {
                 if (err) {
                         snprintf(err, err_cap, "无法打开 %ls（error %lu）", port,
@@ -244,42 +237,6 @@ int esp_link_open(const wchar_t *port, char *err, size_t err_cap)
                 }
                 return 0;
         }
-        SetupComm(s_port, 16384, 16384);
-
-        memset(&dcb, 0, sizeof(dcb));
-        dcb.DCBlength = sizeof(dcb);
-        if (!GetCommState(s_port, &dcb)) {
-                if (err) snprintf(err, err_cap, "GetCommState 失败");
-                esp_link_close();
-                return 0;
-        }
-        dcb.BaudRate = CBR_115200;
-        dcb.ByteSize = 8;
-        dcb.Parity = NOPARITY;
-        dcb.StopBits = ONESTOPBIT;
-        dcb.fBinary = TRUE;
-        dcb.fParity = FALSE;
-        dcb.fOutxCtsFlow = FALSE;
-        dcb.fOutxDsrFlow = FALSE;
-        dcb.fDtrControl = DTR_CONTROL_DISABLE;
-        dcb.fDsrSensitivity = FALSE;
-        dcb.fRtsControl = RTS_CONTROL_DISABLE;
-        dcb.fOutX = FALSE;
-        dcb.fInX = FALSE;
-        if (!SetCommState(s_port, &dcb)) {
-                if (err) snprintf(err, err_cap, "SetCommState 失败");
-                esp_link_close();
-                return 0;
-        }
-
-        memset(&to, 0, sizeof(to));
-        to.ReadIntervalTimeout = 20;
-        to.ReadTotalTimeoutMultiplier = 0;
-        to.ReadTotalTimeoutConstant = 20;
-        to.WriteTotalTimeoutMultiplier = 0;
-        to.WriteTotalTimeoutConstant = 500;
-        SetCommTimeouts(s_port, &to);
-        PurgeComm(s_port, PURGE_RXCLEAR | PURGE_TXCLEAR);
         rx_clear();
 
         wcsncpy(s_port_name, port, 63);
@@ -293,8 +250,7 @@ int esp_link_open(const wchar_t *port, char *err, size_t err_cap)
 void esp_link_close(void)
 {
         if (s_port != INVALID_HANDLE_VALUE) {
-                PurgeComm(s_port, PURGE_RXCLEAR | PURGE_TXCLEAR);
-                CloseHandle(s_port);
+                pp_close(s_port);
                 s_port = INVALID_HANDLE_VALUE;
         }
         s_port_name[0] = L'\0';
@@ -314,7 +270,6 @@ int esp_link_handshake_ms(char *msg, size_t msg_cap, int total_ms)
         if (total_ms < 200) {
                 total_ms = 200;
         }
-        PurgeComm(s_port, PURGE_RXCLEAR);
         rx_clear();
         start = GetTickCount64();
         while ((int)(GetTickCount64() - start) < total_ms) {
@@ -408,12 +363,14 @@ int esp_link_connect_auto(const wchar_t *preferred, char *msg, size_t msg_cap)
         }
         int found = 0;
         if (ports) {
-                for (const wchar_t *port = ports; *port; port += wcslen(port) + 1) {
-                        if (esp_link_valid_com(port) &&
-                            (!preferred || _wcsicmp(port, preferred) != 0) &&
-                            esp_link_probe(port, msg, msg_cap, 600)) {
-                                found = 1;
-                                break;
+                for (int shared = 1; shared >= 0 && !found; --shared) {
+                        for (const wchar_t *port = ports; *port; port += wcslen(port) + 1) {
+                                if (esp_link_valid_com(port) && pp_active(port) == shared &&
+                                    (!preferred || _wcsicmp(port, preferred) != 0) &&
+                                    esp_link_probe(port, msg, msg_cap, 600)) {
+                                        found = 1;
+                                        break;
+                                }
                         }
                 }
                 free(ports);

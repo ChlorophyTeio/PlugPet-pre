@@ -11,6 +11,9 @@
 #include <string>
 #include <vector>
 
+#define PP_ROLE 1
+#include "../../shared/serial_bus.h"
+
 namespace {
 
 constexpr int kHandshakeTimeoutMs = 1500;
@@ -118,67 +121,13 @@ std::vector<std::wstring> list_serial_ports()
 bool open_port(const std::wstring &name, HANDLE *out)
 {
     const std::wstring path = L"\\\\.\\" + name;
-    HANDLE port = CreateFileW(path.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr,
-                              OPEN_EXISTING, 0, nullptr);
-    if (port == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-
-    DCB dcb = {};
-    dcb.DCBlength = sizeof(dcb);
-    if (!GetCommState(port, &dcb)) {
-        CloseHandle(port);
-        return false;
-    }
-
-    dcb.BaudRate = CBR_115200;
-    dcb.ByteSize = 8;
-    dcb.Parity = NOPARITY;
-    dcb.StopBits = ONESTOPBIT;
-    dcb.fBinary = TRUE;
-    dcb.fParity = FALSE;
-    dcb.fOutxCtsFlow = FALSE;
-    dcb.fOutxDsrFlow = FALSE;
-    dcb.fDtrControl = DTR_CONTROL_DISABLE;   /* 不要因为打开端口复位 ESP32 */
-    dcb.fDsrSensitivity = FALSE;
-    dcb.fOutX = FALSE;
-    dcb.fInX = FALSE;
-    dcb.fRtsControl = RTS_CONTROL_DISABLE;
-    dcb.fAbortOnError = FALSE;
-
-    if (!SetCommState(port, &dcb)) {
-        CloseHandle(port);
-        return false;
-    }
-    EscapeCommFunction(port, CLRDTR);
-    EscapeCommFunction(port, CLRRTS);
-    SetupComm(port, 4096, 4096);
-
-    COMMTIMEOUTS timeouts = {};
-    timeouts.ReadIntervalTimeout = MAXDWORD;          /* ReadFile 立即返回 */
-    timeouts.ReadTotalTimeoutMultiplier = MAXDWORD;
-    timeouts.ReadTotalTimeoutConstant = 0;
-    timeouts.WriteTotalTimeoutMultiplier = 0;
-    timeouts.WriteTotalTimeoutConstant = 500;
-    SetCommTimeouts(port, &timeouts);
-
-    PurgeComm(port, PURGE_RXCLEAR | PURGE_TXCLEAR);
-    *out = port;
-    return true;
+    *out = pp_open(path.c_str());
+    return *out != INVALID_HANDLE_VALUE;
 }
 
 bool write_all(HANDLE port, const char *data, int len)
 {
-    int offset = 0;
-    while (offset < len) {
-        DWORD written = 0;
-        if (!WriteFile(port, data + offset, static_cast<DWORD>(len - offset),
-                       &written, nullptr) || written == 0) {
-            return false;
-        }
-        offset += static_cast<int>(written);
-    }
-    return true;
+    return pp_write(port, data, static_cast<DWORD>(len));
 }
 
 // 反复发送 "cn:esp"，在超时前从 RX 流里找 "bk:esp"。
@@ -188,7 +137,6 @@ bool handshake(HANDLE port)
     DWORD start = GetTickCount();
     DWORD next_send = start;
 
-    PurgeComm(port, PURGE_RXCLEAR | PURGE_TXCLEAR);
 
     while (GetTickCount() - start < static_cast<DWORD>(kHandshakeTimeoutMs)) {
         DWORD now = GetTickCount();
@@ -201,7 +149,7 @@ bool handshake(HANDLE port)
 
         char buffer[256];
         DWORD got = 0;
-        if (!ReadFile(port, buffer, sizeof(buffer), &got, nullptr)) {
+        if (!pp_read(port, buffer, sizeof(buffer), &got)) {
             return false;
         }
         if (got > 0) {
@@ -315,6 +263,9 @@ bool esp32_serial_connect()
         return false;
     }
 
+    std::stable_partition(ports.begin(), ports.end(), [](const std::wstring &name) {
+        return pp_active(name.c_str()) != 0;
+    });
     for (const std::wstring &name : ports) {
         std::printf("[serial] probe %s ... ", to_utf8(name).c_str());
         std::fflush(stdout);
@@ -326,7 +277,7 @@ bool esp32_serial_connect()
         }
 
         if (!handshake(port)) {
-            CloseHandle(port);
+            pp_close(port);
             std::puts("no \"bk:esp\"");
             continue;
         }
@@ -338,7 +289,7 @@ bool esp32_serial_connect()
             g_rx.clear();
             LeaveCriticalSection(&g_rx_lock);
         }
-        std::puts("bk:esp");
+        std::puts(pp_bus.history->peer[0].pid ? "bk:esp (shared with Assistant)" : "bk:esp");
         std::printf("[serial] ESP32 bound on %s\n", to_utf8(name).c_str());
         std::fflush(stdout);
 
@@ -347,7 +298,7 @@ bool esp32_serial_connect()
             std::fprintf(stderr, "[serial] writer thread create failed (%lu)\n",
                          static_cast<unsigned long>(GetLastError()));
             g_connected.store(false);
-            CloseHandle(g_port);
+            pp_close(g_port);
             g_port = INVALID_HANDLE_VALUE;
             return false;
         }
@@ -417,12 +368,13 @@ bool esp32_serial_read_line(char *buf, int cap, int timeout_ms)
             }
             g_rx.erase(0, pos + 1);
             LeaveCriticalSection(&g_rx_lock);
+            if (strncmp(buf, "cfg:", 4) == 0) continue;
             return true;
         }
         LeaveCriticalSection(&g_rx_lock);
 
         DWORD got = 0;
-        if (!ReadFile(g_port, tmp, sizeof(tmp), &got, nullptr)) {
+        if (!pp_read(g_port, tmp, sizeof(tmp), &got)) {
             return false;
         }
         if (got > 0) {
@@ -456,12 +408,12 @@ void esp32_serial_disconnect()
         SetEvent(g_data_event);
     }
     if (g_writer != nullptr) {
-        WaitForSingleObject(g_writer, 1500);
+        WaitForSingleObject(g_writer, INFINITE);
         CloseHandle(g_writer);
         g_writer = nullptr;
     }
     if (g_port != INVALID_HANDLE_VALUE) {
-        CloseHandle(g_port);
+        pp_close(g_port);
         g_port = INVALID_HANDLE_VALUE;
     }
     if (g_stop_event != nullptr) {

@@ -1,5 +1,7 @@
 # PC_Monitor — 测试发布版
 
+同时更新 `PC_Assistant.exe` 和 `PC_Monitor/main.exe`，在同一 Windows 会话、同一账户和相同权限下运行。先启动任意一方并连接 ESP32，再启动另一方，自动扫描优先尝试已共享的端口。上位机「设备」页显示「与 Monitor 共享」。任一方退出，另一方仍可通信。烧录或使用第三方串口工具前，请断开上位机并从托盘退出 Monitor。
+
 每个插件独立一个目录，DLL 与 `<name>_config.json` 放在一起：
 
 ```

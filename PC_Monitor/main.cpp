@@ -25,8 +25,10 @@ constexpr wchar_t kTrayClass[] = L"PlugPetMonitorTrayWindow";
 // 整个进程，所以这里用独立窗口显示日志：X 只隐藏窗口，退出仍走托盘菜单。
 constexpr UINT kLogAppendMessage = WM_APP + 2;
 constexpr wchar_t kLogClass[] = L"PlugPetMonitorLogWindow";
-constexpr int kLogMaxChars = 300000;
-constexpr int kLogTrimChars = 60000;
+// Tray mode keeps a bounded text tail instead of laying out hidden edits.
+std::wstring g_hidden_log;
+constexpr int kLogMaxChars = 65536;
+constexpr int kLogTrimChars = 16384;
 
 HWND g_tray_hwnd = nullptr;
 HICON g_tray_icon = nullptr;
@@ -290,7 +292,14 @@ DWORD WINAPI log_reader_proc(LPVOID)
 LRESULT CALLBACK log_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
     switch (msg) {
+    case WM_SHOWWINDOW:
     case WM_SIZE:
+        if ((msg == WM_SHOWWINDOW ? wParam != 0 : wParam != SIZE_MINIMIZED && IsWindowVisible(hwnd))
+            && !g_hidden_log.empty()) {
+            log_append(g_hidden_log.c_str());
+            g_hidden_log.clear();
+        }
+        if (msg == WM_SHOWWINDOW) return DefWindowProcW(hwnd, msg, wParam, lParam);
         if (g_log_edit != nullptr) {
             MoveWindow(g_log_edit, 0, 0, LOWORD(lParam), HIWORD(lParam), TRUE);
         }
@@ -313,7 +322,13 @@ LRESULT CALLBACK log_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
         return DefWindowProcW(hwnd, msg, wParam, lParam);
     case kLogAppendMessage: {
         wchar_t *text = reinterpret_cast<wchar_t *>(lParam);
-        log_append(text);
+        if (IsWindowVisible(hwnd) && !IsIconic(hwnd)) {
+            log_append(text);
+        } else {
+            g_hidden_log.append(text);
+            if (g_hidden_log.size() > kLogMaxChars)
+                g_hidden_log.erase(0, g_hidden_log.size() - kLogMaxChars + kLogTrimChars);
+        }
         delete[] text;
         return 0;
     }
