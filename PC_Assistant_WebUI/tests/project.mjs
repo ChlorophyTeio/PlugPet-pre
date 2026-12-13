@@ -2,6 +2,21 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { example, attach, compile, make, importUI } from "../src/project.ts";
 import { readFileSync } from "node:fs";
+test("图片、圆弧、折线往返与越界检查", () => {
+  const p = example();
+  p.layers = [
+    make("image", { text: "images/web_0_test.espimg" }),
+    make("arc"),
+    make("line"),
+  ];
+  const source = compile(p);
+  assert.equal(compile(importUI(source, "media")), source);
+  p.layers[2].text = "0,0;240,240";
+  assert.throws(() => compile(p));
+  p.layers.pop();
+  p.layers[0].text = "../invalid.espimg";
+  assert.throws(() => compile(p));
+});
 test("时钟样例导入并保留 RTC 和位置", () => {
   const text = readFileSync(
     new URL("../../release/sdcard/ui/clock.txt", import.meta.url),

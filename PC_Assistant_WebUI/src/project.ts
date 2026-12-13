@@ -1,4 +1,12 @@
-export const kinds = ["label", "rect", "bar", "button"] as const;
+export const kinds = [
+  "label",
+  "rect",
+  "bar",
+  "button",
+  "image",
+  "arc",
+  "line",
+] as const;
 export type Kind = (typeof kinds)[number];
 export type Layer = {
   name: string;
@@ -22,6 +30,9 @@ export const names = {
   rect: "矩形",
   bar: "进度条",
   button: "按钮",
+  image: "图片",
+  arc: "圆弧",
+  line: "折线",
 };
 export const fonts = [14, 16, 20, 24, 28, 32];
 export function make(kind: Kind, props: Partial<Layer> = {}): Layer {
@@ -35,9 +46,15 @@ export function make(kind: Kind, props: Partial<Layer> = {}): Layer {
     bg: kind === "bar" ? "#dddafa" : "#7663ed",
     color:
       kind === "label" ? "#272343" : kind === "bar" ? "#624ce1" : "#ffffff",
-    text: names[kind],
+    text:
+      kind === "image"
+        ? ""
+        : kind === "line"
+          ? "2,40;50,6;116,40"
+          : names[kind],
     font: 20,
-    radius: 10,
+    radius: kind === "line" ? 2 : kind === "arc" ? 8 : 10,
+    ...(kind === "arc" ? { w: 96, h: 96 } : {}),
     value: 65,
     hidden: false,
     locked: false,
@@ -104,6 +121,27 @@ export function validate(p: Project) {
     throw Error("工程格式或图层数量不正确");
   for (const a of p.layers) {
     if (
+      a.kind === "image" &&
+      (typeof a.text !== "string" ||
+        !/^(?:[\w-]+\/)*[\w.-]+\.espimg$/i.test(a.text))
+    )
+      throw Error("图片需要卡根目录相对路径，如 images/logo.espimg");
+    if (
+      a.kind === "line" &&
+      (typeof a.text !== "string" ||
+        !/^\d+,\d+(;\d+,\d+){1,11}$/.test(a.text) ||
+        a.text.split(";").some((pt: string) => {
+          const [x, y] = pt.split(",").map(Number);
+          return x >= a.w || y >= a.h;
+        }))
+    )
+      throw Error("折线需有 2–12 个图层内的坐标点，如 2,2;30,20");
+    if (
+      (a.kind === "line" || a.kind === "arc") &&
+      (a.radius < 1 || a.radius > Math.min(a.w, a.h))
+    )
+      throw Error("线宽必须大于零且不能超过图层尺寸");
+    if (
       !kinds.includes(a.kind) ||
       typeof a.name !== "string" ||
       typeof a.hidden !== "boolean" ||
@@ -141,7 +179,22 @@ export function compile(p: Project) {
       w: a.w,
       h: a.h,
     };
-    if (a.kind !== "label")
+    if (a.kind === "image") fields.src = a.text;
+    else if (a.kind === "line")
+      Object.assign(fields, {
+        points: a.text,
+        width: a.radius,
+        color: a.color.slice(1),
+        rounded: 1,
+      });
+    else if (a.kind === "arc")
+      Object.assign(fields, {
+        bg: a.bg.slice(1),
+        width: a.radius,
+        start_angle: 135,
+        end_angle: 45,
+      });
+    else if (a.kind !== "label")
       Object.assign(fields, { bg: a.bg.slice(1), radius: a.radius });
     if (a.kind === "label" || a.kind === "button") {
       Object.assign(fields, {
@@ -153,7 +206,7 @@ export function compile(p: Project) {
       });
       if (a.kind === "label" && /%[YmdHMS]/.test(a.text)) fields.rtc = 1;
     }
-    if (a.kind === "bar")
+    if (a.kind === "bar" || a.kind === "arc")
       Object.assign(fields, {
         ind: a.color.slice(1),
         min: 0,
@@ -211,8 +264,8 @@ export function importUI(text: string, name: string): Project {
       else if (
         layer &&
         (key === "ind"
-          ? layer.kind === "bar"
-          : ["label", "button"].includes(layer.kind))
+          ? ["bar", "arc"].includes(layer.kind)
+          : ["label", "button", "line"].includes(layer.kind))
       )
         layer.color = color;
       else throw invalid();
@@ -222,7 +275,18 @@ export function importUI(text: string, name: string): Project {
         !(/^(pad|radius|border_w)$/.test(key) && value === "0")
       )
         throw invalid();
-    } else if (["label", "button"].includes(layer.kind) && key === "text") {
+    } else if (
+      (layer.kind === "image" && key === "src") ||
+      (layer.kind === "line" && key === "points")
+    )
+      layer.text = value;
+    else if (
+      ["arc", "line"].includes(layer.kind) &&
+      key === "width" &&
+      /^\d+$/.test(value)
+    )
+      layer.radius = Number(value);
+    else if (["label", "button"].includes(layer.kind) && key === "text") {
       layer.text = value;
     } else if (key === "hidden" && /^[01]$/.test(value))
       layer.hidden = value === "1";
@@ -231,7 +295,7 @@ export function importUI(text: string, name: string): Project {
       /^\d+$/.test(value)
     ) {
       if (
-        (key === "value" && layer.kind !== "bar") ||
+        (key === "value" && !["bar", "arc"].includes(layer.kind)) ||
         (key === "font" && !["label", "button"].includes(layer.kind)) ||
         (key === "radius" && layer.kind === "label")
       )
@@ -240,7 +304,11 @@ export function importUI(text: string, name: string): Project {
     } else if (!(
       ((key === "align" || key === "valign") && value === "center") ||
       (key === "rtc" && value === "1" && layer.kind === "label") ||
-      (layer.kind === "bar" &&
+      (layer.kind === "line" && key === "rounded" && value === "1") ||
+      (layer.kind === "arc" &&
+        ((key === "start_angle" && value === "135") ||
+          (key === "end_angle" && value === "45"))) ||
+      (["bar", "arc"].includes(layer.kind) &&
         ((key === "min" && value === "0") ||
           (key === "max" && value === "100")))
     ))

@@ -49,7 +49,7 @@ export function parseConfig(text: string) {
         if (start >= 0) throw Error("存在多个 event 段，请先合并");
         start = index;
       }
-      const r = section.match(/^(anim|ui):(\d+)$/);
+      const r = section.match(/^(anim|ui|img):(\d+)$/);
       if (r)
         resources.push({ kind: r[1], id: Number(r[2]), name: "", frames: "" });
       known ||= !!r || section === "system" || section === "event";
@@ -76,7 +76,7 @@ export function parseConfig(text: string) {
         throw Error("无法无损解析事件 " + match[1]);
       entries.set(key, { index, actions, suffix });
     } else if (
-      /^(anim|ui):\d+$/.test(section) &&
+      /^(anim|ui|img):\d+$/.test(section) &&
       (key === "name" ||
         key === "frames" ||
         key === "dir" ||

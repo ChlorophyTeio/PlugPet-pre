@@ -1,5 +1,12 @@
 <script setup lang="ts">
 import { ref, computed } from "vue";
+import Media from "./Media.vue";
+const media = ref(false);
+function addResource(raw: string) {
+  text.value = raw;
+  inspection.value = "新资源需解压到 TF 卡";
+  persist();
+}
 import {
   FolderOpen,
   Download,
@@ -21,6 +28,7 @@ import {
 } from "./workspace";
 const props = defineProps<{
   connected: boolean;
+  visible: boolean;
   ask: (cmd: string) => Promise<string>;
   send: (cmd: string) => Promise<void>;
   download: (file: Blob, name: string) => void;
@@ -104,7 +112,15 @@ function inspectFiles(raw: string, files: File[]) {
       .replaceAll("\\", "/")
       .replace(/^\/+|\/+$/g, "")
       .toLowerCase();
-    if (r.kind === "ui") {
+    if (r.kind === "img") {
+      const path = dir.endsWith(".espimg")
+        ? dir
+        : dir +
+          "/" +
+          (r.name.toLowerCase() || dir.split("/").pop()) +
+          ".espimg";
+      if (!paths.has(path)) absent.push("图片 " + r.id);
+    } else if (r.kind === "ui") {
       if (!paths.has(dir)) absent.push("界面 " + r.id);
     } else {
       const prefix = r.prefix?.toLowerCase() || dir.split("/").pop();
@@ -126,7 +142,7 @@ function inspectFiles(raw: string, files: File[]) {
   }
   return absent.length
     ? "请核对：" + absent.join("，")
-    : "界面文件和动画帧路径检查通过";
+    : "界面、图片和动画帧路径检查通过";
 }
 async function open(e: Event) {
   const el = e.target as HTMLInputElement,
@@ -293,10 +309,26 @@ async function transfer(write: boolean) {
     <div class="meta">
       {{ source }} ·
       {{ cfg.resources.filter((r) => r.kind === "anim").length }} 个动画 ·
+      {{ cfg.resources.filter((r) => r.kind === "img").length }} 张图片 ·
       {{ cfg.resources.filter((r) => r.kind === "ui").length }} 个界面
       {{ inspection }}
     </div>
-    <div class="columns">
+    <div class="tools">
+      <button :class="{ primary: !media }" @click="media = false">
+        触摸事件
+      </button>
+      <button :class="{ primary: media }" @click="media = true">
+        素材制作
+      </button>
+    </div>
+    <Media
+      v-show="media"
+      :active="media && visible"
+      :base="text"
+      :download="props.download"
+      @add="addResource"
+    />
+    <div class="columns" v-show="!media">
       <div class="events">
         <button
           v-for="(e, i) in events"
@@ -356,10 +388,17 @@ async function transfer(write: boolean) {
             @click="
               r.kind === 'anim'
                 ? ((anim = r.id), (cmd = 'sa:' + r.id))
-                : (cmd = 'su:' + r.id)
+                : (cmd = (r.kind === 'img' ? 'pl:img,' : 'su:') + r.id)
             "
           >
-            {{ r.kind === "anim" ? "动画" : "界面" }} {{ r.id }} · {{ r.name }}
+            {{
+              r.kind === "anim"
+                ? "动画"
+                : r.kind === "img"
+                  ? "预载图片"
+                  : "界面"
+            }}
+            {{ r.id }} · {{ r.name }}
           </button>
         </div>
         <div class="tools params">

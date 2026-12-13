@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onUnmounted } from "vue";
 import {
+  Image as Picture,
+  Gauge,
+  ChartLine,
   Bot,
   Layers,
   Square,
@@ -41,6 +44,31 @@ import {
 } from "lucide-vue-next";
 import JSZip from "jszip";
 import Workspace from "./Workspace.vue";
+import { decodeEspimg } from "./media";
+const pictures = ref<Record<string, string>>({});
+async function previewPicture(e: Event) {
+  const input = e.target as HTMLInputElement,
+    file = input.files?.[0],
+    layer = a.value;
+  input.value = "";
+  if (!file || !layer) return;
+  try {
+    const { w, h, rgba } = decodeEspimg(
+      new Uint8Array(await file.arrayBuffer()),
+    );
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    c.getContext("2d")!.putImageData(new ImageData(rgba, w, h), 0, 0);
+    if (a.value !== layer) return;
+    remember();
+    if (!layer.text.endsWith("/" + file.name) && layer.text !== file.name)
+      layer.text = "images/" + file.name;
+    pictures.value[layer.text] = c.toDataURL();
+  } catch (err) {
+    toast(err);
+  }
+}
 import {
   make,
   example,
@@ -55,6 +83,9 @@ import {
   type Project,
 } from "./project";
 const icons = {
+  image: Picture,
+  arc: Gauge,
+  line: ChartLine,
   label: Type,
   rect: Square,
   bar: RectangleEllipsis,
@@ -112,6 +143,7 @@ watch(
   p,
   () => {
     try {
+      validate(p.value);
       localStorage.setItem(key, snapshot());
       saved.value = true;
     } catch {
@@ -887,11 +919,62 @@ async function connect() {
                 height: l.h + 'px',
                 color: l.color,
                 fontSize: l.font + 'px',
-                background: l.kind === 'label' ? 'transparent' : l.bg,
-                borderRadius: l.kind === 'label' ? 0 : l.radius + 'px',
+                background: ['label', 'arc', 'line', 'image'].includes(l.kind)
+                  ? 'transparent'
+                  : l.bg,
+                borderRadius: ['label', 'arc', 'line', 'image'].includes(l.kind)
+                  ? 0
+                  : l.radius + 'px',
               }"
               @pointerdown.stop="drag($event, i)"
             >
+              <template v-if="l.kind === 'image'">
+                <img
+                  v-if="pictures[l.text]?.startsWith?.('data:image/png')"
+                  :src="pictures[l.text]"
+                  draggable="false"
+                  style="width: 100%; height: 100%; image-rendering: pixelated"
+                />
+                <span
+                  v-else
+                  style="
+                    background: #eeeafa;
+                    color: #5847aa;
+                    font-size: 11px;
+                    width: 100%;
+                    padding: 5px;
+                  "
+                  >{{ l.text || "选择图片" }}</span
+                >
+              </template>
+              <svg
+                v-if="l.kind === 'line' || l.kind === 'arc'"
+                style="width: 100%; height: 100%; pointer-events: none"
+                :viewBox="'0 0 ' + l.w + ' ' + l.h"
+                fill="none"
+                :stroke-width="l.radius"
+                stroke-linecap="round"
+              >
+                <polyline
+                  v-if="l.kind === 'line'"
+                  :points="l.text.replaceAll(';', ' ')"
+                  :stroke="l.color"
+                  stroke-linejoin="round"
+                />
+                <template v-else>
+                  <circle
+                    v-for="part in [0, 1]"
+                    v-show="!part || l.value"
+                    :cx="l.w / 2"
+                    :cy="l.h / 2"
+                    :r="Math.max(0, (Math.min(l.w, l.h) - l.radius) / 2)"
+                    pathLength="360"
+                    :transform="'rotate(135 ' + l.w / 2 + ' ' + l.h / 2 + ')'"
+                    :stroke="part ? l.color : l.bg"
+                    :stroke-dasharray="(part ? l.value * 2.7 : 270) + ' 360'"
+                  />
+                </template>
+              </svg>
               <span v-if="l.kind === 'label' || l.kind === 'button'">{{
                 display(l)
               }}</span>
@@ -965,24 +1048,45 @@ async function connect() {
                 </select></label
               ></template
             >
-            <label v-if="a.kind === 'bar'"
+            <template v-if="a.kind === 'image'">
+              <label class="outline"
+                >载入 ESPIMG 预览<input
+                  type="file"
+                  accept=".espimg"
+                  hidden
+                  @change="previewPicture"
+              /></label>
+              <input
+                v-model="a.text"
+                placeholder="images/logo.espimg"
+                maxlength="80"
+                @focus="remember"
+              />
+              <p>工程只保存卡内路径，图片须另行复制。</p>
+            </template>
+            <template v-if="a.kind === 'line'"
+              ><input v-model="a.text" maxlength="80" @focus="remember" />
+              <p>相对坐标，例如 2,2;30,20</p></template
+            >
+            <label v-if="a.kind === 'bar' || a.kind === 'arc'"
               >进度<input
                 type="number"
                 :value="a.value"
                 @change="adjust('value', $event)"
             /></label>
-            <label v-if="a.kind !== 'label'"
-              >圆角<input
+            <label v-if="!['label', 'image'].includes(a.kind)"
+              >{{ ["arc", "line"].includes(a.kind) ? "线宽" : "圆角"
+              }}<input
                 type="number"
                 :value="a.radius"
                 @change="adjust('radius', $event)"
             /></label>
-            <label v-if="a.kind !== 'rect'"
+            <label v-if="!['rect', 'image'].includes(a.kind)"
               >前景<input type="color" v-model="a.color" @click="remember" />{{
                 a.color
               }}</label
             >
-            <label v-if="a.kind !== 'label'"
+            <label v-if="!['label', 'image', 'line'].includes(a.kind)"
               >背景<input type="color" v-model="a.bg" @click="remember" />{{
                 a.bg
               }}</label
@@ -1008,10 +1112,11 @@ async function connect() {
   >
     <div class="modal" style="width: min(950px, 96vw)">
       <h3>
-        工作区 · 触摸事件<span class="grow"></span
+        工作区 · 事件与素材<span class="grow"></span
         ><button :disabled="transfer" @click="panel = ''"><X /></button>
       </h3>
       <Workspace
+        :visible="panel === '工作区'"
         :connected="connected"
         :ask="ask"
         :send="send"
