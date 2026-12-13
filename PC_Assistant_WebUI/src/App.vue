@@ -40,6 +40,7 @@ import {
   Monitor,
 } from "lucide-vue-next";
 import JSZip from "jszip";
+import Workspace from "./Workspace.vue";
 import {
   make,
   example,
@@ -391,7 +392,7 @@ function menuKey(e: KeyboardEvent) {
 }
 window.onkeydown = (e) => {
   if (e.key === "Escape" && menu.value) return dismiss();
-  if (e.key === "Escape") panel.value = "";
+  if (e.key === "Escape" && !transfer.value) panel.value = "";
   if (
     !panel.value &&
     (e.ctrlKey || e.metaKey) &&
@@ -639,7 +640,46 @@ const connected = ref(false),
   command = ref("cn:esp"),
   lines = ref<string[]>([]);
 let port: any, reader: any;
+const transfer = ref(false);
+const reportBoot = ref("");
+let reply: ((s: string) => void) | undefined;
+function ask(s: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    if (reply || !connected.value) return reject(Error("串口忙或未连接"));
+    const timeout = setTimeout(
+      () => finish("", Error("设备未确认，请检查固件支持及连接")),
+      s === "cfg:end" ? 20000 : 6000,
+    );
+    let settled = false;
+    function finish(value: string, error?: unknown) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      reply = undefined;
+      if (error) reject(error);
+      else if (value.startsWith("cfg:err,"))
+        reject(Error("设备拒绝操作：" + value.slice(8)));
+      else resolve(value);
+    }
+    const sent = send(s);
+    reply = (line) => {
+      sent.then(
+        () => finish(line),
+        () => {},
+      );
+    };
+    sent.catch((err) => finish("", err));
+  });
+}
 function log(s: string) {
+  const match = s.match(/^sd:boot,(\d+),(\d+),(\d+),(\d+)$/);
+  if (match)
+    reportBoot.value = `开机标志 ${match[1]} ms · 首帧 ${match[2]} ms · 缓存 ${match[3]} ms · 读取 ${match[4]} ms`;
+  if (reply && s.startsWith("cfg:")) {
+    reply(s);
+    return;
+  }
+  if (s.startsWith("cfg:file,") || s.startsWith("→ cfg:data,")) return;
   lines.value = [...lines.value.slice(-149), s];
 }
 async function send(s: string) {
@@ -649,6 +689,7 @@ async function send(s: string) {
     await writer.write(new TextEncoder().encode(s.trim() + "\n"));
     log("→ " + s);
   } catch (err) {
+    if (transfer.value || panel.value === "工作区") throw err;
     toast(err);
   } finally {
     writer.releaseLock();
@@ -664,6 +705,7 @@ async function connect() {
   busy.value = true;
   try {
     port = await serial.requestPort();
+    reportBoot.value = "";
     await port.open({ baudRate: 115200 });
     reader = port.readable.getReader();
     connected.value = true;
@@ -684,6 +726,7 @@ async function connect() {
     toast(err);
   } finally {
     connected.value = false;
+    reply?.("cfg:err,串口已断开");
     reader?.releaseLock();
     reader = null;
     await port?.close().catch(() => {});
@@ -732,6 +775,7 @@ async function connect() {
       <FilePenLine />另存为
     </button>
     <span class="grow"></span>
+    <button @click="panel = '工作区'"><Layers />工作区</button>
     <button @click="panel = '设备串口'">
       <Usb />{{ connected ? "串口已打开" : "连接设备" }}
     </button>
@@ -959,7 +1003,32 @@ async function connect() {
   </main>
   <div
     class="shade"
-    v-if="panel && panel !== '界面预览'"
+    v-show="panel === '工作区'"
+    @click.self="!transfer && (panel = '')"
+  >
+    <div class="modal" style="width: min(950px, 96vw)">
+      <h3>
+        工作区 · 触摸事件<span class="grow"></span
+        ><button :disabled="transfer" @click="panel = ''"><X /></button>
+      </h3>
+      <Workspace
+        :connected="connected"
+        :ask="ask"
+        :send="send"
+        @connect="connect"
+        @transfer="transfer = $event"
+        :download="download"
+        @use="
+          config = $event;
+          hasConfig = true;
+          panel = '导出';
+        "
+      />
+    </div>
+  </div>
+  <div
+    class="shade"
+    v-if="panel && panel !== '界面预览' && panel !== '工作区'"
     @click.self="panel = ''"
   >
     <div class="modal">
@@ -972,6 +1041,23 @@ async function connect() {
           {{ connected ? "断开串口" : "选择串口" }} · 115200
         </button>
         <p>Web Serial 需要独占端口。请先退出 Monitor 和旧版上位机。</p>
+        <div class="actions">
+          <button :disabled="!connected" @click="send('sd:info')">
+            开机耗时与卡信息
+          </button>
+          <button :disabled="!connected" @click="send('sd:bench')">
+            只读测速
+          </button>
+          <button
+            @click="
+              lines = [];
+              reportBoot = '';
+            "
+          >
+            清空日志
+          </button>
+        </div>
+        <p v-if="reportBoot">{{ reportBoot }}</p>
         <pre>{{ lines.slice().reverse().join("\n") }}</pre>
         <div class="actions">
           <button

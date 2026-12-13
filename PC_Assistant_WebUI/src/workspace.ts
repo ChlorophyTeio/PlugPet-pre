@@ -1,0 +1,189 @@
+export const events = [
+  { key: "upSD", label: "开机动作", id: 12 },
+  ...["左键", "中键", "右键"].flatMap((btn, i) =>
+    ["按下", "抬起", "接续", "收尾"].map((stage, j) => ({
+      key: "touch" + "LMR"[i] + "DUBO"[j],
+      label: btn + stage,
+      id: i * 4 + [1, 0, 2, 3][j],
+    })),
+  ),
+];
+const enc = new TextEncoder();
+export function checkCommand(cmd: string) {
+  if (
+    !cmd.trim() ||
+    /[\r\n\[\]\0]/.test(cmd) ||
+    /^cfg:/i.test(cmd.trim()) ||
+    enc.encode(cmd).length > 80
+  )
+    throw Error("请输入单条指令，最多 80 字节，不含方括号、换行或 cfg: 指令");
+}
+export function parseConfig(text: string) {
+  if (!text || enc.encode(text).length > 65536 || /[\0�]/.test(text))
+    throw Error("配置必须为有效 UTF-8 文本，最大 64 KiB");
+  const rows = text.split("\n"),
+    resources: {
+      kind: string;
+      id: number;
+      name: string;
+      frames: string;
+      dir?: string;
+      prefix?: string;
+      start?: string;
+    }[] = [];
+  let section = "",
+    start = -1,
+    end = rows.length,
+    known = false;
+  const entries = new Map<
+    string,
+    { index: number; actions: string[]; suffix: string }
+  >();
+  rows.forEach((line, index) => {
+    const trimmed = line.trim(),
+      head = trimmed.match(/^\[([^\]]+)\]/);
+    if (head) {
+      if (section === "event") end = index;
+      section = head[1].toLowerCase();
+      if (section === "event") {
+        if (start >= 0) throw Error("存在多个 event 段，请先合并");
+        start = index;
+      }
+      const r = section.match(/^(anim|ui):(\d+)$/);
+      if (r)
+        resources.push({ kind: r[1], id: Number(r[2]), name: "", frames: "" });
+      known ||= !!r || section === "system" || section === "event";
+      return;
+    }
+    const match = trimmed.match(/^(\w+)\s*=\s*(.*)$/);
+    if (!match) return;
+    const key = match[1].toLowerCase(),
+      value = match[2];
+    if (
+      section === "event" &&
+      events.some((e) => e.key.toLowerCase() === key)
+    ) {
+      const bare = value && !/[\[\]]/.test(value) && !/^[#;]/.test(value);
+      const actions = bare
+        ? [value]
+        : Array.from(value.matchAll(/\[([^\]]*)\]/g), (m) => m[1]);
+      const suffix = bare ? "" : value.slice(value.lastIndexOf("]") + 1);
+      if (
+        entries.has(key) ||
+        actions.length > 4 ||
+        (!bare && !/^(?:\[[^\[\]]+\]\s*,?\s*){0,4}([;#][^\[\]]*)?$/.test(value))
+      )
+        throw Error("无法无损解析事件 " + match[1]);
+      entries.set(key, { index, actions, suffix });
+    } else if (
+      /^(anim|ui):\d+$/.test(section) &&
+      (key === "name" ||
+        key === "frames" ||
+        key === "dir" ||
+        key === "prefix" ||
+        key === "start")
+    )
+      resources[resources.length - 1][key] = value;
+  });
+  if (!known) throw Error("请选择 PlugPet config.txt");
+  return {
+    resources,
+    actions: (key: string) => entries.get(key.toLowerCase())?.actions || [],
+    update(key: string, commands: string[]) {
+      if (!events.some((e) => e.key === key) || commands.length > 4)
+        throw Error("每个事件最多 4 条指令");
+      commands.forEach(checkCommand);
+      const entry = entries.get(key.toLowerCase()),
+        lines = rows.slice(),
+        eol = text.includes("\r\n") ? "\r" : "";
+      const value = commands.map((c) => "[" + c + "]").join(",");
+      if (entry) {
+        const old = lines[entry.index];
+        lines[entry.index] =
+          old.slice(0, old.indexOf("=") + 1) +
+          value +
+          entry.suffix +
+          (old.endsWith("\r") ? "\r" : "");
+      } else {
+        if (start < 0) lines.push("[event]" + eol);
+        lines.splice(
+          start < 0 ? lines.length : end,
+          0,
+          key + "=" + value + eol,
+        );
+      }
+      const result = lines.join("\n");
+      if (enc.encode(result).length > 65536) throw Error("已超过 64 KiB");
+      return result;
+    },
+  };
+}
+export function crc(bytes: Uint8Array) {
+  let c = 0xffffffff;
+  for (const b of bytes) {
+    c ^= b;
+    for (let i = 0; i < 8; i++) c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
+  }
+  return (~c >>> 0).toString(16).padStart(8, "0");
+}
+type Exchange = (cmd: string) => Promise<string>;
+type Progress = (n: number) => void;
+export async function readDevice(ask: Exchange, progress: Progress) {
+  const bytes = new Uint8Array(65536);
+  let offset = 0,
+    size = 0,
+    sum = "";
+  do {
+    const reply = await ask("cfg:read," + offset);
+    const m = reply.match(
+      /^cfg:file,(\d+),([a-f0-9]{8}),(\d+),((?:[a-f0-9]{2}){1,96})$/,
+    );
+    if (
+      !m ||
+      +m[1] > 65536 ||
+      +m[3] !== offset ||
+      offset + m[4].length / 2 > +m[1] ||
+      (offset && (+m[1] !== size || m[2] !== sum))
+    )
+      throw Error("配置分块错误，已停止");
+    size = +m[1];
+    sum = m[2];
+    for (let i = 0; i < m[4].length; i += 2)
+      bytes[offset++] = parseInt(m[4].slice(i, i + 2), 16);
+    progress(Math.floor((offset * 100) / size));
+  } while (offset < size);
+  const data = bytes.subarray(0, size);
+  if (crc(data) !== sum) throw Error("读取校验失败");
+  const text = new TextDecoder("utf-8", {
+    fatal: true,
+    ignoreBOM: true,
+  }).decode(data);
+  parseConfig(text);
+  return text;
+}
+export async function writeDevice(
+  text: string,
+  ask: Exchange,
+  progress: Progress,
+) {
+  parseConfig(text);
+  const data = enc.encode(text);
+  let result = await ask("cfg:begin," + data.length + "," + crc(data));
+  for (let i = 0; i < data.length;) {
+    if (result !== "cfg:ack," + i) throw Error("写入偏移错误，已停止");
+    const block = data.subarray(i, i + 96);
+    result = await ask(
+      "cfg:data," +
+        i +
+        "," +
+        Array.from(block, (b) => b.toString(16).padStart(2, "0")).join(""),
+    );
+    i += block.length;
+    progress(Math.floor((i * 100) / data.length));
+  }
+  if (
+    result !== "cfg:ack," + data.length ||
+    (await ask("cfg:end")) !== "cfg:ok"
+  )
+    throw Error("设备未确认写入");
+}

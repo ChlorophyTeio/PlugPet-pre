@@ -1,0 +1,478 @@
+<script setup lang="ts">
+import { ref, computed } from "vue";
+import {
+  FolderOpen,
+  Download,
+  Upload,
+  Usb,
+  Play,
+  Trash2,
+  ChevronUp,
+  ChevronDown,
+  Plus,
+  Pencil,
+} from "lucide-vue-next";
+import {
+  events,
+  parseConfig,
+  checkCommand,
+  readDevice,
+  writeDevice,
+} from "./workspace";
+const props = defineProps<{
+  connected: boolean;
+  ask: (cmd: string) => Promise<string>;
+  send: (cmd: string) => Promise<void>;
+  download: (file: Blob, name: string) => void;
+}>();
+const emit = defineEmits<{ connect: []; transfer: [boolean]; use: [string] }>();
+const local = "plugpet.config.v1";
+const text = ref(""),
+  status = ref("打开本地 config.txt，或连接 ESP32 后读取设备配置。"),
+  source = ref("未加载");
+let original = "";
+try {
+  const draft = localStorage.getItem(local);
+  if (draft) {
+    parseConfig(draft);
+    text.value = draft;
+    source.value = "浏览器草稿";
+    status.value = "已恢复上次工作区。写卡前会核对设备原配置。";
+    original = localStorage.getItem(local + ".base") || "";
+  }
+} catch {}
+const cfg = computed(() => parseConfig(text.value || "[event]"));
+const index = ref(0),
+  event = computed(() => events[index.value]),
+  actions = computed(() => cfg.value.actions(event.value.key));
+const input = ref<HTMLInputElement>(),
+  folder = ref<HTMLInputElement>(),
+  inspection = ref(""),
+  pending = ref(false),
+  cmd = ref(""),
+  edit = ref(-1);
+const anim = ref(0),
+  x = ref(-1),
+  y = ref(-1),
+  loops = ref(0),
+  mirror = ref(""),
+  back = ref(false);
+const info = [
+  "松开时立即执行",
+  "按下时立即执行",
+  "松开后等待已启用的动画回报，再执行接续动作",
+  "接续阶段需要的回报到齐后执行，可用于恢复待机",
+];
+function persist() {
+  try {
+    localStorage.setItem(local + ".base", original);
+    localStorage.setItem(local, text.value);
+  } catch {
+    status.value = "无法写入浏览器草稿，请下载配置备份";
+  }
+}
+function reset() {
+  edit.value = -1;
+  cmd.value = "";
+}
+function replace(raw: string, name: string, files?: File[]) {
+  parseConfig(raw);
+  if (
+    text.value &&
+    raw !== text.value &&
+    !confirm("替换工作区配置？未下载的事件修改会被覆盖。")
+  )
+    return;
+  original = raw;
+  inspection.value = files ? inspectFiles(raw, files) : "";
+  text.value = raw;
+  source.value = name;
+  index.value = 0;
+  reset();
+  status.value = "已加载配置。素材仍保存在 TF 卡，不通过串口传图。";
+  persist();
+}
+function inspectFiles(raw: string, files: File[]) {
+  const paths = new Set(
+    files.map((f) =>
+      f.webkitRelativePath.split("/").slice(1).join("/").toLowerCase(),
+    ),
+  );
+  const absent: string[] = [];
+  for (const r of parseConfig(raw).resources) {
+    const dir = (r.dir || "")
+      .replaceAll("\\", "/")
+      .replace(/^\/+|\/+$/g, "")
+      .toLowerCase();
+    if (r.kind === "ui") {
+      if (!paths.has(dir)) absent.push("界面 " + r.id);
+    } else {
+      const prefix = r.prefix?.toLowerCase() || dir.split("/").pop();
+      const n = Number(r.frames);
+      if (!Number.isInteger(n) || n <= 0 || n > 65535) {
+        absent.push("动画 " + r.id + " 帧数异常");
+        continue;
+      }
+      let missing = 0;
+      for (let i = 0; i < n; i++)
+        if (
+          !paths.has(
+            dir + "/" + prefix + "_" + (Number(r.start || 0) + i) + ".espimg",
+          )
+        )
+          missing++;
+      if (missing) absent.push("动画 " + r.id + " 缺 " + missing + " 帧");
+    }
+  }
+  return absent.length
+    ? "请核对：" + absent.join("，")
+    : "界面文件和动画帧路径检查通过";
+}
+async function open(e: Event) {
+  const el = e.target as HTMLInputElement,
+    files = Array.from(el.files || []),
+    file =
+      el === folder.value
+        ? files.find((f) => /^[^/]+\/config\.txt$/i.test(f.webkitRelativePath))
+        : files[0];
+  el.value = "";
+  if (!file) {
+    status.value = "目录根部未找到 config.txt";
+    return;
+  }
+  try {
+    if (file.size > 65536) throw Error("文件超过 64 KiB");
+    replace(
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+        await file.arrayBuffer(),
+      ),
+      file.webkitRelativePath || file.name,
+      el === folder.value ? files : undefined,
+    );
+  } catch (err) {
+    status.value = String(err);
+  }
+}
+function store(list: string[]) {
+  try {
+    text.value = cfg.value.update(event.value.key, list);
+    reset();
+    status.value = "事件已更新至工作区，尚未写入设备。";
+    persist();
+  } catch (err) {
+    status.value = String(err);
+  }
+}
+function change(i: number, d: number) {
+  const list = actions.value.slice();
+  const [s] = list.splice(i, 1);
+  if (d) list.splice(i + d, 0, s);
+  store(list);
+}
+function apply() {
+  const list = actions.value.slice();
+  list[edit.value < 0 ? list.length : edit.value] = cmd.value.trim();
+  store(list);
+}
+function build() {
+  if (
+    ![x.value, y.value, loops.value, anim.value].every(Number.isInteger) ||
+    loops.value < 0 ||
+    loops.value > 65535 ||
+    ![x.value, y.value].every((v) => v >= -1 && v < 240) ||
+    anim.value < 0 ||
+    anim.value > 15 ||
+    (back.value && !loops.value)
+  ) {
+    status.value = "检查编号、坐标与次数。完成回报需要有限播放次数。";
+    return;
+  }
+  cmd.value =
+    "sa:" +
+    [
+      anim.value,
+      x.value === -1 ? "" : x.value,
+      y.value === -1 ? "" : y.value,
+      mirror.value,
+      loops.value,
+    ].join(",") +
+    (back.value ? ",,,b" : "");
+}
+async function run(line: string) {
+  try {
+    checkCommand(line);
+    await props.send(line.replace(/^(sa|su|ev|pl|ul|ef|cn),/i, "$1:"));
+    status.value = "已发送 " + line;
+  } catch (err) {
+    status.value = String(err);
+  }
+}
+function download(raw: string, name = "config.txt") {
+  props.download(new Blob([raw], { type: "text/plain" }), name);
+}
+async function transfer(write: boolean) {
+  if (pending.value) return;
+  pending.value = true;
+  emit("transfer", true);
+  try {
+    status.value = "正在读取设备配置…";
+    const remote = await readDevice(
+      props.ask,
+      (n) => (status.value = "读取配置 " + n + "%"),
+    );
+    if (!write) {
+      replace(remote, "ESP32");
+      return;
+    }
+    if (remote !== original && remote !== text.value) {
+      download(remote, "device-backup.txt");
+      throw Error(
+        "设备配置与工作区来源不一致，已停止写卡并下载设备副本。请先保存草稿，再读取设备。",
+      );
+    }
+    if (remote === text.value) {
+      status.value = "配置已一致，无需重复写卡。";
+      return;
+    }
+    if (
+      !confirm(
+        "将下载旧配置备份并替换 TF 卡 config.txt，设备将重新加载。继续吗？",
+      )
+    ) {
+      status.value = "已取消";
+      return;
+    }
+    download(remote, "device-backup.txt");
+    await writeDevice(
+      text.value,
+      props.ask,
+      (n) => (status.value = "发送配置 " + n + "%"),
+    );
+    original = text.value;
+    status.value = "设备已确认写入并重载。可用设备测试检查事件。";
+    persist();
+  } catch (err) {
+    status.value = String(err);
+  } finally {
+    pending.value = false;
+    emit("transfer", false);
+  }
+}
+</script>
+<template>
+  <fieldset :disabled="pending" class="work">
+    <div class="tools">
+      <input hidden ref="input" type="file" accept=".txt" @change="open" />
+      <input
+        hidden
+        ref="folder"
+        type="file"
+        webkitdirectory
+        multiple
+        @change="open"
+      />
+      <button @click="folder?.click()">打开目录</button>
+      <button @click="input?.click()"><FolderOpen />打开配置</button>
+      <button :disabled="!text" @click="download(text)">
+        <Download />保存配置
+      </button>
+      <button :disabled="!text" @click="emit('use', text)">用于界面导出</button>
+      <span class="grow"></span>
+      <button @click="emit('connect')">
+        <Usb />{{ connected ? "断开" : "连接设备" }}
+      </button>
+      <button :disabled="!connected" @click="transfer(false)">读取设备</button>
+      <button
+        class="primary"
+        :disabled="!connected || !text || !!cmd"
+        @click="transfer(true)"
+      >
+        <Upload />写入设备
+      </button>
+    </div>
+    <div class="meta">
+      {{ source }} ·
+      {{ cfg.resources.filter((r) => r.kind === "anim").length }} 个动画 ·
+      {{ cfg.resources.filter((r) => r.kind === "ui").length }} 个界面
+      {{ inspection }}
+    </div>
+    <div class="columns">
+      <div class="events">
+        <button
+          v-for="(e, i) in events"
+          :class="{ active: i === index }"
+          @click="
+            index = i;
+            reset();
+          "
+        >
+          {{ e.label }}<small>{{ cfg.actions(e.key).length }} / 4</small>
+        </button>
+      </div>
+      <div class="editor">
+        <div class="tools">
+          <b>{{ event.label }} · ev:{{ event.id }}</b
+          ><span class="grow"></span
+          ><button :disabled="!connected" @click="run('ev:' + event.id)">
+            <Play />设备测试
+          </button>
+        </div>
+        <p>
+          {{
+            event.id === 12 ? "开机首次加载成功后执行" : info[event.id % 4]
+          }}。设备测试执行卡上的配置。
+        </p>
+        <div
+          class="tools action"
+          v-for="(s, i) in actions"
+          :class="{ active: edit === i }"
+        >
+          <code class="grow" :title="s">{{ s }}</code>
+          <button title="上移" :disabled="!i" @click="change(i, -1)">
+            <ChevronUp /></button
+          ><button
+            title="下移"
+            :disabled="i === actions.length - 1"
+            @click="change(i, 1)"
+          >
+            <ChevronDown />
+          </button>
+          <button
+            title="编辑"
+            @click="
+              edit = i;
+              cmd = s;
+            "
+          >
+            <Pencil />
+          </button>
+          <button title="删除" @click="change(i, 0)"><Trash2 /></button>
+        </div>
+        <p v-if="!actions.length">此事件暂无指令</p>
+        <h4>指令编辑器</h4>
+        <div class="resources">
+          <button
+            v-for="r in cfg.resources"
+            @click="
+              r.kind === 'anim'
+                ? ((anim = r.id), (cmd = 'sa:' + r.id))
+                : (cmd = 'su:' + r.id)
+            "
+          >
+            {{ r.kind === "anim" ? "动画" : "界面" }} {{ r.id }} · {{ r.name }}
+          </button>
+        </div>
+        <div class="tools params">
+          <label>动画<input type="number" v-model.number="anim" /></label>
+          <label>X<input type="number" v-model.number="x" /></label>
+          <label>Y<input type="number" v-model.number="y" /></label>
+          <label>次数<input type="number" v-model.number="loops" /></label>
+          <select v-model="mirror">
+            <option value="">原图</option>
+            <option value="x">水平翻转</option>
+            <option value="y">垂直翻转</option>
+            <option value="xy">双向翻转</option>
+          </select>
+          <label><input type="checkbox" v-model="back" />回报</label>
+          <button @click="build">生成指令</button>
+        </div>
+        <p>坐标 -1 居中，次数 0 循环。可选择资源或手动输入串口指令。</p>
+        <input
+          placeholder="例如 sa:0 或 su:0"
+          v-model="cmd"
+          @keydown.enter.prevent="cmd && text && apply()"
+        />
+        <div class="tools bottom">
+          <button @click="reset">清空</button><span class="grow"></span>
+          <button :disabled="!cmd || !connected" @click="run(cmd)">
+            立即执行
+          </button>
+          <button class="primary" :disabled="!cmd || !text" @click="apply">
+            <Plus />{{ edit === -1 ? "添加到事件" : "更新指令" }}
+          </button>
+        </div>
+      </div>
+    </div>
+  </fieldset>
+  <p class="status" role="status">{{ status }}</p>
+</template>
+<style scoped>
+.tools,
+.columns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.tools {
+  flex-wrap: wrap;
+}
+.columns {
+  align-items: stretch;
+  gap: 18px;
+}
+.meta,
+.status {
+  background: #f4f2fe;
+  border-radius: 8px;
+  color: #5947af;
+  padding: 10px 14px;
+  margin: 12px 0;
+  font-size: 13px;
+}
+.events {
+  width: 155px;
+  border-right: 1px solid var(--line);
+  padding-right: 12px;
+  flex: none;
+}
+.events button {
+  width: 100%;
+  justify-content: space-between;
+  font-size: 13px;
+}
+.editor {
+  min-width: 0;
+  flex: 1;
+}
+.resources {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+  max-height: 110px;
+  overflow: auto;
+}
+.resources button,
+.action {
+  background: #f5f6fa;
+  font-size: 12px;
+}
+.action {
+  margin-bottom: 5px;
+  padding-left: 10px;
+}
+.action.active {
+  background: #eeeaff;
+}
+.params input[type="number"] {
+  width: 56px;
+  padding: 7px 4px;
+}
+.params select {
+  width: 98px;
+}
+.params label {
+  gap: 4px;
+}
+.bottom {
+  margin-top: 10px;
+}
+p {
+  margin: 6px 0 10px;
+}
+h4 {
+  margin: 16px 0 10px;
+}
+.work {
+  min-width: 0;
+}
+</style>
