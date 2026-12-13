@@ -93,6 +93,13 @@ header {
   margin: 0 5px;
   padding: 9px 14px;
 }
+.replaceAsset {
+  cursor: pointer;
+  border-radius: 7px;
+  justify-content: center;
+  margin: 0 0 10px;
+  color: var(--accent);
+}
 .grow {
   flex: 1;
   overflow: hidden;
@@ -211,17 +218,63 @@ nav i {
 .workspace {
   display: flex;
   flex: 1;
-  overflow: auto;
+  min-height: 0;
+  overflow: clip;
+  align-items: center;
+  justify-content: center;
   background:
     radial-gradient(#cfd1de 0.9px, transparent 1px) center/17px 17px,
     #f3f4f9;
   border-block: 1px solid var(--line);
-  padding: 50px 32px 32px;
+  padding: 0;
+}
+.workspace.preview {
+  overflow: auto;
+  align-items: flex-start;
+  justify-content: flex-start;
+  padding: 24px;
+}
+.preview .wrap {
+  margin: auto;
+}
+.workspace.hand,
+.workspace.hand * {
+  cursor: grab;
+}
+.workspace.panning,
+.workspace.panning * {
+  cursor: grabbing;
+}
+.zoomLevel {
+  min-width: 52px;
+  font-variant-numeric: tabular-nums;
+  padding-inline: 3px;
+}
+.title {
+  min-width: 0;
+  flex: 1;
+}
+header button:has(> svg:only-child):not(.primary, .outline) {
+  padding: 9px;
+}
+header .brand {
+  margin-right: 14px;
+}
+aside > h3 {
+  padding-inline: 12px;
+  gap: 5px;
+}
+aside > h3 button {
+  padding: 6px;
+}
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 .wrap {
   flex: none;
   position: relative;
-  margin: auto;
+  margin: 0;
   box-shadow:
     0 12px 32px #30275620,
     0 0 0 1px #30275618;
@@ -232,6 +285,7 @@ nav i {
   font-size: 12px;
   color: #64697e;
   width: 100%;
+  white-space: nowrap;
 }
 .canvas {
   position: relative;
@@ -434,4 +488,74 @@ form {
   .workspace {
     padding-inline: 14px;
   }
+}
+:root.dark {
+  color-scheme: dark;
+  background: #16171e;
+  color: #e6e7f0;
+  --accent: #b6a2ff;
+  --line: #343643;
+}
+.dark :is(header, aside, nav, footer, .modal, .context, .exit, .toast) {
+  background: #1d1f28;
+}
+.dark .brand svg,
+.dark .primary {
+  background: #7451df;
+  color: white;
+}
+.dark .primary:hover {
+  background: #8666ef;
+}
+.dark
+  :is(
+    input,
+    select,
+    small,
+    .tile,
+    .actions button,
+    .modal .resources button,
+    .modal .action,
+    .modal .pair section,
+    .modal details section
+  ) {
+  background: #2a2d39;
+}
+.dark .title {
+  background: none;
+}
+.dark :is(p, small, footer, label, .caption, .row svg, .context kbd, .modal p) {
+  color: #b8bbd0;
+}
+.dark .outline {
+  border-color: #484c60;
+}
+.dark :is(button:not(.primary), .row):hover {
+  background: #323646;
+}
+.dark
+  :is(
+    .active,
+    .action.active,
+    .modal .meta,
+    .modal .note,
+    .modal .status,
+    .context button:enabled:hover,
+    .context button:enabled:focus-visible
+  ) {
+  background: #373054;
+  color: #cfbfff;
+}
+.dark .workspace:not(.preview) {
+  background:
+    radial-gradient(#393b49 0.9px, transparent 1px) center/17px 17px,
+    #14151d;
+}
+.dark .context .danger,
+.dark .modal .warn {
+  color: #ff959f;
+}
+.dark .toast {
+  border: 1px solid var(--line);
+  color: #f2efff;
 }

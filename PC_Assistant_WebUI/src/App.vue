@@ -12,7 +12,10 @@ import {
   MousePointerClick,
   FolderOpen,
   FileInput,
-  FilePenLine,
+  Keyboard,
+  Sun,
+  Moon,
+  ImagePlus,
   Undo2,
   Redo2,
   Download,
@@ -46,30 +49,81 @@ import JSZip from "jszip";
 import Workspace from "./Workspace.vue";
 import PluginManager from "./Monitor.vue";
 import { bridge, localHost, sharedPort, type Port } from "./bridge";
-import { decodeEspimg } from "./media";
-const pictures = ref<Record<string, string>>({});
-async function previewPicture(e: Event) {
-  const input = e.target as HTMLInputElement,
-    file = input.files?.[0],
+import {
+  assetPaths,
+  convert,
+  draft,
+  pack,
+  toPreview,
+  type Assets,
+} from "./assets";
+import {
+  bindings,
+  chord,
+  moves,
+  resolve,
+  restore,
+  type Action,
+} from "./shortcuts";
+import Shortcuts from "./Shortcuts.vue";
+const pictures = ref<Record<string, string>>({}),
+  assetPicker = ref<HTMLInputElement>();
+let assets: Assets = {};
+function install(data: Assets) {
+  const previews = Object.fromEntries(
+    Object.entries(data).map(([path, bytes]) => [path, toPreview(bytes)]),
+  );
+  assets = data;
+  pictures.value = previews;
+}
+async function importAssets(files: File[], replace = false) {
+  if (!files.length || panel.value) return;
+  const project = p.value,
     layer = a.value;
-  input.value = "";
-  if (!file || !layer) return;
+  if (!replace && files.length + project.layers.length > 24)
+    return toast("图层总数不能超过 24");
   try {
-    const { w, h, rgba } = decodeEspimg(
-      new Uint8Array(await file.arrayBuffer()),
-    );
-    const c = document.createElement("canvas");
-    c.width = w;
-    c.height = h;
-    c.getContext("2d")!.putImageData(new ImageData(rgba, w, h), 0, 0);
-    if (a.value !== layer) return;
+    const results = [];
+    for (const file of files) results.push(await convert(file));
+    if (
+      project !== p.value ||
+      panel.value ||
+      (replace && (!layer || layer !== a.value || layer.locked)) ||
+      (!replace && project.layers.length + files.length > 24)
+    )
+      return;
     remember();
-    if (!layer.text.endsWith("/" + file.name) && layer.text !== file.name)
-      layer.text = "images/" + file.name;
-    pictures.value[layer.text] = c.toDataURL();
+    for (const { w, h, bytes, path, name } of results) {
+      assets[path] = bytes;
+      pictures.value[path] = toPreview(bytes);
+      if (replace) layer.text = path;
+      else
+        sel.value =
+          project.layers.push(
+            make("image", {
+              text: path,
+              w,
+              h,
+              x: Math.floor((240 - w) / 2),
+              y: Math.floor((240 - h) / 2),
+              name,
+            }),
+          ) - 1;
+    }
+    toast(
+      files.some((f) => /\.gif$/i.test(f.name))
+        ? "已导入 GIF 首帧。完整动画请使用工作区的素材制作。"
+        : "已导入 " + files.length + " 张图片",
+    );
   } catch (err) {
     toast(err);
   }
+}
+function pickAssets(e: Event, replace = false) {
+  const input = e.target as HTMLInputElement;
+  const files = Array.from(input.files || []);
+  input.value = "";
+  void importAssets(files, replace);
 }
 import {
   make,
@@ -96,7 +150,17 @@ const icons = {
 const key = "plugpet.web.v1";
 function initial() {
   try {
-    return validate(JSON.parse(localStorage.getItem(key) || ""));
+    const data = JSON.parse(localStorage.getItem(key) || "");
+    const { embedded, ...project } = data;
+    validate(project);
+    const images: Assets = {};
+    for (const path of assetPaths(project))
+      if (embedded?.[path])
+        images[path] = Uint8Array.from(atob(embedded[path]), (c) =>
+          c.charCodeAt(0),
+        );
+    install(images);
+    return project;
   } catch {
     return example();
   }
@@ -141,20 +205,34 @@ function travel(back = true) {
   p.value = JSON.parse(from.value.pop()!);
   sel.value = -1;
 }
+let saveTimer: number | undefined;
+function flushDraft() {
+  clearTimeout(saveTimer);
+  saveTimer = undefined;
+  try {
+    validate(p.value);
+    localStorage.setItem(key, draft(p.value, assets));
+    saved.value = true;
+  } catch {
+    saved.value = false;
+  }
+}
 watch(
   p,
   () => {
-    try {
-      validate(p.value);
-      localStorage.setItem(key, snapshot());
-      saved.value = true;
-    } catch {
-      saved.value = false;
-    }
+    clearTimeout(saveTimer);
+    saveTimer = window.setTimeout(flushDraft, 140);
   },
   { deep: true },
 );
-function load(project: Project) {
+window.addEventListener("pagehide", () => {
+  if (saveTimer !== undefined) flushDraft();
+});
+function load(project: Project, data: Assets = {}) {
+  validate(project);
+  install(data);
+  clipboard.value = undefined;
+  resetView();
   p.value = validate(project);
   undo.value = [];
   redo.value = [];
@@ -310,7 +388,7 @@ const menuItems = computed(() => {
   const pasteItem = {
     label: "粘贴",
     icon: ClipboardPaste,
-    hot: "Ctrl+V",
+    hot: keys.value.paste,
     run: paste,
     disabled: !clipboard.value || full,
   };
@@ -326,14 +404,14 @@ const menuItems = computed(() => {
       {
         label: "撤销",
         icon: Undo2,
-        hot: "Ctrl+Z",
+        hot: keys.value.undo,
         run: () => travel(),
         disabled: !undo.value.length,
       },
       {
         label: "重做",
         icon: Redo2,
-        hot: "Ctrl+Y",
+        hot: keys.value.redo,
         run: () => travel(false),
         disabled: !redo.value.length,
       },
@@ -342,16 +420,16 @@ const menuItems = computed(() => {
     {
       label: "剪切",
       icon: Scissors,
-      hot: "Ctrl+X",
+      hot: keys.value.cut,
       run: () => copyLayer(true),
       disabled: l.locked,
     },
-    { label: "复制", icon: Copy, hot: "Ctrl+C", run: () => copyLayer() },
+    { label: "复制", icon: Copy, hot: keys.value.copy, run: () => copyLayer() },
     pasteItem,
     {
       label: "创建副本",
       icon: CopyPlus,
-      hot: "Ctrl+D",
+      hot: keys.value.duplicate,
       run: duplicate,
       disabled: full,
     },
@@ -364,12 +442,14 @@ const menuItems = computed(() => {
     },
     {
       label: "上移一层",
+      hot: keys.value.up,
       icon: ChevronUp,
       run: () => reorder(1),
       disabled: l.locked || sel.value === last,
     },
     {
       label: "下移一层",
+      hot: keys.value.down,
       icon: ChevronDown,
       run: () => reorder(-1),
       disabled: l.locked || sel.value === 0,
@@ -382,19 +462,21 @@ const menuItems = computed(() => {
     },
     {
       label: l.hidden ? "显示" : "隐藏",
+      hot: keys.value.hide,
       icon: l.hidden ? Eye : EyeOff,
       divider: true,
       run: () => toggle("hidden"),
     },
     {
       label: l.locked ? "解锁" : "锁定",
+      hot: keys.value.lock,
       icon: l.locked ? Unlock : Lock,
       run: () => toggle("locked"),
     },
     {
       label: "删除",
       icon: Trash2,
-      hot: "Del",
+      hot: keys.value.remove,
       danger: true,
       divider: true,
       run: remove,
@@ -429,69 +511,187 @@ function closePanel() {
   if (!transfer.value && (!manager.value || manager.value.canClose()))
     panel.value = "";
 }
+const keys = ref(restore()),
+  dark = ref(false),
+  viewport = ref<HTMLElement>(),
+  panX = ref(0),
+  panY = ref(0),
+  hand = ref(false),
+  panning = ref(false);
+try {
+  dark.value = localStorage.getItem("plugpet.theme") === "dark";
+} catch {}
+watch(
+  dark,
+  (value) => {
+    document.documentElement.classList.toggle("dark", value);
+    try {
+      localStorage.setItem("plugpet.theme", value ? "dark" : "light");
+    } catch {}
+  },
+  { immediate: true },
+);
+const tip = (id: Action) => bindings[id][0] + " · " + keys.value[id];
+function resetView(actual = false) {
+  const v = viewport.value;
+  zoom.value = actual
+    ? 1
+    : v
+      ? Math.max(
+          0.5,
+          Math.min(
+            8,
+            Math.floor(
+              (Math.min(v.clientWidth - 48, v.clientHeight - 80) / 240) * 100,
+            ) / 100,
+          ),
+        )
+      : 2;
+  panX.value = panY.value = 0;
+}
+function boundPan() {
+  const v = viewport.value;
+  if (!v) return;
+  const limit = (n: number, dim: number) =>
+    Math.sign(n) * Math.min(Math.abs(n), dim / 2 + zoom.value * 120 - 42);
+  panX.value = limit(panX.value, v.clientWidth);
+  panY.value = limit(panY.value, v.clientHeight);
+}
+function scaleView(delta: number, event?: WheelEvent) {
+  const v = viewport.value;
+  if (!v) return;
+  const r = v.getBoundingClientRect(),
+    x = event ? event.clientX - r.left - r.width / 2 : 0,
+    y = event ? event.clientY - r.top - r.height / 2 : 0;
+  const next = Math.min(
+    8,
+    Math.max(0.5, Math.round((zoom.value + delta) * 100) / 100),
+  );
+  const ratio = next / zoom.value;
+  panX.value = x + (panX.value - x) * ratio;
+  panY.value = y + (panY.value - y) * ratio;
+  zoom.value = next;
+  boundPan();
+}
+function wheel(e: WheelEvent) {
+  if (panel.value) return;
+  e.preventDefault();
+  dismiss();
+  const id = resolve(keys.value, chord(e));
+  const d =
+    (e.deltaY || e.deltaX) *
+    (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 240 : 1);
+  if (id === "zoomWheel") scaleView(-Math.sign(d) * 0.25, e);
+  else if (id === "horizontal") panX.value -= d;
+  else if (id === "vertical") {
+    if (e.deltaY) panY.value -= d;
+    else panX.value -= d;
+  }
+  boundPan();
+}
+function startPan(e: PointerEvent) {
+  if (panel.value || !(e.button === 1 || (hand.value && e.button === 0)))
+    return;
+  e.preventDefault();
+  e.stopPropagation();
+  const el = e.currentTarget as HTMLElement;
+  const x = panX.value,
+    y = panY.value;
+  el.setPointerCapture(e.pointerId);
+  panning.value = true;
+  el.onpointermove = (ev) => {
+    panX.value = x + ev.clientX - e.clientX;
+    panY.value = y + ev.clientY - e.clientY;
+    boundPan();
+  };
+  el.onlostpointercapture = () => {
+    el.onpointermove = null;
+    panning.value = false;
+  };
+}
+watch(panel, () => {
+  hand.value = false;
+});
+window.addEventListener("blur", () => (hand.value = false));
+window.addEventListener("resize", boundPan);
+window.onkeyup = (e) => {
+  if (keys.value.hand.endsWith(chord(e).split("+").pop() || " "))
+    hand.value = false;
+};
 window.onkeydown = (e) => {
+  if (e.isComposing) return;
   if (e.key === "Escape" && menu.value) return dismiss();
   if (e.key === "Escape") return closePanel();
+  if (panel.value) return;
   if (
-    !panel.value &&
-    (e.ctrlKey || e.metaKey) &&
-    ["s", "o", "i", "e"].includes(e.key.toLowerCase())
-  ) {
-    e.preventDefault();
-    dismiss();
-    switch (e.key.toLowerCase()) {
-      case "s":
-        void saveProject(e.shiftKey);
-        break;
-      case "o":
-        void openProject();
-        break;
-      case "i":
-        importFile.value?.click();
-        break;
-      case "e":
-        panel.value = "导出";
-        break;
-    }
-    return;
-  }
+    menu.value &&
+    ["Tab", "Home", "End", "ArrowDown", "ArrowUp", "Enter", " "].includes(e.key)
+  )
+    return menuKey(e);
+  const id = resolve(keys.value, chord(e));
+  if (!id) return;
   if (
-    panel.value ||
-    /INPUT|SELECT|TEXTAREA/.test((e.target as HTMLElement).tagName)
+    (e.target as HTMLElement)?.closest(
+      "input,select,textarea,[contenteditable]",
+    ) &&
+    !(id === "save" && (e.ctrlKey || e.metaKey))
   )
     return;
-  if (e.ctrlKey || e.metaKey) {
-    const shortcuts: Record<string, () => void> = {
-      z: () => travel(!e.shiftKey),
-      y: () => travel(false),
-      v: paste,
-      ...(a.value
-        ? { c: () => copyLayer(), x: () => copyLayer(true), d: duplicate }
-        : {}),
-    };
-    const action = shortcuts[e.key.toLowerCase()];
-    if (action) {
-      e.preventDefault();
-      action();
-      dismiss();
-    }
+  if (id === "hand") {
+    hand.value = true;
+    e.preventDefault();
     return;
   }
-  if (menu.value && e.key !== "Delete") return menuKey(e);
-  dismiss();
-  if (!a.value || a.value.locked) return;
-  if (e.key === "Delete") remove();
-  if (e.key.startsWith("Arrow")) {
-    e.preventDefault();
+  const delta = moves[id];
+  e.preventDefault();
+  if (delta) {
+    if (!a.value || a.value.locked) return;
     remember();
     const step = e.shiftKey ? 10 : 1;
-    move(
-      a.value.x +
-        step * (Number(e.key === "ArrowRight") - Number(e.key === "ArrowLeft")),
-      a.value.y +
-        step * (Number(e.key === "ArrowDown") - Number(e.key === "ArrowUp")),
-    );
+    move(a.value.x + step * delta[0], a.value.y + step * delta[1]);
+    return;
   }
+  if (e.repeat && !["zoomIn", "zoomOut"].includes(id)) return;
+  const actions: Partial<Record<Action, () => unknown>> = {
+    save: saveProject,
+    open: openProject,
+    import: () => importFile.value?.click(),
+    asset: () => assetPicker.value?.click(),
+    settings: () => (panel.value = "快捷键设置"),
+    preview: () => (panel.value = "界面预览"),
+    export: () => (panel.value = "导出"),
+    fit: () => resetView(),
+    actual: () => resetView(true),
+    zoomIn: () => scaleView(0.25),
+    zoomOut: () => scaleView(-0.25),
+    undo: () => travel(),
+    redo: () => travel(false),
+    redoAlt: () => travel(false),
+    paste,
+    copy: () => copyLayer(),
+    cut: () => copyLayer(true),
+    duplicate,
+    remove,
+    up: () => reorder(1),
+    down: () => reorder(-1),
+    hide: () => toggle("hidden"),
+    lock: () => toggle("locked"),
+  };
+  if (
+    a.value ||
+    ![
+      "up",
+      "down",
+      "hide",
+      "lock",
+      "duplicate",
+      "copy",
+      "cut",
+      "remove",
+    ].includes(id)
+  )
+    actions[id]?.();
+  dismiss();
 };
 function display(l: Layer) {
   const d = clock.value,
@@ -559,20 +759,25 @@ async function openProject() {
   }
 }
 async function importProject(file: File, source?: FileSystemFileHandle) {
-  if (file.size > 2 * 1024 * 1024) throw Error("界面文件或工程不能超过 2 MiB");
+  if (file.size > 6 * 1024 * 1024) throw Error("界面文件或工程不能超过 6 MiB");
+  const data: Assets = {};
   let project: Project;
   if (/\.pproj$/i.test(file.name)) {
     const zip = await JSZip.loadAsync(file);
     const entry = zip.file("project.json");
     if (!entry) throw Error("工程缺少 project.json");
     project = validate(JSON.parse(await entry.async("string")));
+    for (const path of assetPaths(project)) {
+      const asset = zip.file("assets/" + path);
+      if (asset) data[path] = await asset.async("uint8array");
+    }
   } else if (/\.json$/i.test(file.name))
     project = validate(JSON.parse(await file.text()));
   else if (/\.txt$/i.test(file.name))
     project = importUI(await file.text(), file.name.slice(0, -4));
   else throw Error("支持 .pproj、.json 和界面 .txt");
   if (!canReplace()) return;
-  load(project);
+  load(project, data);
   if (source && /\.pproj$/i.test(file.name)) {
     handle = source;
     savedFile.value = file.name;
@@ -601,14 +806,15 @@ async function read(e: Event, project = false) {
     toast(err);
   }
 }
-async function saveProject(asCopy = false) {
+async function saveProject() {
   if (saving.value) return;
   saving.value = true;
   try {
     validate(p.value);
     const data = snapshot(),
       name = filename() + ".pproj";
-    let target = asCopy ? undefined : handle;
+    let target = handle;
+    const zip = pack(new JSZip(), p.value, assets, "assets/");
     if (!target && dialogs.showSaveFilePicker) {
       target = await dialogs.showSaveFilePicker({
         types,
@@ -616,7 +822,7 @@ async function saveProject(asCopy = false) {
         excludeAcceptAllOption: true,
       });
     }
-    const blob = await new JSZip()
+    const blob = await zip
       .file("project.json", data)
       .generateAsync({ type: "blob" });
     if (target) {
@@ -660,7 +866,7 @@ function exportFile(format: "txt" | "json") {
 }
 async function exportCard() {
   try {
-    const zip = new JSZip();
+    const zip = pack(new JSZip(), p.value, assets);
     zip.file("ui/web" + id.value + ".txt", compile(p.value));
     const cfg = attach(config.value, id.value);
     if (new Blob([cfg]).size > 65536) throw Error("配置超过 64 KiB");
@@ -805,11 +1011,11 @@ async function connect(com = "") {
 <template>
   <header>
     <b class="brand"><Bot /> PlugPet</b>
-    <button title="空白工程" @click="newProject">
+    <button title="空白工程" aria-label="空白工程" @click="newProject">
       <FilePlus2 />
     </button>
-    <button title="打开工程 · Ctrl+O" @click="openProject">
-      <FolderOpen />打开
+    <button :title="tip('open')" aria-label="打开工程" @click="openProject">
+      <FolderOpen />
     </button>
     <input
       hidden
@@ -826,28 +1032,43 @@ async function connect(com = "") {
       @change="read($event, true)"
     />
     <button
-      title="导入界面 TXT、工程 JSON 或 PPROJ · Ctrl+I"
+      :title="tip('import')"
+      aria-label="导入工程"
       @click="importFile?.click()"
     >
-      <FileInput />导入
-    </button>
-    <button title="保存工程 · Ctrl+S" :disabled="saving" @click="saveProject()">
-      <Save />{{ saving ? "保存中" : "保存" }}
+      <FileInput />
     </button>
     <button
-      title="工程另存为 · Ctrl+Shift+S"
+      :title="tip('save')"
+      aria-label="保存工程"
       :disabled="saving"
-      @click="saveProject(true)"
+      @click="saveProject()"
     >
-      <FilePenLine />另存为
+      <Save />
+    </button>
+    <button
+      :title="tip('settings')"
+      aria-label="快捷键设置"
+      @click="panel = '快捷键设置'"
+    >
+      <Keyboard />
     </button>
     <span class="grow"></span>
+    <button
+      :title="dark ? '切换浅色主题' : '切换深色主题'"
+      :aria-label="dark ? '切换浅色主题' : '切换深色主题'"
+      @click="dark = !dark"
+    >
+      <Sun v-if="dark" /><Moon v-else />
+    </button>
     <button @click="panel = '工作区'"><Layers />工作区</button>
     <button @click="panel = '设备串口'">
       <Usb />{{ connected ? shared || "串口已打开" : "连接设备" }}
     </button>
-    <button class="outline" @click="panel = '界面预览'"><Play />预览</button>
-    <button class="primary" title="导出 · Ctrl+E" @click="panel = '导出'">
+    <button class="outline" :title="tip('preview')" @click="panel = '界面预览'">
+      <Play />预览
+    </button>
+    <button class="primary" :title="tip('export')" @click="panel = '导出'">
       <Download />导出
     </button>
   </header>
@@ -856,11 +1077,33 @@ async function connect(com = "") {
       <h3>
         <Layers />图层 <small>{{ p.layers.length }} / 24</small
         ><span class="grow"></span
-        ><button @click="sel = -1" title="画布设置">
+        ><input
+          hidden
+          multiple
+          ref="assetPicker"
+          type="file"
+          accept=".espimg,.png,.jpg,.jpeg,.webp,.gif,.bmp"
+          @change="pickAssets($event)"
+        />
+        <button
+          aria-label="导入素材"
+          :title="tip('asset')"
+          @click="assetPicker?.click()"
+        >
+          <ImagePlus />
+        </button>
+        <button @click="sel = -1" title="画布设置">
           <SlidersHorizontal />
         </button>
       </h3>
-      <div class="list" @contextmenu="context($event)">
+      <div
+        class="list"
+        @dragover.prevent
+        @drop.prevent="
+          importAssets(Array.from($event.dataTransfer?.files || []))
+        "
+        @contextmenu="context($event)"
+      >
         <div
           v-for="{ item, i } in stack"
           :key="i"
@@ -891,7 +1134,7 @@ async function connect(com = "") {
             <EyeOff v-if="item.hidden" /><Eye v-else />
           </button>
         </div>
-        <p v-if="!stack.length">从组件库添加第一个图层</p>
+        <p v-if="!stack.length">拖入图片，或从组件库添加图层。</p>
       </div>
       <section>
         <h3>组件库</h3>
@@ -904,9 +1147,13 @@ async function connect(com = "") {
     </aside>
     <article>
       <nav>
-        <button :disabled="!undo.length" @click="travel()" title="撤销">
+        <button :disabled="!undo.length" @click="travel()" :title="tip('undo')">
           <Undo2 /></button
-        ><button :disabled="!redo.length" @click="travel(false)" title="重做">
+        ><button
+          :disabled="!redo.length"
+          @click="travel(false)"
+          :title="tip('redo')"
+        >
           <Redo2 /></button
         ><i></i
         ><input
@@ -917,20 +1164,44 @@ async function connect(com = "") {
           maxlength="32"
         />
         <span class="grow"></span
-        ><button @click="zoom = Math.max(0.5, zoom - 0.25)"><Minus /></button
-        >{{ zoom * 100 }}%<button @click="zoom = Math.min(4, zoom + 0.25)">
-          <Plus /></button
-        ><button title="重置缩放" @click="zoom = 2"><Scan /></button>
+        ><button :title="tip('zoomOut')" @click="scaleView(-0.25)">
+          <Minus />
+        </button>
+        <button
+          class="zoomLevel"
+          :title="tip('actual')"
+          @click="resetView(true)"
+        >
+          {{ Math.round(zoom * 100) }}%
+        </button>
+        <button :title="tip('zoomIn')" @click="scaleView(0.25)">
+          <Plus />
+        </button>
+        <button :title="tip('fit')" @click="resetView()"><Scan /></button>
       </nav>
       <div
         class="workspace"
+        ref="viewport"
+        @wheel="wheel"
+        @pointerdown.capture="startPan"
+        @dragover.prevent
+        @drop.prevent="
+          importAssets(Array.from($event.dataTransfer?.files || []))
+        "
         @contextmenu="context($event)"
-        :class="{ preview: panel === '界面预览' }"
+        :class="{ preview: panel === '界面预览', hand, panning }"
         @pointerdown.self="sel = -1"
       >
         <div
           class="wrap"
-          :style="{ width: 240 * zoom + 'px', height: 240 * zoom + 'px' }"
+          :style="{
+            width: 240 * zoom + 'px',
+            height: 240 * zoom + 'px',
+            transform:
+              panel === '界面预览'
+                ? 'none'
+                : 'translate(' + panX + 'px,' + panY + 'px)',
+          }"
         >
           <div class="caption">
             <Monitor /> ST7789 <span class="grow"></span>240 × 240
@@ -1085,20 +1356,27 @@ async function connect(com = "") {
               ></template
             >
             <template v-if="a.kind === 'image'">
-              <label class="outline"
-                >载入 ESPIMG 预览<input
+              <label class="outline replaceAsset"
+                >替换素材<input
                   type="file"
-                  accept=".espimg"
+                  accept=".espimg,.gif,.png,.jpg,.jpeg,.webp,.bmp"
                   hidden
-                  @change="previewPicture"
+                  @change="pickAssets($event, true)"
               /></label>
               <input
+                :readonly="!!pictures[a.text]"
                 v-model="a.text"
                 placeholder="images/logo.espimg"
                 maxlength="80"
                 @focus="remember"
               />
-              <p>工程只保存卡内路径，图片须另行复制。</p>
+              <p>
+                {{
+                  pictures[a.text]
+                    ? "素材已嵌入工程，将随资源包导出。"
+                    : "外部路径，请另行复制卡内文件。"
+                }}
+              </p>
             </template>
             <template v-if="a.kind === 'line'"
               ><input v-model="a.text" maxlength="80" @focus="remember" />
@@ -1174,13 +1452,26 @@ async function connect(com = "") {
   >
     <div
       class="modal"
-      :style="panel === '插件管理' ? { width: 'min(770px,95vw)' } : {}"
+      :style="
+        ['插件管理', '快捷键设置'].includes(panel)
+          ? { width: 'min(770px,95vw)' }
+          : {}
+      "
     >
       <h3>
         {{ panel }}<span class="grow"></span
         ><button @click="closePanel"><X /></button>
       </h3>
-      <PluginManager v-if="panel === '插件管理'" ref="manager" />
+      <Shortcuts
+        v-if="panel === '快捷键设置'"
+        :keys="keys"
+        @apply="
+          keys = $event;
+          panel = '';
+          toast('快捷键已保存');
+        "
+      />
+      <PluginManager v-else-if="panel === '插件管理'" ref="manager" />
       <template v-else-if="panel === '设备串口'">
         <div class="actions" v-if="localHost">
           <button class="outline" @click="panel = '插件管理'">插件管理</button>
@@ -1260,7 +1551,10 @@ async function connect(com = "") {
           <button @click="exportFile('txt')"><Download />界面 TXT</button>
           <button @click="exportFile('json')"><Download />工程 JSON</button>
         </div>
-        <p>TXT 仅导出可见组件。JSON 保留全部图层和编辑属性。</p>
+        <p>
+          TXT 仅导出可见组件。JSON 只保留图层和属性。携带图片请保存 .pproj
+          或下载资源包。
+        </p>
         <h3>TF 卡资源包</h3>
         <p>
           选择原有 config.txt
