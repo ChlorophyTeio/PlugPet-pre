@@ -498,10 +498,11 @@ static bool s_uart_ready;
 static lv_disp_t *s_lv_disp;
 static lv_obj_t *s_anim_img;        /* 当前动画的 lv_img 控件 */
 static bool s_ui_dirty;
+static lv_obj_t *s_splash, *s_splash_logo, *s_splash_progress;
+static uint32_t s_splash_start, s_splash_last;
+static unsigned s_splash_max_gap;
+static sys_cmd_t s_boot_play;
 static bool s_boot_anim_pending;
-static bool s_boot_frame_pending;
-static int64_t s_boot_last_flush;
-static unsigned s_boot_frames, s_boot_max_gap_ms;
 static int64_t s_app_start_us;
 static DMA_ATTR uint8_t s_anim_read_buf[ANIM_JOB_IO_CHUNK];
 static esp_timer_handle_t s_lv_tick_timer;
@@ -544,13 +545,12 @@ static void anim_stop_playing(bool hide);
 static void img_buf_release(img_buf_t *b);
 static void img_mirror_in_place(img_buf_t *b, bool mirror_x, bool mirror_y);
 static bool img_prepare(img_buf_t *b, int w, int h, bool mirror_x, bool mirror_y);
-static void fill_frame_dsc_from(const img_buf_t *frames, int i);
 static bool espimg_load(const char *path, img_buf_t *buf);
 static void ui_refresh(void);
 static void ui_debug_stats(void);
 static bool image_build_one(int i);
 static bool ui_build_one(int i);
-static void preload_always(bool animations, bool other);
+static void preload_always(void);
 static void handle_sa_fields(char *arg, bool startup);
 static void fill_frame_dsc_from(const img_buf_t *frames, int i);
 static void event_normalize_cmd(char *cmd);
@@ -1165,23 +1165,7 @@ static void ui_tick_cb(void *arg)
 static void ui_flush_pending(void)
 {
     if (s_ui_dirty) {
-        bool sent = lcd_draw(0, 0, LCD_H_RES, LCD_V_RES, s_lcd_fb);
-        if (sent && s_boot_anim_pending && s_boot_last_flush && s_anim_active) {
-            int64_t now = esp_timer_get_time();
-            unsigned gap = (unsigned)((now - s_boot_last_flush) / 1000);
-            if (gap > s_boot_max_gap_ms) {
-                s_boot_max_gap_ms = gap;
-            }
-            s_boot_last_flush = now;
-            s_boot_frames++;
-        }
-        if (sent && s_boot_frame_pending) {
-            int64_t now = esp_timer_get_time();
-            s_boot_last_flush = now;
-            s_boot_frame_pending = false;
-            ESP_LOGI(TAG, "boot first animation frame transferred: %lld us since app_main, %lld us on device",
-                     (long long)(now - s_app_start_us), (long long)now);
-        }
+        lcd_draw(0, 0, LCD_H_RES, LCD_V_RES, s_lcd_fb);
         s_ui_dirty = false;
     }
 }
@@ -1192,6 +1176,72 @@ static void ui_refresh(void)
         lv_timer_handler();
         ui_flush_pending();
     }
+}
+
+/* The render task owns both the splash and LVGL. No TF assets are needed. */
+static void splash_refresh(void)
+{
+    if (!s_splash) {
+        return;
+    }
+    uint32_t now = lv_tick_get();
+    uint32_t gap = now - s_splash_last;
+    if (gap < 60) {
+        return;
+    }
+    if (gap > s_splash_max_gap) {
+        s_splash_max_gap = gap;
+    }
+    s_splash_last = now;
+    int phase = (int)((now - s_splash_start) % 2400) * 360 / 2400;
+    int glow = (lv_trigo_sin(phase) + 32768) / 512;
+    lv_obj_set_style_text_opa(s_splash_logo, 127 + glow, 0);
+    lv_obj_align(s_splash_logo, LV_ALIGN_CENTER, 0, -9 - glow / 24);
+    if (s_anim_job.active && s_boot_anim_pending && s_anim_job.idx == s_boot_play.index) {
+        lv_bar_set_value(s_splash_progress, 100 * s_anim_job.frame / s_anim_job.count,
+                         LV_ANIM_OFF);
+    }
+    lv_refr_now(s_lv_disp);
+    ui_flush_pending();
+}
+
+static void splash_show(void)
+{
+    if (!s_lv_disp) {
+        return;
+    }
+    s_splash = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(s_splash);
+    lv_obj_set_size(s_splash, LCD_H_RES, LCD_V_RES);
+    lv_obj_set_style_bg_color(s_splash, lv_color_hex(0x08121E), 0);
+    lv_obj_set_style_bg_opa(s_splash, LV_OPA_COVER, 0);
+    s_splash_logo = lv_label_create(s_splash);
+    lv_label_set_text(s_splash_logo, "PlugPet");
+    lv_obj_set_style_text_font(s_splash_logo, &lv_font_montserrat_32, 0);
+    lv_obj_set_style_text_color(s_splash_logo, lv_color_hex(0x77F4D2), 0);
+    lv_obj_align(s_splash_logo, LV_ALIGN_CENTER, 0, -12);
+    s_splash_progress = lv_bar_create(s_splash);
+    lv_obj_set_size(s_splash_progress, 128, 5);
+    lv_obj_align(s_splash_progress, LV_ALIGN_CENTER, 0, 34);
+    lv_obj_set_style_bg_color(s_splash_progress, lv_color_hex(0x233C50), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s_splash_progress, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_splash_progress, lv_color_hex(0x77F4D2), LV_PART_INDICATOR);
+    lv_refr_now(s_lv_disp);
+    ui_flush_pending();
+    s_splash_start = s_splash_last = lv_tick_get();
+    ESP_LOGI(TAG, "PlugPet splash: %lld us since app_main",
+             (long long)(esp_timer_get_time() - s_app_start_us));
+}
+
+static void splash_close(void)
+{
+    if (s_splash) {
+        lv_obj_del(s_splash);
+        s_splash = NULL;
+        ESP_LOGI(TAG, "splash closed after %lu ms, max refresh gap %u ms",
+                 (unsigned long)(lv_tick_get() - s_splash_start), s_splash_max_gap);
+    }
+    s_boot_anim_pending = false;
 }
 
 static void ui_style_box(lv_obj_t *o)
@@ -3524,9 +3574,6 @@ static void anim_job_finish_frame(void)
     c->bytes += bytes;
     s_anim_cache_bytes += bytes;
 
-    if (j->startup && s_cur_anim == j->idx) {
-        fill_frame_dsc_from(c->base, j->frame);
-    }
     j->frame++;
     if (j->frame < j->count) {
         j->phase = ANIM_JOB_OPEN;
@@ -3876,9 +3923,7 @@ static bool anim_job_step(void)
 static void anim_job_finish_sync(void)
 {
     while (s_anim_job.active) {
-        if (s_boot_anim_pending && s_anim_job.idx != s_cur_anim) {
-            anim_tick();
-        }
+        splash_refresh();
         if (!anim_job_step()) {
             break;
         }
@@ -4034,19 +4079,7 @@ static void anim_start(const sys_cmd_t *cmd, bool startup)
 
     bool was_cached = s_anim_cache[idx].valid;
     int mode = (cmd->mirror_x ? 1 : 0) | (cmd->mirror_y ? 2 : 0);
-    anim_cache_t *c = &s_anim_cache[idx];
-    bool progressive = startup && mode == 0 && anim_job_begin(idx);
-    if (progressive) {
-        s_anim_job.startup = true;
-        while (s_anim_job.active && s_anim_job.frame == 0) {
-            anim_job_step();
-        }
-        if (!s_anim_job.active) {
-            c = NULL;
-        }
-    } else {
-        c = anim_cache_ensure(idx);
-    }
+    anim_cache_t *c = anim_cache_ensure(idx);
     if (c == NULL && !was_cached && s_cur_anim >= 0 && s_cur_anim != idx &&
         !s_anim_cache[s_cur_anim].pinned) {
         /* 大动画（3B/px）切换时旧缓存可能占满预算且被“正在播放”保护：
@@ -4085,8 +4118,7 @@ static void anim_start(const sys_cmd_t *cmd, bool startup)
         }
     }
 
-    int ready = progressive ? s_anim_job.frame : count;
-    for (int i = 0; i < ready; i++) {
+    for (int i = 0; i < count; i++) {
         fill_frame_dsc_from(active, i);
     }
 
@@ -4132,11 +4164,8 @@ static void anim_start(const sys_cmd_t *cmd, bool startup)
     lv_obj_set_pos(s_anim_img, x, y);
     lv_obj_clear_flag(s_anim_img, LV_OBJ_FLAG_HIDDEN);
     if (startup) {
-        s_boot_frame_pending = x < LCD_H_RES && y < LCD_V_RES &&
-                               x > -fw && y > -fh;
         lv_refr_now(s_lv_disp);
         ui_flush_pending();
-        s_boot_frame_pending = false;
     } else {
         ui_refresh();
     }
@@ -4166,11 +4195,6 @@ static void anim_tick(void)
 
     anim_cfg_t *a = &s_cfg.anims[s_cur_anim];
     int next = s_cur_frame + 1;
-    if (s_anim_job.active && s_anim_job.startup && s_anim_job.idx == s_cur_anim) {
-        if (next < s_anim_frame_count && next >= s_anim_job.frame) {
-            return;  /* Keep the last complete image while the next frame loads. */
-        }
-    }
     if (next >= s_anim_frame_count) {
         s_play_cycles++;
         bool completed = (s_play_times > 0 &&
@@ -4239,16 +4263,13 @@ static const char *res_class_name(res_class_t cls)
 }
 
 /* [always] 的资源：初始化即加载并 pin，ul 不可卸载 */
-static void preload_always(bool animations, bool other)
+static void preload_always(void)
 {
     if (!s_cfg.loaded) {
         return;
     }
     for (int i = 0; i < s_cfg.always_count; i++) {
         const always_item_t *it = &s_cfg.always[i];
-        if (it->cls == RES_CLASS_ANIM ? !animations : !other) {
-            continue;
-        }
         switch (it->cls) {
         case RES_CLASS_ANIM: {
             if (!s_cfg.anims[it->num].valid) {
@@ -4699,7 +4720,9 @@ static bool sd_update_commit(const char *path, const char *rel)
 
 static bool system_reload(void)
 {
-    s_boot_anim_pending = false;
+    if (s_boot_anim_pending) {
+        splash_close();
+    }
     anim_job_abort(false);
     anim_stop_playing(true);
     s_cur_anim = -1;
@@ -4708,6 +4731,7 @@ static bool system_reload(void)
     ui_delete_dynamic();
 
     if (!sys_config_load()) {
+        splash_close();
         touch_set_thresholds(s_touch_defaults);
         ESP_LOGE(TAG, "config not loaded; showing background only");
         memset(&s_cfg, 0, sizeof(s_cfg));
@@ -4747,13 +4771,17 @@ static bool system_reload(void)
         event_normalize_cmd(action);
         if (ascii_ieq_n(action, "sa:", 3) && isdigit((unsigned char)action[3])) {
             startup_done = true;
-            preload_always(false, true);
+            preload_always();
+            lv_fs_selftest();
             handle_sa_fields(action + 3, true);
-            s_boot_anim_pending = true;
+            if (!s_boot_anim_pending) {
+                splash_close();
+            }
             return true;
         }
     }
-    preload_always(true, true);
+    preload_always();
+    splash_close();
     lv_fs_selftest();
     ui_debug_stats();
     print_config_list();
@@ -4868,6 +4896,10 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
         return;
     }
     if (cmd->type == SYS_CMD_STOP || cmd->type == SYS_CMD_PLAY) {
+        if (s_boot_anim_pending) {
+            splash_close();
+            anim_job_abort(false);
+        }
         ram_preview_clear();
     }
 
@@ -4888,9 +4920,6 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
         break;
 
     case SYS_CMD_STOP:
-        if (s_anim_job.active && s_anim_job.startup && s_anim_job.idx == s_cur_anim) {
-            anim_job_abort(false);
-        }
         if (s_cur_anim >= 0 && s_cur_anim < SYS_MAX_ANIMS &&
             s_anim_cache[s_cur_anim].valid) {
             int idx = s_cur_anim;
@@ -4993,16 +5022,20 @@ static void render_task(void *arg)
     (void)arg;
     TickType_t last_retry = xTaskGetTickCount();
 
+    splash_show();
     system_reload();
 
     while (true) {
-        if (s_boot_anim_pending && !s_anim_job.active) {
-            preload_always(true, false);
-            s_boot_anim_pending = false;
-            ESP_LOGI(TAG, "boot loading: %u subsequent transfers, max gap %u ms",
-                     s_boot_frames, s_boot_max_gap_ms);
-            lv_fs_selftest();
-            ui_debug_stats();
+        if (s_boot_anim_pending) {
+            splash_refresh();
+            if (!s_anim_job.active) {
+                bool ready = s_anim_cache[s_boot_play.index].valid;
+                splash_close();
+                if (ready) {
+                    anim_start(&s_boot_play, true);
+                }
+                ui_debug_stats();
+            }
         }
         if (s_cmd_queue != NULL) {
             sys_cmd_t cmd;
@@ -5034,6 +5067,11 @@ static void render_task(void *arg)
             continue;
         }
 
+        if (s_boot_anim_pending) {
+            anim_load_pump(ANIM_JOB_PUMP_IDLE_MS);
+            vTaskDelay(1);
+            continue;
+        }
         if (s_anim_active) {
             anim_tick();
             ml_tick();          /* ml 位移/自动销毁在动画播放时也继续 */
@@ -5416,7 +5454,14 @@ static void handle_sa_fields(char *arg, bool startup)
     }
 
     if (startup) {
-        anim_start(&cmd, true);
+        if (s_splash && anim_job_begin(cmd.index)) {
+            s_boot_play = cmd;
+            s_boot_anim_pending = true;
+            s_anim_job.startup = !cmd.mirror_x && !cmd.mirror_y;
+        } else {
+            splash_close();
+            anim_start(&cmd, true);
+        }
     } else {
         queue_cmd(&cmd);
     }
