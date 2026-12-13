@@ -8,6 +8,8 @@ import {
   RectangleEllipsis,
   MousePointerClick,
   FolderOpen,
+  FileInput,
+  FilePenLine,
   Undo2,
   Redo2,
   Download,
@@ -42,6 +44,7 @@ import {
   make,
   example,
   compile,
+  importUI,
   validate,
   attach,
   names,
@@ -117,8 +120,14 @@ watch(
   { deep: true },
 );
 function load(project: Project) {
-  remember();
   p.value = validate(project);
+  undo.value = [];
+  redo.value = [];
+  config.value = "";
+  hasConfig.value = false;
+  handle = undefined;
+  savedFile.value = "";
+  baseline.value = snapshot();
   sel.value = -1;
 }
 function add(item: Layer) {
@@ -384,6 +393,29 @@ window.onkeydown = (e) => {
   if (e.key === "Escape" && menu.value) return dismiss();
   if (e.key === "Escape") panel.value = "";
   if (
+    !panel.value &&
+    (e.ctrlKey || e.metaKey) &&
+    ["s", "o", "i", "e"].includes(e.key.toLowerCase())
+  ) {
+    e.preventDefault();
+    dismiss();
+    switch (e.key.toLowerCase()) {
+      case "s":
+        void saveProject(e.shiftKey);
+        break;
+      case "o":
+        void openProject();
+        break;
+      case "i":
+        importFile.value?.click();
+        break;
+      case "e":
+        panel.value = "导出";
+        break;
+    }
+    return;
+  }
+  if (
     panel.value ||
     /INPUT|SELECT|TEXTAREA/.test((e.target as HTMLElement).tagName)
   )
@@ -443,9 +475,70 @@ function download(blob: Blob, name: string) {
   setTimeout(() => URL.revokeObjectURL(link.href), 5000);
 }
 const openFile = ref<HTMLInputElement>(),
+  importFile = ref<HTMLInputElement>(),
   config = ref(""),
   id = ref(7),
   hasConfig = ref(false);
+const baseline = ref(snapshot()),
+  savedFile = ref(""),
+  saving = ref(false);
+const dirty = computed(() => baseline.value !== snapshot());
+let handle: FileSystemFileHandle | undefined;
+const dialogs = window as Window & {
+  showSaveFilePicker?: (options: object) => Promise<FileSystemFileHandle>;
+  showOpenFilePicker?: (options: object) => Promise<FileSystemFileHandle[]>;
+};
+const types = [
+  { description: "PlugPet 工程", accept: { "application/zip": [".pproj"] } },
+];
+const filename = () =>
+  p.value.name.replace(/[\\/:*?"<>|]/g, "_").trim() || "PlugPet";
+function report(err: unknown) {
+  if (!(err instanceof DOMException && err.name === "AbortError")) toast(err);
+}
+function canReplace() {
+  return (
+    !saving.value &&
+    (!dirty.value ||
+      confirm("当前工程有未保存的修改。继续将覆盖浏览器草稿，确定吗？"))
+  );
+}
+function newProject() {
+  if (canReplace()) load({ ...example(), layers: [], name: "新建界面" });
+}
+async function openProject() {
+  if (!dialogs.showOpenFilePicker) return openFile.value?.click();
+  try {
+    const [source] = await dialogs.showOpenFilePicker({
+      types,
+      excludeAcceptAllOption: true,
+    });
+    await importProject(await source.getFile(), source);
+  } catch (err) {
+    report(err);
+  }
+}
+async function importProject(file: File, source?: FileSystemFileHandle) {
+  if (file.size > 2 * 1024 * 1024) throw Error("界面文件或工程不能超过 2 MiB");
+  let project: Project;
+  if (/\.pproj$/i.test(file.name)) {
+    const zip = await JSZip.loadAsync(file);
+    const entry = zip.file("project.json");
+    if (!entry) throw Error("工程缺少 project.json");
+    project = validate(JSON.parse(await entry.async("string")));
+  } else if (/\.json$/i.test(file.name))
+    project = validate(JSON.parse(await file.text()));
+  else if (/\.txt$/i.test(file.name))
+    project = importUI(await file.text(), file.name.slice(0, -4));
+  else throw Error("支持 .pproj、.json 和界面 .txt");
+  if (!canReplace()) return;
+  load(project);
+  if (source && /\.pproj$/i.test(file.name)) {
+    handle = source;
+    savedFile.value = file.name;
+  }
+  toast("已载入 " + file.name);
+}
 async function read(e: Event, project = false) {
   const input = e.target as HTMLInputElement,
     file = input.files?.[0];
@@ -453,11 +546,7 @@ async function read(e: Event, project = false) {
   input.value = "";
   try {
     if (project) {
-      const zip = await JSZip.loadAsync(file);
-      load(
-        validate(JSON.parse(await zip.file("project.json")!.async("string"))),
-      );
-      toast("工程已打开");
+      await importProject(file);
     } else {
       const text = await file.text();
       if (
@@ -472,21 +561,73 @@ async function read(e: Event, project = false) {
     toast(err);
   }
 }
-async function save(project: boolean) {
+async function saveProject(asCopy = false) {
+  if (saving.value) return;
+  saving.value = true;
+  try {
+    validate(p.value);
+    const data = snapshot(),
+      name = filename() + ".pproj";
+    let target = asCopy ? undefined : handle;
+    if (!target && dialogs.showSaveFilePicker) {
+      target = await dialogs.showSaveFilePicker({
+        types,
+        suggestedName: name,
+        excludeAcceptAllOption: true,
+      });
+    }
+    const blob = await new JSZip()
+      .file("project.json", data)
+      .generateAsync({ type: "blob" });
+    if (target) {
+      const writer = await target.createWritable();
+      try {
+        await writer.write(blob);
+        await writer.close();
+      } catch (err) {
+        await writer.abort().catch(() => {});
+        throw err;
+      }
+      handle = target;
+      savedFile.value = target.name;
+      toast("已保存 " + target.name);
+    } else {
+      download(blob, name);
+      savedFile.value = "";
+      toast("已请求下载工程，请在浏览器中确认");
+    }
+    baseline.value = data;
+  } catch (err) {
+    report(err);
+  } finally {
+    saving.value = false;
+  }
+}
+function exportFile(format: "txt" | "json") {
+  try {
+    const data =
+      format === "txt"
+        ? compile(p.value)
+        : JSON.stringify(validate(p.value), null, 2);
+    download(
+      new Blob([data], { type: "text/plain;charset=utf-8" }),
+      filename() + "." + format,
+    );
+    panel.value = "";
+  } catch (err) {
+    toast(err);
+  }
+}
+async function exportCard() {
   try {
     const zip = new JSZip();
-    if (project) {
-      validate(p.value);
-      zip.file("project.json", snapshot());
-    } else {
-      zip.file("ui/web" + id.value + ".txt", compile(p.value));
-      const cfg = attach(config.value, id.value);
-      if (new Blob([cfg]).size > 65536) throw Error("配置超过 64 KiB");
-      zip.file("config.txt", cfg);
-    }
+    zip.file("ui/web" + id.value + ".txt", compile(p.value));
+    const cfg = attach(config.value, id.value);
+    if (new Blob([cfg]).size > 65536) throw Error("配置超过 64 KiB");
+    zip.file("config.txt", cfg);
     download(
       await zip.generateAsync({ type: "blob" }),
-      p.value.name + (project ? ".pproj" : "-sdcard.zip"),
+      filename() + "-sdcard.zip",
     );
     panel.value = "";
   } catch (err) {
@@ -554,13 +695,12 @@ async function connect() {
 <template>
   <header>
     <b class="brand"><Bot /> PlugPet</b>
-    <button
-      title="空白工程"
-      @click="load({ ...example(), layers: [], name: '新建界面' })"
-    >
+    <button title="空白工程" @click="newProject">
       <FilePlus2 />
     </button>
-    <button @click="openFile?.click()"><FolderOpen />打开</button>
+    <button title="打开工程 · Ctrl+O" @click="openProject">
+      <FolderOpen />打开
+    </button>
     <input
       hidden
       ref="openFile"
@@ -568,13 +708,35 @@ async function connect() {
       accept=".pproj"
       @change="read($event, true)"
     />
-    <button @click="save(true)"><Save />保存工程</button>
+    <input
+      ref="importFile"
+      type="file"
+      hidden
+      accept=".txt,.json,.pproj"
+      @change="read($event, true)"
+    />
+    <button
+      title="导入界面 TXT、工程 JSON 或 PPROJ · Ctrl+I"
+      @click="importFile?.click()"
+    >
+      <FileInput />导入
+    </button>
+    <button title="保存工程 · Ctrl+S" :disabled="saving" @click="saveProject()">
+      <Save />{{ saving ? "保存中" : "保存" }}
+    </button>
+    <button
+      title="工程另存为 · Ctrl+Shift+S"
+      :disabled="saving"
+      @click="saveProject(true)"
+    >
+      <FilePenLine />另存为
+    </button>
     <span class="grow"></span>
     <button @click="panel = '设备串口'">
       <Usb />{{ connected ? "串口已打开" : "连接设备" }}
     </button>
     <button class="outline" @click="panel = '界面预览'"><Play />预览</button>
-    <button class="primary" @click="panel = '导出到 TF 卡'">
+    <button class="primary" title="导出 · Ctrl+E" @click="panel = '导出'">
       <Download />导出
     </button>
   </header>
@@ -708,11 +870,9 @@ async function connect() {
       </div>
       <footer>
         <Check />{{ saved ? "草稿已保存至浏览器" : "草稿保存失败"
-        }}<span class="grow"></span><Terminal /><button
-          @click="panel = '设备串口'"
-        >
-          串口终端
-        </button>
+        }}<span class="grow"
+          >{{ dirty ? "● 有修改 · " : "" }}{{ savedFile }}</span
+        ><Terminal /><button @click="panel = '设备串口'">串口终端</button>
       </footer>
     </article>
     <aside>
@@ -831,6 +991,12 @@ async function connect() {
         </form></template
       >
       <template v-else>
+        <div class="actions">
+          <button @click="exportFile('txt')"><Download />界面 TXT</button>
+          <button @click="exportFile('json')"><Download />工程 JSON</button>
+        </div>
+        <p>TXT 仅导出可见组件。JSON 保留全部图层和编辑属性。</p>
+        <h3>TF 卡资源包</h3>
         <p>
           选择原有 config.txt
           以保留动画、事件和其他配置。下载后先解压到空目录检查，再合并到卡根目录。
@@ -855,7 +1021,7 @@ async function connect() {
           包含 config.txt 与 ui/web{{ id }}.txt。显示指令 su:{{ id }}，时钟刷新
           ef:1,rtc。
         </p>
-        <button class="primary" @click="save(false)">
+        <button class="primary" @click="exportCard">
           <Download />下载资源包
         </button>
       </template>

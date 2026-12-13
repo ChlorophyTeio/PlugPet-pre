@@ -1,6 +1,33 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { example, attach, compile, make } from "../src/project.ts";
+import { example, attach, compile, make, importUI } from "../src/project.ts";
+import { readFileSync } from "node:fs";
+test("时钟样例导入并保留 RTC 和位置", () => {
+  const text = readFileSync(
+    new URL("../../release/sdcard/ui/clock.txt", import.meta.url),
+    "utf8",
+  );
+  const p = importUI(text, "clock");
+  assert.equal(p.layers.length, 6);
+  assert.equal(p.layers[0].x, 43);
+  assert.equal(p.layers[1].text, "%H:%M:%S");
+  assert.equal(compile(p).match(/rtc=1/g).length, 3);
+});
+test("四类可见组件导出再导入", () => {
+  const p = example();
+  p.layers.push(make("bar"), make("button", { text: "A=B" }));
+  const txt = compile(p);
+  assert.equal(compile(importUI(txt, "demo")), txt);
+});
+test("禁止把配置、未知组件、无效属性当作界面", () => {
+  for (const text of [
+    "[system]",
+    "[ui]\n[image]",
+    "[ui]\n[rect]\nx=bad",
+    "[ui]\n[bar]\nmax=200",
+  ])
+    assert.throws(() => importUI(text, "bad"));
+});
 test("保留既有事件、编号、注释、未知段与 CRLF", () => {
   const cfg =
     "[event]\r\nupSD=[sa:7]\r\n[ui:0]\r\ndir=ui/home.txt\r\n# comment\r\n[unknown]\r\nx=42";

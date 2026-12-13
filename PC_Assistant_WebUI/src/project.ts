@@ -171,6 +171,84 @@ export function compile(p: Project) {
   }
   return blocks.join("\n\n") + "\n";
 }
+// Reject unsupported styles instead of discarding them on the next export.
+export function importUI(text: string, name: string): Project {
+  const project: Project = { version: 1, name, bg: "#000000", layers: [] };
+  let header = false,
+    layer: Layer | undefined;
+  for (const [i, raw] of text.split(/\r?\n/).entries()) {
+    const line = raw.trim();
+    if (!line || /^[#;]/.test(line)) continue;
+    const section = line.match(/^\[([^\]]+)\]$/)?.[1].toLowerCase();
+    if (section === "ui" && !header) {
+      header = true;
+      continue;
+    }
+    if (!header)
+      throw Error("请选择以 [ui] 开头的界面文件，config.txt 请在导出时载入");
+    if (section) {
+      const kind = kinds.find((k) => k === section);
+      if (!kind) throw Error(`第 ${i + 1} 行暂不支持 ${line}，未替换当前工程`);
+      layer = make(kind, {
+        x: 0,
+        y: 0,
+        name: names[kind] + " " + (project.layers.length + 1),
+      });
+      project.layers.push(layer);
+      continue;
+    }
+    const sep = line.indexOf("=");
+    const key = line.slice(0, sep).trim().toLowerCase(),
+      value = line.slice(sep + 1).trim();
+    const invalid = () =>
+      Error(`第 ${i + 1} 行属性不支持或格式错误：${line.slice(0, 60)}`);
+    if (sep < 1) throw invalid();
+    if (key === "bg" || key === "color" || key === "ind") {
+      if (!/^#?[0-9a-f]{6}$/i.test(value)) throw invalid();
+      const color = "#" + value.replace(/^#/, "");
+      if (key === "bg" && layer?.kind !== "label")
+        (layer ?? project).bg = color;
+      else if (
+        layer &&
+        (key === "ind"
+          ? layer.kind === "bar"
+          : ["label", "button"].includes(layer.kind))
+      )
+        layer.color = color;
+      else throw invalid();
+    } else if (!layer) {
+      if (
+        !(key === "bg_opa" && value === "255") &&
+        !(/^(pad|radius|border_w)$/.test(key) && value === "0")
+      )
+        throw invalid();
+    } else if (["label", "button"].includes(layer.kind) && key === "text") {
+      layer.text = value;
+    } else if (key === "hidden" && /^[01]$/.test(value))
+      layer.hidden = value === "1";
+    else if (
+      ["x", "y", "w", "h", "font", "radius", "value"].includes(key) &&
+      /^\d+$/.test(value)
+    ) {
+      if (
+        (key === "value" && layer.kind !== "bar") ||
+        (key === "font" && !["label", "button"].includes(layer.kind)) ||
+        (key === "radius" && layer.kind === "label")
+      )
+        throw invalid();
+      Object.assign(layer, { [key]: Number(value) });
+    } else if (!(
+      ((key === "align" || key === "valign") && value === "center") ||
+      (key === "rtc" && value === "1" && layer.kind === "label") ||
+      (layer.kind === "bar" &&
+        ((key === "min" && value === "0") ||
+          (key === "max" && value === "100")))
+    ))
+      throw invalid();
+  }
+  if (!header || text.includes("�")) throw Error("请选择 UTF-8 编码的界面文件");
+  return validate(project);
+}
 export function attach(config: string, id: number) {
   if (!Number.isInteger(id) || id < 0 || id > 7)
     throw Error("界面编号范围 0–7");
