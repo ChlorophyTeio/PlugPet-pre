@@ -54,6 +54,8 @@ set "STEP=Publish PC_Assistant"
 call :copy_file "%ROOT%\PC_Assistant\release\PC_Assistant.exe" "%OUT%\PC_Assistant.exe"
 if not "%ERRORLEVEL%"=="0" goto fail
 set "STEP=Publish WebUI"
+call "%ROOT%\PC_Assistant_WebUI\build_host.bat" "%OUT%"
+if not "%ERRORLEVEL%"=="0" goto fail
 call :copy_file "%ROOT%\PC_Assistant_WebUI\PC_Assistant.html" "%OUT%\PC_Assistant.html"
 if not "%ERRORLEVEL%"=="0" goto fail
 call :seed "%ROOT%\release\Start_WebUI.bat" "%OUT%\Start_WebUI.bat"

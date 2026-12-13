@@ -8,7 +8,7 @@
 
 启动脚本默认设置 `WEBUI_HOST=0.0.0.0`，通过 Windows HTTP.sys 的通配前缀监听所有网卡（也可能包含 IPv6）。同一局域网的设备可访问窗口中显示的 LAN 地址，例如 `http://192.168.130.11:8765/`。页面无登录验证，请仅在可信网络使用。若只需本机访问，改为 `WEBUI_HOST=127.0.0.1`。脚本不更改防火墙或 URL 权限。远程 HTTP 页面通常无法使用 Web Serial，串口调试请在连接 ESP32 的电脑上使用本机地址。
 
-在 Windows 发布包中双击 [Start_WebUI.bat](../release/Start_WebUI.bat)，脚本使用 Windows PowerShell 启动本机服务，自动打开 http://127.0.0.1:8765/ 。关闭命令窗口即可停止服务。修改 BAT 顶部的 `set "WEBUI_PORT=8765"` 后重启即可更换端口。不同端口的浏览器草稿不互通，建议先保存工程。服务只提供同目录的 PC_Assistant.html。npm run build 会同步更新发布目录的 HTML。
+在 Windows x64 发布包中双击 [Start_WebUI.bat](../release/Start_WebUI.bat)，脚本启动 PlugPetWeb.exe，自动打开 http://127.0.0.1:8765/ 。关闭命令窗口即可停止服务。修改 BAT 顶部的 `set "WEBUI_PORT=8765"` 后重启即可更换端口。不同端口的浏览器草稿不互通，建议先保存工程。npm run build 会同步更新发布目录的 HTML。
 
 直接用桌面 Chrome 或 Edge 打开 [PC_Assistant.html](PC_Assistant.html)，无需安装 Node 或访问外网。示例是可编辑的桌宠时钟。点击图层或画布选中组件，拖动或按方向键移动，Shift 加方向键移动 10 像素。点空白调整底色。
 
@@ -40,7 +40,13 @@
 
 例如编号 7 对应 su:7。发送 ef:1,rtc 开启时钟刷新，设备需要先校时。浏览器预览使用电脑时间和本地字体，实际字形与 LVGL 存在差异。按钮只导出外观。
 
-「连接设备」通过 Web Serial 使用 115200 波特率，打开后发送 cn:esp，确认收到 bk:esp 再调试。浏览器直连期间请先断开原生上位机并退出 Monitor。浏览器无法直接复用 Windows 共享句柄。串口不可用时可在 localhost 开发服务器重试，离线设计和导出不依赖串口。
+## 共享串口与插件管理
+
+使用 BAT 打开的 127.0.0.1 地址，进入「连接设备」，选择 COM 口后点击「共享连接」。收到 bk:esp 表示设备已应答。PlugPetBus.dll 复用原生上位机的共享通道，旧版上位机请先断开。与 Monitor 共享需同账户、同会话、同权限。一次只允许一个页面连接。关闭页面会请求断开，异常退出后约 90 秒回收串口。固件应答会广播，避免同时发起相同请求。Web Serial 直连仍需独占端口。
+
+「插件管理」可控制当前发布目录的托盘实例。启用 M 和 R 后按识别插件、模式、响应插件建立连线。请选用识别插件实际输出的模式。勾选「常驻」后响应不再依赖触发模式。主配置和各插件的参数分别保存，支持 v3 连线配置和独立配置文件中的整数、布尔值及单行字符串。保存前检查文件版本，同目录保留上一版 .webui.bak。运行中的 Monitor 通常在两秒内热重载，关闭 WebUI 不会退出 Monitor。
+
+服务只公开编辑器页面。/bridge 仅接受本机回环、匹配 Host 和 Origin 且带专用请求头的 POST。局域网页面和直接打开 HTML 时无法管理本机进程。仅使用可信的本地 DLL、配置和发布包。
 
 ## 换电脑后恢复配置
 
@@ -53,6 +59,8 @@
 
 ## 开发
 
+用 x64 MinGW-w64 和 .NET Framework 4.x 编译器运行 build_host.bat 构建服务和串口 DLL。根目录 build_release.bat 会调用此步骤。更新已存在的独立发布目录时，请同步新版 Start_WebUI.bat 并保留自定义端口。Windows 下 npm test 还会在临时目录运行宿主测试，请先构建发布文件。
+
 使用 Node.js 24 和 npm，在此目录运行 npm ci、npm run dev。npm test 使用 Node 内置测试，npm run build 先执行类型检查，再生成 dist/index.html 和可直接分发的 PC_Assistant.html。源代码使用 Vue 3、TypeScript、Vite、Lucide 和 JSZip，画布通过 DOM 和 Pointer Events 实现。工程为 ZIP 内的 project.json，version 为 1。协议转换与校验集中于 src/project.ts。
 
 ## 迁移次序
@@ -60,4 +68,5 @@
 1. 当前版本支持文本、矩形、进度条、按钮、图层和属性、草稿、工程文件、TF 卡导出及手动串口终端。
 2. 已接入目录检查、配置回读与备份、事件管理、动画与界面指令和基础诊断。其余指令的可视化参数编辑和真机回归待完成。
 3. 已接入素材制作、字体贴图、图片、圆弧、折线、像素预算及 TF 卡增量包。设备显示效果待真机回归。
-4. 通过可选本地桥接接入共享串口和 Monitor 管理，保留不依赖宿主的离线浏览器编辑能力。完成真机回归后再切换默认入口。
+4. 本机桥接已接入共享串口、Monitor 托盘操作、插件参数和响应连线。离线编辑可独立使用。
+5. Windows 发布说明以 WebUI 为首选入口。旧版上位机保留作兼容入口，实际 USB 串口、设备屏幕和 DLL 响应仍需真机回归。

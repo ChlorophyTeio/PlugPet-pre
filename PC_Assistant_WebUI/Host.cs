@@ -1,0 +1,238 @@
+// .NET Framework 4.x; no runtime downloads or persistent service.
+using System;
+using System.IO;
+using System.IO.Ports;
+using System.Diagnostics;
+using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Web.Script.Serialization;
+using Map = System.Collections.Generic.Dictionary<string,object>;
+
+class Host {
+    const string Bus = "PlugPetBus.dll";
+    [DllImport(Bus,ExactSpelling=true,CharSet=CharSet.Unicode)] static extern int active(string port);
+    [DllImport(Bus,ExactSpelling=true,CharSet=CharSet.Unicode)] static extern int attach(string port);
+    [DllImport(Bus)] static extern void detach();
+    [DllImport(Bus)] static extern int exchange([Out] byte[] rx,int capacity,byte[] tx,int count);
+    [DllImport(Bus)] static extern int tray(int pid,int quit);
+
+    static readonly string root = AppDomain.CurrentDomain.BaseDirectory;
+    static readonly string dir = Path.GetFullPath(Path.Combine(root,"PC_Monitor"));
+    static readonly string exe = Path.Combine(dir,"main.exe");
+    static readonly string config = Path.Combine(dir,"config.json");
+    static readonly JavaScriptSerializer json = new JavaScriptSerializer();
+    static readonly UTF8Encoding utf = new UTF8Encoding(false,true);
+    static readonly byte[] rx = new byte[32768];
+    static string lease, origin;
+    static DateTime last;
+    static bool native;
+
+    static string Revision(byte[] bytes) {
+        using(var sha=SHA256.Create()) return Convert.ToBase64String(sha.ComputeHash(bytes));
+    }
+    static Process MonitorProcess() {
+        int session=Process.GetCurrentProcess().SessionId;
+        foreach(var p in Process.GetProcessesByName("main")) {
+            try {
+                if(p.SessionId==session && String.Equals(p.MainModule.FileName,exe,StringComparison.OrdinalIgnoreCase)) return p;
+            } catch(System.ComponentModel.Win32Exception) {} catch(InvalidOperationException) {}
+            p.Dispose();
+        }
+        return null;
+    }
+    static Map[] Items(Map cfg,string key) {
+        return cfg.ContainsKey(key) ? ((object[])cfg[key]).Cast<Map>().ToArray() : new Map[0];
+    }
+    static string Name(Map m) {return (string)m["name"];}
+    static string[] Modes(Map cfg) {
+        return ((Map)cfg["bindings"]).Keys.Concat(Items(cfg,"links").Select(l=>(string)l["mode"]))
+            .Where(s=>s!="always").Distinct().ToArray();
+    }
+    static void Require(bool ok,string msg) { if(!ok) throw new InvalidDataException(msg); }
+    static void Save(Map cfg,Map body,string revision) {
+        Require((string)body["revision"]==revision,"配置已变更，请刷新后再编辑");
+        foreach(string group in new[]{"monitors","executors"}) {
+            foreach(var item in Items(cfg,group)) {
+                var edit=Items(body,group).Single(i=>Name(i)==Name(item));
+                item["enabled"]=(bool)edit["enabled"];
+                if(group=="monitors" && item.ContainsKey("cooldown_ms")) {
+                    int delay=(int)edit["cooldown_ms"];
+                    Require(delay>=0 && delay<=3600000,"冷却时间范围 0–3600000 ms");
+                    item["cooldown_ms"]=delay;
+                }
+            }
+        }
+        var bindings=(Map)cfg["bindings"];
+        Require(cfg.ContainsKey("links") && bindings.ContainsKey("always"),"需要 v3 配置");
+        var modes=Modes(cfg);
+        var monitors=Items(cfg,"monitors").Select(Name);
+        var executors=Items(cfg,"executors").Select(Name);
+        var previous=Items(cfg,"links");
+        var links=Items(body,"links").Select(l=>{
+            string m=(string)l["monitor"],mode=(string)l["mode"],r=(string)l["exec"];
+            Require(monitors.Contains(m) && modes.Contains(mode) && executors.Contains(r),"无效的插件连线");
+            return previous.FirstOrDefault(old=>(string)old["monitor"]==m && (string)old["mode"]==mode && (string)old["exec"]==r)
+                ?? new Map{{"monitor",m},{"mode",mode},{"exec",r}};
+        }).ToArray();
+        var always=((object[])body["always"]).Cast<string>().Distinct().ToArray();
+        Require(links.Length<=32 && always.Length<=8 && always.All(executors.Contains),"连线或常驻插件超限");
+        bindings["always"]=always;
+        cfg["links"]=links;
+        foreach(var mode in modes) {
+            if(previous.Where(l=>(string)l["mode"]==mode).SequenceEqual(links.Where(l=>(string)l["mode"]==mode))) continue;
+            var targets=links.Where(l=>(string)l["mode"]==mode).Select(l=>(string)l["exec"]).Distinct().ToArray();
+            Require(targets.Length<=8,"每种模式最多 8 个响应");
+            if(bindings.ContainsKey(mode)) bindings[mode]=targets;
+        }
+        ReplaceConfig(config,cfg,revision);
+    }
+    static void ReplaceConfig(string path,Map cfg,string revision) {
+        string tmp=path+"."+Guid.NewGuid()+".tmp";
+        try {
+            File.WriteAllText(tmp,json.Serialize(cfg),utf);
+            Require(Revision(File.ReadAllBytes(path))==revision,"配置已变更，请重新读取");
+            File.Replace(tmp,path,path+".webui.bak");
+        } finally { if(File.Exists(tmp)) File.Delete(tmp); }
+    }
+    static object Parameters(Map body,bool write) {
+        var cfg=(Map)json.DeserializeObject(File.ReadAllText(config,utf));
+        var plugin=Items(cfg,"monitors").Concat(Items(cfg,"executors")).Single(m=>Name(m)==(string)body["name"]);
+        string name=Name(plugin);
+        Require(System.Text.RegularExpressions.Regex.IsMatch(name,@"^[a-zA-Z0-9_-]+$"),"无效插件名");
+        string folder=Path.GetDirectoryName(Path.GetFullPath(Path.Combine(dir,(string)plugin["dll"])));
+        Require(folder.Equals(dir,StringComparison.OrdinalIgnoreCase)||folder.StartsWith(dir+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase),"仅支持发布目录内插件");
+        string path=Path.Combine(folder,name+"_config.json");
+        if(!File.Exists(path))path=Path.Combine(dir,name+"_config.json");
+        Require(File.Exists(path),"该插件没有独立配置文件");
+        var raw=File.ReadAllBytes(path);
+        var values=(Map)json.DeserializeObject(utf.GetString(raw).TrimStart('\uFEFF'));
+        var editable=values.Where(k=>k.Value is int || k.Value is string || k.Value is bool).ToDictionary(k=>k.Key,k=>k.Value);
+        if(write) {
+            var updates=(Map)body["values"];
+            foreach(var item in updates) {
+                Require(editable.ContainsKey(item.Key) && item.Value!=null && item.Value.GetType()==editable[item.Key].GetType(),"未知参数或类型不匹配");
+                if(item.Value is int) {
+                    int number=(int)item.Value;
+                    Require(number>=0 && number<=(item.Key.Contains("prob")?100:3600000),"参数超出范围");
+                }
+                if(item.Value is string) {
+                    var value=(string)item.Value;
+                    Require(value.Length<=1024 && value.IndexOfAny(new[]{'\r','\n','\0'})<0,"请使用单行文本");
+                }
+                values[item.Key]=item.Value;
+            }
+            ReplaceConfig(path,values,(string)body["revision"]);
+            return Parameters(body,false);
+        }
+        return new {name,revision=Revision(raw),values=editable};
+    }
+    static object MonitorApi(Map body,string op) {
+        using(var proc=MonitorProcess()) {
+            if(op=="start" && proc==null) {
+                using(var child=Process.Start(new ProcessStartInfo(exe){ WorkingDirectory=dir,UseShellExecute=false,CreateNoWindow=true })) {}
+            }
+            if(op=="stop" || op=="reload") {
+                Require(native && proc!=null && tray(proc.Id,op=="stop"?1:0)!=0,"未找到同权限的托盘实例");
+                if(op=="stop") proc.WaitForExit(1500);
+            }
+        }
+        byte[] raw=File.ReadAllBytes(config);
+        var cfg=(Map)json.DeserializeObject(utf.GetString(raw).TrimStart('\uFEFF'));
+        if(op=="save") {
+            Save(cfg,body,Revision(raw));
+            return MonitorApi(body,"monitor");
+        }
+        using(var p=MonitorProcess()) return new {
+            running=p!=null, revision=Revision(raw), modes=Modes(cfg),
+            monitors=Items(cfg,"monitors").Select(m=>new {name=Name(m),enabled=m["enabled"],cooldown_ms=m.ContainsKey("cooldown_ms")?m["cooldown_ms"]:null}),
+            executors=Items(cfg,"executors").Select(m=>new {name=Name(m),enabled=m["enabled"]}),
+            links=Items(cfg,"links").Select(l=>new {monitor=l["monitor"],mode=l["mode"],exec=l["exec"]}),
+            always=((Map)cfg["bindings"])["always"]
+        };
+    }
+    static void Close() { if(native) detach(); lease=null; }
+    static object Api(Map b) {
+        string op=(string)b["op"];
+        if(op=="parameters" || op=="update") return Parameters(b,op=="update");
+        if(new[]{"monitor","start","stop","save","reload"}.Contains(op)) return MonitorApi(b,op);
+        Require(native,"共享串口组件不可用");
+        var names=(op=="ports"||op=="open")?SerialPort.GetPortNames().Where(n=>System.Text.RegularExpressions.Regex.IsMatch(n,@"^COM[0-9]{1,5}$")).ToArray():null;
+        if(op=="ports") return new {ports=names.Select(n=>new {name=n,shared=active(n)!=0})};
+        if(op=="open") {
+            Require(lease==null,"另一个页面正在使用串口");
+            string port=(string)b["port"];
+            Require(names.Contains(port) && attach(port)!=0,"无法打开串口，请关闭旧版上位机");
+            last=DateTime.UtcNow; lease=Guid.NewGuid().ToString();
+            return new {lease};
+        }
+        Require(lease!=null && lease==(string)b["lease"],"连接已失效，请重新连接");
+        if(op=="close") {Close();return new {closed=true};}
+        Require(op=="io","未知操作");
+        string line=(string)b["line"];
+        Require(line.IndexOfAny(new[]{'\r','\n','\0'})<0,"仅允许单行文本");
+        byte[] tx=utf.GetBytes(line.Length==0?"":line+"\n");
+        Require(tx.Length<=1024,"指令过长");
+        last=DateTime.UtcNow;
+        int received=exchange(rx,rx.Length,tx,tx.Length);
+        if(received<0){Close();throw new IOException("设备已断开");}
+        return new {data=Convert.ToBase64String(rx,0,received)};
+    }
+    static void Serve(HttpListenerContext ctx,byte[] page) {
+        var req=ctx.Request;
+        using(var res=ctx.Response) {
+            res.Headers["Cache-Control"]="no-store";
+            res.Headers["X-Frame-Options"]="DENY";
+            res.Headers["X-Content-Type-Options"]="nosniff";
+            byte[] payload=page;
+            if(req.Url.AbsolutePath=="/bridge") {
+                if(!IPAddress.IsLoopback(req.RemoteEndPoint.Address) ||
+                   "http://"+req.UserHostName!=origin || req.Headers["Origin"]!=origin ||
+                   req.HttpMethod!="POST" || req.Headers["X-PlugPet"]!="1" ||
+                   req.ContentLength64<1 || req.ContentLength64>65536) {res.StatusCode=403;return;}
+                res.ContentType="application/json; charset=utf-8";
+                try {
+                    using(var r=new StreamReader(req.InputStream,utf))
+                        payload=utf.GetBytes(json.Serialize(Api((Map)json.DeserializeObject(r.ReadToEnd()))));
+                } catch(Exception e) {res.StatusCode=400;payload=utf.GetBytes(json.Serialize(new {error=e.Message}));}
+            } else {
+                if((req.Url.AbsolutePath!="/" && req.Url.AbsolutePath!="/index.html") ||
+                    (req.HttpMethod!="GET" && req.HttpMethod!="HEAD")) {res.StatusCode=404;return;}
+                res.ContentType="text/html; charset=utf-8";
+            }
+            res.ContentLength64=payload.Length;
+            if(req.HttpMethod!="HEAD") res.OutputStream.Write(payload,0,payload.Length);
+        }
+    }
+    static int Main() {
+        try {
+            int port=int.Parse(Environment.GetEnvironmentVariable("WEBUI_PORT")??"8765");
+            string host=Environment.GetEnvironmentVariable("WEBUI_HOST")??"127.0.0.1";
+            Require(port>0 && port<=65535 && (host=="127.0.0.1" || host=="0.0.0.0"),"Invalid WEBUI_HOST or WEBUI_PORT");
+            origin="http://127.0.0.1:"+port;
+            byte[] page=File.ReadAllBytes(Path.Combine(root,"PC_Assistant.html"));
+            try {detach();native=true;}catch(Exception e){Console.WriteLine(e.Message);}
+            using(var server=new HttpListener()) {
+                server.Prefixes.Add(host=="0.0.0.0"?"http://+:"+port+"/":origin+"/");
+                server.Start();
+                Console.WriteLine("PlugPet WebUI: "+origin+"/ (close window to stop)");
+                if(host=="0.0.0.0") foreach(var ip in Dns.GetHostAddresses(Dns.GetHostName()))
+                    if(ip.AddressFamily==AddressFamily.InterNetwork)Console.WriteLine("LAN editor: http://"+ip+":"+port+"/");
+                if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBUI_NO_BROWSER")))
+                    try {Process.Start(origin+"/");}catch(Exception e){Console.WriteLine(e.Message);}
+                while(server.IsListening) {
+                    var task=server.GetContextAsync();
+                    while(lease!=null && !task.Wait(5000))
+                        if((DateTime.UtcNow-last).TotalSeconds>90) Close();
+                    try {Serve(task.Result,page);} catch(HttpListenerException) {} catch(IOException) {}
+                }
+            }
+            return 0;
+        } catch(Exception e) {Console.Error.WriteLine(e.Message);return 1;}
+        finally {Close();}
+    }
+}

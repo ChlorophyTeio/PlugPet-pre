@@ -3,7 +3,7 @@
 > **声明**
 >
 > - 本项目在开发与 README 编写过程中使用了 AI 辅助。
-> - 上位机图形界面基于 [LCUI](https://github.com/lc-soft/LCUI) 开发。
+> - WebUI 使用 Vue 和 TypeScript。旧版 Windows 上位机基于 [LCUI](https://github.com/lc-soft/LCUI) 开发。
 
 PlugPet 是一款基于 ESP32-S3 的插件化桌宠。Windows 端的 **M 插件**识别打字、观影等行为，**R 插件**决定如何响应。宿主通过 UART 发送文本指令，ESP32 从 TF 卡读取动画和 UI，在 240 × 240 屏幕上显示。
 
@@ -12,13 +12,13 @@ PlugPet 是一款基于 ESP32-S3 的插件化桌宠。Windows 端的 **M 插件*
 | 我想做什么 | 从哪里开始 |
 |---|---|
 | 第一次组装 ESP32-S3 N16R8 和 ST7789 屏幕 | [接线与烧录](#快速上手) |
-| 已有固件，播放自己的 GIF | [上位机：用 TF 卡播放 GIF](PC_Assistant/README.md#用-tf-卡播放-gif) |
+| 已有固件，播放自己的 GIF | [WebUI 素材制作](PC_Assistant_WebUI/README.md#制作素材并在设备播放) |
 | 直接使用 Windows 发布包 | [发布目录使用说明](release/README.md) |
 | 为桌宠添加新行为 | [M/R 插件开发](PC_Patch/README.md) · [宿主配置](PC_Monitor/README.md) |
 
 ---
 
-[接线与烧录](#快速上手) · [上位机使用说明](PC_Assistant/README.md) · [固件与串口指令](ESP_drive/README.md) · [更新日志](CHANGELOG.md)
+[接线与烧录](#快速上手) · [WebUI 使用说明](PC_Assistant_WebUI/README.md) · [固件与串口指令](ESP_drive/README.md) · [更新日志](CHANGELOG.md)
 
 构建验证和实机验收见[项目检查](document/项目检查.md)。
 
@@ -142,6 +142,14 @@ pio device monitor -e esp32s3_n16r8 --port COM7 --echo --eol LF
 如果串口可用、S3 已加载动画且屏幕仍黑，先查 3V3、GND、BL 和 CS 的接线。使用长杜邦线时，可缩短 SPI 走线，或将 `board_pins.h` 的 S3 屏幕时钟从 80 MHz 降到 40 MHz 后重新编译测试。
 
 ### 4. 打开 Windows 上位机
+
+双击 [Start_WebUI.bat](release/Start_WebUI.bat)，在本机打开 http://127.0.0.1:8765/ 。默认监听所有网卡，仅在可信网络使用。局域网页面可编辑和导出，本机页面还可控制串口和 Monitor。
+
+1. 在「连接设备」选择 COM 口并点击「共享连接」，等待 ESP32 应答。旧版上位机请先断开，Monitor 可以保留。
+2. 在「工作区」打开 TF 卡目录或读取设备配置。UART 只传文本。新增动画和图片请通过读卡器复制到卡上。
+3. 在「插件管理」启动 Monitor，设置识别插件、响应插件、参数和连线。关闭 WebUI 后，Monitor 仍可独立运行。
+
+### 旧版 Windows 上位机兼容说明
 
 **换电脑恢复配置**：先连接 ESP32，在「设备」或「触摸事件」点击「读取设备配置」。没有本地工作区时可直接从「设备」进入。校验通过后确认替换，程序会备份已有文件到 `sdcard/config.txt.*.bak` 并重新加载。未保存的编辑会丢失，请提前保存。只读取设备当前挂载的 `config.txt`（最多 64 KiB），不会写卡。预览用的图片、动画帧、字体及独立界面文件请另从 TF 卡复制。需要支持 `cfg:read` 的固件，旧版可用读卡器将卡根目录的配置复制回本地。
 

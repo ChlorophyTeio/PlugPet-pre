@@ -44,6 +44,8 @@ import {
 } from "lucide-vue-next";
 import JSZip from "jszip";
 import Workspace from "./Workspace.vue";
+import PluginManager from "./Monitor.vue";
+import { bridge, localHost, sharedPort, type Port } from "./bridge";
 import { decodeEspimg } from "./media";
 const pictures = ref<Record<string, string>>({});
 async function previewPicture(e: Event) {
@@ -422,9 +424,14 @@ function menuKey(e: KeyboardEvent) {
             : i - 1;
   buttons[dest]?.focus();
 }
+const manager = ref<InstanceType<typeof PluginManager>>();
+function closePanel() {
+  if (!transfer.value && (!manager.value || manager.value.canClose()))
+    panel.value = "";
+}
 window.onkeydown = (e) => {
   if (e.key === "Escape" && menu.value) return dismiss();
-  if (e.key === "Escape" && !transfer.value) panel.value = "";
+  if (e.key === "Escape") return closePanel();
   if (
     !panel.value &&
     (e.ctrlKey || e.metaKey) &&
@@ -672,6 +679,27 @@ const connected = ref(false),
   command = ref("cn:esp"),
   lines = ref<string[]>([]);
 let port: any, reader: any;
+const ports = ref<Port[]>([]),
+  selectedPort = ref(""),
+  shared = ref(""),
+  bridgeStatus = ref(""),
+  identified = ref(false);
+async function scan() {
+  try {
+    const data = await bridge<{ ports: Port[] }>("ports");
+    ports.value = data.ports;
+    selectedPort.value =
+      (data.ports.find((p) => p.shared) || data.ports[0])?.name || "";
+    bridgeStatus.value = data.ports.length ? "" : "没有检测到串口";
+  } catch (e) {
+    ports.value = [];
+    selectedPort.value = "";
+    bridgeStatus.value = String(e);
+  }
+}
+watch(panel, (p) => {
+  if (p === "设备串口" && localHost && !connected.value) void scan();
+});
 const transfer = ref(false);
 const reportBoot = ref("");
 let reply: ((s: string) => void) | undefined;
@@ -704,6 +732,7 @@ function ask(s: string): Promise<string> {
   });
 }
 function log(s: string) {
+  if (s === "bk:esp") identified.value = true;
   const match = s.match(/^sd:boot,(\d+),(\d+),(\d+),(\d+)$/);
   if (match)
     reportBoot.value = `开机标志 ${match[1]} ms · 首帧 ${match[2]} ms · 缓存 ${match[3]} ms · 读取 ${match[4]} ms`;
@@ -727,18 +756,22 @@ async function send(s: string) {
     writer.releaseLock();
   }
 }
-async function connect() {
+async function connect(com = "") {
+  if (busy.value) return;
   if (connected.value) {
     await reader.cancel();
     return;
   }
   const serial = (navigator as any).serial;
-  if (!serial) return toast("请在支持 Web Serial 的 Chrome 或 Edge 中打开");
+  if (!com && !serial)
+    return toast("请在支持 Web Serial 的 Chrome 或 Edge 中打开");
   busy.value = true;
   try {
-    port = await serial.requestPort();
+    port = com ? await sharedPort(com) : await serial.requestPort();
+    shared.value = com;
+    identified.value = false;
     reportBoot.value = "";
-    await port.open({ baudRate: 115200 });
+    if (!com) await port.open({ baudRate: 115200 });
     reader = port.readable.getReader();
     connected.value = true;
     busy.value = false;
@@ -758,6 +791,8 @@ async function connect() {
     toast(err);
   } finally {
     connected.value = false;
+    shared.value = "";
+    identified.value = false;
     reply?.("cfg:err,串口已断开");
     reader?.releaseLock();
     reader = null;
@@ -809,7 +844,7 @@ async function connect() {
     <span class="grow"></span>
     <button @click="panel = '工作区'"><Layers />工作区</button>
     <button @click="panel = '设备串口'">
-      <Usb />{{ connected ? "串口已打开" : "连接设备" }}
+      <Usb />{{ connected ? shared || "串口已打开" : "连接设备" }}
     </button>
     <button class="outline" @click="panel = '界面预览'"><Play />预览</button>
     <button class="primary" title="导出 · Ctrl+E" @click="panel = '导出'">
@@ -999,6 +1034,7 @@ async function connect() {
         <Check />{{ saved ? "草稿已保存至浏览器" : "草稿保存失败"
         }}<span class="grow"
           >{{ dirty ? "● 有修改 · " : "" }}{{ savedFile }}</span
+        ><button v-if="localHost" @click="panel = '插件管理'">插件管理</button
         ><Terminal /><button @click="panel = '设备串口'">串口终端</button>
       </footer>
     </article>
@@ -1120,7 +1156,7 @@ async function connect() {
         :connected="connected"
         :ask="ask"
         :send="send"
-        @connect="connect"
+        @connect="localHost && !connected ? (panel = '设备串口') : connect()"
         @transfer="transfer = $event"
         :download="download"
         @use="
@@ -1134,18 +1170,56 @@ async function connect() {
   <div
     class="shade"
     v-if="panel && panel !== '界面预览' && panel !== '工作区'"
-    @click.self="panel = ''"
+    @click.self="closePanel"
   >
-    <div class="modal">
+    <div
+      class="modal"
+      :style="panel === '插件管理' ? { width: 'min(770px,95vw)' } : {}"
+    >
       <h3>
         {{ panel }}<span class="grow"></span
-        ><button @click="panel = ''"><X /></button>
+        ><button @click="closePanel"><X /></button>
       </h3>
-      <template v-if="panel === '设备串口'">
-        <button class="primary" :disabled="busy" @click="connect">
-          {{ connected ? "断开串口" : "选择串口" }} · 115200
+      <PluginManager v-if="panel === '插件管理'" ref="manager" />
+      <template v-else-if="panel === '设备串口'">
+        <div class="actions" v-if="localHost">
+          <button class="outline" @click="panel = '插件管理'">插件管理</button>
+          <span>PC_Monitor · 本机桥接</span>
+        </div>
+        <template v-if="localHost && !connected">
+          <div class="actions" style="margin-top: 14px">
+            <select
+              aria-label="共享串口"
+              style="flex: 1"
+              v-model="selectedPort"
+            >
+              <option v-for="p in ports" :value="p.name">
+                {{ p.name }}{{ p.shared ? " · 已共享" : "" }}
+              </option>
+            </select>
+            <button @click="scan" :disabled="busy">刷新</button>
+            <button
+              class="primary"
+              @click="connect(selectedPort)"
+              :disabled="busy || !selectedPort"
+            >
+              共享连接
+            </button>
+          </div>
+          <p>
+            {{ bridgeStatus || "可与 Monitor 共用串口，请先断开旧版上位机。" }}
+          </p>
+        </template>
+        <p v-if="connected">
+          {{ shared ? "本机桥接 · " + shared : "Web Serial" }} ·
+          {{ identified ? "ESP32 已应答" : "等待 bk:esp" }}
+        </p>
+        <button class="outline" :disabled="busy" @click="connect()">
+          {{ connected ? "断开串口" : "Web Serial 直连" }} · 115200
         </button>
-        <p>Web Serial 需要独占端口。请先退出 Monitor 和旧版上位机。</p>
+        <p v-if="!connected">
+          Web Serial 直连需要独占端口。仅直连时需退出 Monitor。
+        </p>
         <div class="actions">
           <button :disabled="!connected" @click="send('sd:info')">
             开机耗时与卡信息

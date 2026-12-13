@@ -1,0 +1,140 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import {
+  mkdtempSync,
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { once } from "node:events";
+import { createServer } from "node:net";
+
+test(
+  "Windows release: local bridge, backup, stale revision and origin checks",
+  { skip: process.platform !== "win32", timeout: 20000 },
+  async () => {
+    const server = createServer().listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const port = String(server.address().port);
+    await new Promise((r) => server.close(r));
+    const root = mkdtempSync(join(tmpdir(), "plugpet-host-"));
+    mkdirSync(join(root, "PC_Monitor/M_patch/activity"), { recursive: true });
+    for (const file of [
+      "PlugPetWeb.exe",
+      "PlugPetBus.dll",
+      "PC_Assistant.html",
+      "PC_Monitor/config.json",
+      "PC_Monitor/M_patch/activity/activity_config.json",
+    ])
+      copyFileSync(
+        new URL("../../release/" + file, import.meta.url),
+        join(root, file),
+      );
+    const cfg = join(root, "PC_Monitor", "config.json");
+    const before = readFileSync(cfg, "utf8");
+    const proc = spawn(join(root, "PlugPetWeb.exe"), [], {
+      windowsHide: true,
+      cwd: root,
+      env: {
+        ...process.env,
+        WEBUI_NO_BROWSER: "1",
+        WEBUI_HOST: "127.0.0.1",
+        WEBUI_PORT: port,
+      },
+    });
+    const origin = "http://127.0.0.1:" + port;
+    const post = (body, site = origin) =>
+      fetch(origin + "/bridge", {
+        method: "POST",
+        headers: {
+          Origin: site,
+          "Content-Type": "application/json",
+          "X-PlugPet": "1",
+        },
+        body: JSON.stringify(body),
+      });
+    try {
+      proc.stderr.on("data", (data) => console.error(data.toString()));
+      await Promise.race([
+        once(proc.stdout, "data"),
+        once(proc, "exit").then(() => {
+          throw Error("host exited");
+        }),
+      ]);
+      assert.equal((await fetch(origin + "/")).status, 200);
+      assert.equal(
+        (await fetch(origin + "/PC_Monitor/config.json")).status,
+        404,
+      );
+      assert.equal(
+        (await post({ op: "monitor" }, "https://example.com")).status,
+        403,
+      );
+      assert.equal((await post({ op: "ports" })).status, 200);
+      assert.equal(
+        (await post({ op: "parameters", name: "../config" })).status,
+        400,
+      );
+      const params = await (
+        await post({ op: "parameters", name: "activity" })
+      ).json();
+      params.values.typing_prob = 73;
+      const change = { ...params, op: "update" };
+      assert.equal((await post(change)).status, 200);
+      assert.equal((await post(change)).status, 400);
+      assert.equal(
+        JSON.parse(
+          readFileSync(
+            join(root, "PC_Monitor/M_patch/activity/activity_config.json"),
+            "utf8",
+          ),
+        ).typing_prob,
+        73,
+      );
+      assert.equal(
+        (await post({ op: "io", lease: "invalid", line: "" })).status,
+        400,
+      );
+      const state = await (await post({ op: "monitor" })).json();
+      assert.equal(state.running, false);
+      state.monitors[0].enabled = !state.monitors[0].enabled;
+      state.executors[0].dll = "untrusted";
+      const edit = { ...state, op: "save" };
+      const saved = await post(edit);
+      assert.equal(saved.status, 200, await saved.text());
+      assert.equal(readFileSync(cfg + ".webui.bak", "utf8"), before);
+      const next = JSON.parse(readFileSync(cfg, "utf8"));
+      assert.equal(next.monitors[0].enabled, state.monitors[0].enabled);
+      assert.deepEqual(next.executors, JSON.parse(before).executors);
+      assert.deepEqual(next.behaviors, JSON.parse(before).behaviors);
+      assert.equal((await post(edit)).status, 400);
+      const latest = await (await post({ op: "monitor" })).json();
+      assert.equal(
+        (
+          await post({
+            ...latest,
+            op: "save",
+            links: [{ monitor: "unknown", exec: "bad", mode: "bad" }],
+          })
+        ).status,
+        400,
+      );
+      assert.equal(
+        (await post({ ...latest, op: "save", links: [] })).status,
+        200,
+      );
+      assert.deepEqual(JSON.parse(readFileSync(cfg, "utf8")).links, []);
+    } finally {
+      if (proc.exitCode === null) {
+        const exit = once(proc, "exit");
+        proc.kill();
+        await exit;
+      }
+      rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+    }
+  },
+);
