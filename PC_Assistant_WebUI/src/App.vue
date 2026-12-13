@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { ref, computed, watch, nextTick, onUnmounted } from "vue";
 import {
+  Grid2X2,
+  Magnet,
+  AlignStartVertical,
+  AlignCenterVertical,
+  AlignEndVertical,
+  AlignStartHorizontal,
+  AlignCenterHorizontal,
+  AlignEndHorizontal,
   Image as Picture,
   Gauge,
   ChartLine,
@@ -66,6 +74,40 @@ import {
   type Action,
 } from "./shortcuts";
 import Shortcuts from "./Shortcuts.vue";
+import { corners, resize, snapAxis, type Corner } from "./geometry";
+const grid = ref(false),
+  snap = ref(true),
+  guideX = ref(false),
+  guideY = ref(false),
+  gesture = ref("");
+try {
+  grid.value = localStorage.getItem("plugpet.grid") === "true";
+  snap.value = localStorage.getItem("plugpet.snap") !== "false";
+} catch {}
+watch([grid, snap], () => {
+  try {
+    localStorage.setItem("plugpet.grid", String(grid.value));
+    localStorage.setItem("plugpet.snap", String(snap.value));
+  } catch {}
+});
+const alignments = [
+  ["左对齐", AlignStartVertical],
+  ["水平居中", AlignCenterVertical],
+  ["右对齐", AlignEndVertical],
+  ["顶部对齐", AlignStartHorizontal],
+  ["垂直居中", AlignCenterHorizontal],
+  ["底部对齐", AlignEndHorizontal],
+] as const;
+function align(i: number) {
+  const l = a.value;
+  if (!l || l.locked) return;
+  const axis = i < 3 ? "x" : "y",
+    value = Math.floor(((240 - (i < 3 ? l.w : l.h)) * (i % 3)) / 2);
+  if (l[axis] !== value) {
+    remember();
+    l[axis] = value;
+  }
+}
 const pictures = ref<Record<string, string>>({}),
   assetPicker = ref<HTMLInputElement>();
 let assets: Assets = {};
@@ -171,6 +213,15 @@ const p = ref<Project>(initial()),
 const stack = computed(() =>
   p.value.layers.map((item, i) => ({ item, i })).reverse(),
 );
+const layerList = ref<HTMLElement>();
+watch(
+  sel,
+  () =>
+    layerList.value
+      ?.querySelector(".active")
+      ?.scrollIntoView({ block: "nearest" }),
+  { flush: "post" },
+);
 const zoom = ref(
     window.innerHeight < 730 || window.innerWidth < 1050 ? 1.5 : 2,
   ),
@@ -268,24 +319,48 @@ function move(x: number, y: number) {
   a.value.x = clamp(x, 240 - a.value.w);
   a.value.y = clamp(y, 240 - a.value.h);
 }
-function drag(e: PointerEvent, i: number) {
-  if (panel.value || e.button !== 0) return;
+function drag(e: PointerEvent, i: number, corner?: Corner) {
+  if (panel.value || e.button !== 0 || !e.isPrimary) return;
   sel.value = i;
   if (a.value.locked) return;
   const el = e.currentTarget as HTMLElement;
   el.setPointerCapture(e.pointerId);
-  let { x, y } = a.value,
-    z = zoom.value,
-    started = false;
+  const target = a.value,
+    initial = { ...target },
+    z = zoom.value;
+  let started = false;
   el.onpointermove = (ev) => {
-    if (!el.hasPointerCapture(ev.pointerId)) return;
+    if (
+      !el.hasPointerCapture(ev.pointerId) ||
+      a.value !== target ||
+      target.locked
+    )
+      return;
+    const dx = (ev.clientX - e.clientX) / z,
+      dy = (ev.clientY - e.clientY) / z;
     if (!started) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 0.5) return;
       remember();
       started = true;
     }
-    move(x + (ev.clientX - e.clientX) / z, y + (ev.clientY - e.clientY) / z);
+    if (corner) {
+      Object.assign(target, resize(initial, corner, dx, dy, ev.shiftKey));
+      gesture.value = target.w + " × " + target.h + " px";
+    } else {
+      const enabled = snap.value && !ev.altKey;
+      const x = snapAxis(initial.x + dx, initial.w, z, enabled),
+        y = snapAxis(initial.y + dy, initial.h, z, enabled);
+      guideX.value = x.aligned;
+      guideY.value = y.aligned;
+      move(x.value, y.value);
+      gesture.value = "X " + target.x + "　Y " + target.y;
+    }
   };
-  el.onlostpointercapture = () => (el.onpointermove = null);
+  el.onlostpointercapture = () => {
+    el.onpointermove = null;
+    gesture.value = "";
+    guideX.value = guideY.value = false;
+  };
 }
 const dims = ["x", "y", "w", "h"] as const;
 function adjust(k: (typeof dims)[number] | "radius" | "value", ev: Event) {
@@ -300,7 +375,15 @@ function adjust(k: (typeof dims)[number] | "radius" | "value", ev: Event) {
     value: 100,
   };
   remember();
-  l[k] = clamp(+field.value, max[k], k === "w" || k === "h" ? 1 : 0);
+  if (k === "w" || k === "h") {
+    const delta = clamp(+field.value, max[k], 1) - l[k];
+    Object.assign(
+      l,
+      resize(l, "se", k === "w" ? delta : 0, k === "h" ? delta : 0, false),
+    );
+  } else if (k === "radius" && (l.kind === "line" || l.kind === "arc")) {
+    l.radius = clamp(+field.value, Math.min(l.w, l.h, 120), 1);
+  } else l[k] = clamp(+field.value, max[k]);
   field.value = String(l[k]);
 }
 const clipboard = ref<Layer>();
@@ -576,6 +659,7 @@ function scaleView(delta: number, event?: WheelEvent) {
 function wheel(e: WheelEvent) {
   if (panel.value) return;
   e.preventDefault();
+  if (gesture.value) return;
   dismiss();
   const id = resolve(keys.value, chord(e));
   const d =
@@ -609,7 +693,19 @@ function startPan(e: PointerEvent) {
     panning.value = false;
   };
 }
+const previewScale = ref(1);
+const displayScale = computed(() =>
+  panel.value === "界面预览" ? previewScale.value : zoom.value,
+);
+function fitPreview() {
+  previewScale.value = Math.max(
+    0.5,
+    Math.floor(Math.min(innerWidth - 80, innerHeight - 112) / 2.4) / 100,
+  );
+}
+window.addEventListener("resize", fitPreview);
 watch(panel, () => {
+  if (panel.value === "界面预览") fitPreview();
   hand.value = false;
 });
 window.addEventListener("blur", () => (hand.value = false));
@@ -619,6 +715,7 @@ window.onkeyup = (e) => {
     hand.value = false;
 };
 window.onkeydown = (e) => {
+  if (gesture.value) return;
   if (e.isComposing) return;
   if (e.key === "Escape" && menu.value) return dismiss();
   if (e.key === "Escape") return closePanel();
@@ -1098,6 +1195,7 @@ async function connect(com = "") {
       </h3>
       <div
         class="list"
+        ref="layerList"
         @dragover.prevent
         @drop.prevent="
           importAssets(Array.from($event.dataTransfer?.files || []))
@@ -1112,9 +1210,18 @@ async function connect(com = "") {
           :class="{ active: sel === i }"
           @click="sel = i"
         >
-          <component :is="icons[item.kind]" /><span class="grow">{{
-            item.name
-          }}</span>
+          <img
+            v-if="item.kind === 'image' && pictures[item.text]"
+            class="thumb"
+            :src="pictures[item.text]"
+            alt=""
+          />
+          <component v-else :is="icons[item.kind]" /><span
+            class="grow"
+            :title="item.name"
+            :class="{ muted: item.hidden }"
+            >{{ item.name }}</span
+          >
           <button
             @click.stop="
               remember();
@@ -1142,6 +1249,13 @@ async function connect(com = "") {
           <button v-for="k in kinds" class="tile" @click="add(make(k))">
             <component :is="icons[k]" />{{ names[k] }}<Plus />
           </button>
+          <button
+            class="tile assetTile"
+            :title="tip('asset')"
+            @click="assetPicker?.click()"
+          >
+            <ImagePlus />导入素材
+          </button>
         </div>
       </section>
     </aside>
@@ -1163,8 +1277,26 @@ async function connect(com = "") {
           @focus="remember"
           maxlength="32"
         />
-        <span class="grow"></span
-        ><button :title="tip('zoomOut')" @click="scaleView(-0.25)">
+        <button
+          title="8 像素网格"
+          aria-label="网格"
+          :aria-pressed="grid"
+          :class="{ active: grid }"
+          @click="grid = !grid"
+        >
+          <Grid2X2 />
+        </button>
+        <button
+          title="吸附画布中心 · 按住 Alt 临时关闭"
+          aria-label="中心吸附"
+          :aria-pressed="snap"
+          :class="{ active: snap }"
+          @click="snap = !snap"
+        >
+          <Magnet />
+        </button>
+        <i></i>
+        <button :title="tip('zoomOut')" @click="scaleView(-0.25)">
           <Minus />
         </button>
         <button
@@ -1195,8 +1327,8 @@ async function connect(com = "") {
         <div
           class="wrap"
           :style="{
-            width: 240 * zoom + 'px',
-            height: 240 * zoom + 'px',
+            width: 240 * displayScale + 'px',
+            height: 240 * displayScale + 'px',
             transform:
               panel === '界面预览'
                 ? 'none'
@@ -1208,7 +1340,10 @@ async function connect(com = "") {
           </div>
           <div
             class="canvas"
-            :style="{ background: p.bg, transform: 'scale(' + zoom + ')' }"
+            :style="{
+              background: p.bg,
+              transform: 'scale(' + displayScale + ')',
+            }"
             @pointerdown.self="sel = -1"
           >
             <div
@@ -1217,7 +1352,7 @@ async function connect(com = "") {
               v-show="!l.hidden"
               class="layer"
               @contextmenu.stop="context($event, i)"
-              :class="{ selected: !panel && sel === i, locked: l.locked }"
+              :class="{ locked: l.locked }"
               :style="{
                 left: l.x + 'px',
                 top: l.y + 'px',
@@ -1296,7 +1431,39 @@ async function connect(com = "") {
               ></div>
             </div>
           </div>
+          <template v-if="!panel">
+            <div
+              v-if="grid"
+              class="pixelGrid"
+              :style="{ backgroundSize: 8 * zoom + 'px ' + 8 * zoom + 'px' }"
+            ></div>
+            <div v-if="guideX" class="guideX"></div>
+            <div v-if="guideY" class="guideY"></div>
+            <div
+              v-if="a && !a.hidden"
+              class="selectionBox"
+              :class="{ fixed: a.locked }"
+              :style="{
+                left: a.x * zoom + 'px',
+                top: a.y * zoom + 'px',
+                width: a.w * zoom + 'px',
+                height: a.h * zoom + 'px',
+              }"
+            >
+              <template v-if="!a.locked">
+                <div
+                  v-for="corner in corners"
+                  :key="corner"
+                  class="grip"
+                  :class="corner"
+                  title="拖动调整尺寸 · Shift 保持比例"
+                  @pointerdown.stop="drag($event, sel, corner)"
+                ></div>
+              </template>
+            </div>
+          </template>
         </div>
+        <div v-if="gesture" class="readout">{{ gesture }}</div>
         <button v-if="panel === '界面预览'" class="exit" @click="panel = ''">
           <X />退出预览
         </button>
@@ -1323,17 +1490,43 @@ async function connect(com = "") {
             :disabled="a.locked"
           />
           <div class="actions">
-            <button title="上移一层" @click="reorder(1)"><ChevronUp /></button
-            ><button title="下移一层" @click="reorder(-1)">
+            <button
+              :disabled="a.locked || sel === p.layers.length - 1"
+              :title="tip('up')"
+              @click="reorder(1)"
+            >
+              <ChevronUp /></button
+            ><button
+              :disabled="a.locked || sel === 0"
+              :title="tip('down')"
+              @click="reorder(-1)"
+            >
               <ChevronDown /></button
             ><button title="创建副本" @click="duplicate">
               <Copy /></button
-            ><button title="删除" @click="remove"><Trash2 /></button>
+            ><button
+              :title="tip('remove')"
+              :disabled="a.locked"
+              @click="remove"
+            >
+              <Trash2 />
+            </button>
           </div>
         </section>
         <fieldset :disabled="a.locked">
           <section>
             <h3>位置与尺寸</h3>
+            <div class="alignTools" role="group" aria-label="相对画布对齐">
+              <button
+                v-for="([title, icon], i) in alignments"
+                :key="title"
+                :title="title"
+                :aria-label="title"
+                @click="align(i)"
+              >
+                <component :is="icon" />
+              </button>
+            </div>
             <div class="grid">
               <label v-for="k in dims"
                 >{{ k.toUpperCase()
