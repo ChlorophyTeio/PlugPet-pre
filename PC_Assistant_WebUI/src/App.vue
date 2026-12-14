@@ -1099,14 +1099,21 @@ watch(panel, (p) => {
 });
 const transfer = ref(false);
 const reportBoot = ref("");
+import { ConfigTimeout, configReply, matchesReply } from "./workspace";
 let reply: ((s: string) => void) | undefined;
 function ask(s: string): Promise<string> {
   return new Promise((resolve, reject) => {
     if (reply || !connected.value) return reject(Error("串口忙或未连接"));
-    const timeout = setTimeout(
-      () => finish("", Error("设备未确认，请检查固件支持及连接")),
-      s === "cfg:end" ? 20000 : 6000,
-    );
+    const [op, offset] = s.split(",");
+    const stage =
+      op === "cfg:read"
+        ? "读取配置，偏移 " + offset
+        : op === "cfg:data"
+          ? "发送配置，偏移 " + offset
+          : op === "cfg:end"
+            ? "提交配置"
+            : "准备写入";
+    let timeout: number | undefined;
     let settled = false;
     function finish(value: string, error?: unknown) {
       if (settled) return;
@@ -1120,12 +1127,30 @@ function ask(s: string): Promise<string> {
     }
     const sent = send(s);
     reply = (line) => {
+      if (!matchesReply(s, line)) return;
       sent.then(
         () => finish(line),
         () => {},
       );
     };
-    sent.catch((err) => finish("", err));
+    sent.then(
+      () => {
+        if (settled) return;
+        timeout = window.setTimeout(
+          () => {
+            const hint =
+              op === "cfg:end"
+                ? "请先回读确认是否已写入"
+                : identified.value
+                  ? "ESP32 已连接，请检查固件是否支持 " + op + " 及串口回包"
+                  : "未收到 bk:esp，请核对串口并发送 cn:esp";
+            finish("", new ConfigTimeout(stage + " 超时。" + hint));
+          },
+          op === "cfg:end" ? 20000 : 6000,
+        );
+      },
+      (err) => finish("", err),
+    );
   });
 }
 import { sample } from "./touch";
@@ -1153,11 +1178,12 @@ function log(s: string) {
   const match = s.match(/^sd:boot,(\d+),(\d+),(\d+),(\d+)$/);
   if (match)
     reportBoot.value = `开机标志 ${match[1]} ms · 首帧 ${match[2]} ms · 缓存 ${match[3]} ms · 读取 ${match[4]} ms`;
-  if (reply && s.startsWith("cfg:")) {
-    reply(s);
+  const packet = s.includes("cfg:") ? configReply(s) : undefined;
+  if (reply && packet) {
+    reply(packet);
     return;
   }
-  if (s.startsWith("cfg:file,") || s.startsWith("→ cfg:data,")) return;
+  if (s.includes("cfg:file,") || s.startsWith("→ cfg:data,")) return;
   lines.value = [...lines.value.slice(-149), s];
 }
 async function send(s: string) {

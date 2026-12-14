@@ -128,7 +128,37 @@ export function crc(bytes: Uint8Array) {
 }
 type Exchange = (cmd: string) => Promise<string>;
 type Progress = (n: number) => void;
+export class ConfigTimeout extends Error {}
+export function configReply(line: string) {
+  const clean = line.replace(/\x1b\[[0-9;]*m/g, "").trim();
+  return clean
+    .match(
+      /cfg:(?:file,\d+,[a-fA-F0-9]{8},\d+,(?:[a-fA-F0-9]{2}){1,96}|ack,\d+|ok|err,[\w-]+)$/,
+    )?.[0]
+    .toLowerCase();
+}
+export function matchesReply(command: string, line: string) {
+  if (line.startsWith("cfg:err,")) return true;
+  const [op, offset, hex] = command.split(",");
+  if (op === "cfg:read")
+    return line.startsWith("cfg:file,") && line.split(",")[3] === offset;
+  if (op === "cfg:end") return line === "cfg:ok";
+  return (
+    line ===
+    "cfg:ack," + (op === "cfg:begin" ? 0 : Number(offset) + hex.length / 2)
+  );
+}
 export async function readDevice(ask: Exchange, progress: Progress) {
+  try {
+    return await readSnapshot(ask, progress);
+  } catch (e) {
+    if (!(e instanceof ConfigTimeout)) throw e;
+    // Firmware advances its cursor before sending a block. Restart at zero.
+    progress(0);
+    return readSnapshot(ask, progress);
+  }
+}
+async function readSnapshot(ask: Exchange, progress: Progress) {
   const bytes = new Uint8Array(65536);
   let offset = 0,
     size = 0,

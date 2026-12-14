@@ -2,6 +2,9 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import {
+  ConfigTimeout,
+  configReply,
+  matchesReply,
   parseConfig,
   checkCommand,
   crc,
@@ -82,4 +85,26 @@ test("reject truncated, corrupt and out-of-order responses and stop on interrupt
     );
     assert.equal(sent.length, 2);
   }
+});
+
+test("filter stale serial replies and recover a lost read block", async () => {
+  assert.equal(configReply("log cfg:ack,96\x1b[0m"), "cfg:ack,96");
+  assert.equal(configReply("cfg:read,0"), undefined);
+  assert.equal(matchesReply("cfg:data,96,aaaa", "cfg:ack,96"), false);
+  assert.equal(matchesReply("cfg:data,96,aaaa", "cfg:ack,98"), true);
+  const calls = [];
+  await assert.rejects(
+    readDevice(async (cmd) => {
+      calls.push(cmd);
+      if (cmd === "cfg:read,0") return "cfg:file,2,00000000,0,61";
+      throw new ConfigTimeout("lost");
+    }, noop),
+    ConfigTimeout,
+  );
+  assert.deepEqual(calls, [
+    "cfg:read,0",
+    "cfg:read,1",
+    "cfg:read,0",
+    "cfg:read,1",
+  ]);
 });
