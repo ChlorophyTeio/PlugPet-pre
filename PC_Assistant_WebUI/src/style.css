@@ -846,3 +846,44 @@ footer {
     gap: 4px;
   }
 }
+
+.exportGuide ol {
+  list-style: none;
+  counter-reset: step;
+  padding: 0;
+  margin: 20px 0;
+}
+.exportGuide li {
+  counter-increment: step;
+  position: relative;
+  padding-left: 38px;
+  margin: 16px 0;
+}
+.exportGuide li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: -2px;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  font-weight: 600;
+}
+.exportGuide p {
+  margin: 5px 0;
+  line-height: 1.7;
+  font-size: 13px;
+}
+.exportGuide code {
+  font-weight: bold;
+  color: var(--accent);
+}
+.exportGuide .actions {
+  justify-content: flex-end;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}

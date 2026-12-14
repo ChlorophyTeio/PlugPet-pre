@@ -45,6 +45,7 @@ import {
   ChevronUp,
   ChevronDown,
   Usb,
+  CircleHelp,
   Puzzle,
   Terminal,
   FilePlus2,
@@ -1260,6 +1261,13 @@ async function connect(com = "") {
     </button>
     <span class="grow"></span>
     <button
+      title="如何将画布导出到 ESP32"
+      aria-label="如何将画布导出到 ESP32"
+      @click="panel = '如何将画布导出到 ESP32'"
+    >
+      <CircleHelp />
+    </button>
+    <button
       :title="dark ? '切换浅色主题' : '切换深色主题'"
       :aria-label="dark ? '切换浅色主题' : '切换深色主题'"
       @click="dark = !dark"
@@ -1852,6 +1860,45 @@ async function connect(com = "") {
           toast('快捷键已保存');
         "
       />
+      <div v-else-if="panel === '如何将画布导出到 ESP32'" class="exportGuide">
+        <p>用读卡器复制界面和图片，再通过串口指令显示画布。</p>
+        <ol>
+          <li>
+            <strong>保留原有配置</strong>
+            <p>
+              先备份 TF 卡。点击「导出」，在「TF 卡资源包」中选择卡根目录的
+              config.txt。新卡可跳过这一步。
+            </p>
+          </li>
+          <li>
+            <strong>下载资源包</strong>
+            <p>
+              选一个空闲的界面编号（0–7），记下编号并点击「下载资源包」。只有可见图层会导出。
+            </p>
+          </li>
+          <li>
+            <strong>复制到卡根目录</strong>
+            <p>
+              先把 ZIP 解压到空文件夹，再将里面的 config.txt、ui
+              和随包图片合并到卡根目录。保留其他文件，补齐提示缺少的外部图片。
+            </p>
+          </li>
+          <li>
+            <strong>在 ESP32 上显示</strong>
+            <p>
+              断电插卡后重新上电。连接设备，打开右下角「串口终端」。例如编号为
+              7，就发送 <code>su:7</code>。请将 7 换成你选的编号。
+            </p>
+          </li>
+        </ol>
+        <div class="actions">
+          <button class="outline" @click="panel = '设备串口'">
+            <Terminal />串口终端</button
+          ><button class="primary" @click="panel = '导出'">
+            <Download />前往导出
+          </button>
+        </div>
+      </div>
       <PluginManager v-else-if="panel === '插件管理'" ref="manager" />
       <template v-else-if="panel === '设备串口'">
         <div class="actions" v-if="localHost">
