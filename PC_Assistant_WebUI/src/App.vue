@@ -1132,7 +1132,9 @@ import { sample } from "./touch";
 const touchSample = ref<ReturnType<typeof sample>>();
 let touchTimeout: number;
 function log(s: string) {
-  const live = s.startsWith("bk:touch,") && sample(s);
+  const offset = s.indexOf("bk:touch,");
+  const live =
+    offset >= 0 && sample(s.slice(offset).replace(/\x1b\[[0-9;]*m/g, ""));
   if (live) {
     touchSample.value = live;
     clearTimeout(touchTimeout);
@@ -1142,7 +1144,11 @@ function log(s: string) {
     );
     if (panel.value === "工作区") return;
   }
-  if (s === "→ cn:touch,channels" && panel.value === "工作区") return;
+  if (
+    (s === "→ cn:touch,channels" || s === "→ cn:touch") &&
+    panel.value === "工作区"
+  )
+    return;
   if (s === "bk:esp") identified.value = true;
   const match = s.match(/^sd:boot,(\d+),(\d+),(\d+),(\d+)$/);
   if (match)

@@ -70,7 +70,7 @@ export function sample(line: string) {
   const parts = line.trim().split(",");
   if (
     parts.shift() !== "bk:touch" ||
-    parts.length !== 24 ||
+    (parts.length !== 24 && parts.length !== 18) ||
     parts.some((x) => !/^-?\d+$/.test(x))
   )
     return;
@@ -86,8 +86,9 @@ export function sample(line: string) {
       base,
       pressed,
       delta: change == null ? "待校准" : change.toFixed(1) + "%",
-      press: data[18 + i * 2],
-      release: data[19 + i * 2],
+      perChannel: data.length === 24,
+      press: data[18 + i * 2] ?? data[0],
+      release: data[19 + i * 2] ?? data[1],
     };
   });
 }

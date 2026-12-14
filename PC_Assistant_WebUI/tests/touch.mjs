@@ -24,3 +24,12 @@ test('解析三路实时电容与设备阈值',()=>{
  assert.equal(data[2].delta,'待校准')
  assert.equal(sample('bk:touch,15,5,1'),undefined)
 })
+
+test('兼容旧固件的全局阈值并拒绝截断的扩展包',()=>{
+ const line='bk:touch,15,5,1,4,110,109,100,0,5,120,121,100,1,6,0,0,0,0'
+ const data=sample(line)
+ assert.equal(data[0].perChannel,false)
+ assert.equal(data[2].press,15)
+ assert.equal(data[1].release,5)
+ assert.equal(sample(line+',10,5'),undefined)
+})

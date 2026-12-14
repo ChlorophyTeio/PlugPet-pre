@@ -52,16 +52,37 @@ const text = ref(""),
   source = ref("未加载");
 let original = "";
 const pending = ref(false);
+const noReply = ref(false);
 watchEffect((cleanup) => {
+  noReply.value = false;
   if (!props.visible || !props.connected || !tuning.value || pending.value)
     return;
-  const timer = window.setInterval(() => {
-    if (!document.hidden)
-      void props
-        .send("cn:touch,channels")
-        .catch((e) => (status.value = String(e)));
+  let attempts = 0,
+    sending = false,
+    stopped = false;
+  const timer = window.setInterval(async () => {
+    if (document.hidden || sending) return;
+    const current = props.live?.[0];
+    if (current) attempts = 0;
+    noReply.value = !current && attempts >= 6;
+    const extended = current
+      ? current.perChannel
+      : attempts < 2 || attempts % 2 === 1;
+    if (!current) attempts++;
+    if (noReply.value && attempts % 5 !== 0) return;
+    sending = true;
+    try {
+      await props.send(extended ? "cn:touch,channels" : "cn:touch");
+    } catch (e) {
+      if (!stopped) status.value = String(e);
+    } finally {
+      sending = false;
+    }
   }, 500);
-  cleanup(() => clearInterval(timer));
+  cleanup(() => {
+    stopped = true;
+    clearInterval(timer);
+  });
 });
 try {
   const draft = localStorage.getItem(local);
@@ -393,6 +414,13 @@ async function transfer(write: boolean) {
     />
     <div v-if="tuning">
       <p>按下阈值越低越灵敏。松开值必须低于按下值。默认按下 15%，松开 5%。</p>
+      <p role="status" v-if="connected && !live && noReply">
+        未收到触摸数据，正在自动重试。请核对串口，在串口终端发送
+        cn:touch，检查固件是否返回 bk:touch。
+      </p>
+      <p v-if="live && !live[0].perChannel">
+        设备返回全局阈值。若要独立调整三路阈值，请更新固件。
+      </p>
       <div class="sensors">
         <div v-for="(label, i) in ['左键', '中键', '右键']" :key="label">
           <div class="reading" :class="{ pressed: live?.[i].pressed }">
@@ -404,7 +432,9 @@ async function transfer(write: boolean) {
                     ? "按下"
                     : "松开"
                   : connected
-                    ? "采样中"
+                    ? noReply
+                      ? "无应答"
+                      : "采样中"
                     : "离线"
               }}</b>
             </div>
@@ -442,7 +472,9 @@ async function transfer(write: boolean) {
                   live[i].release +
                   "%"
                 : connected
-                  ? "等待设备采样…"
+                  ? noReply
+                    ? "正在重试…"
+                    : "等待设备采样…"
                   : "未连接设备"
             }}</small>
           </div>
