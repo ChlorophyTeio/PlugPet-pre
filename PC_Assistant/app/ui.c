@@ -9064,9 +9064,13 @@ static unsigned cfg_length, cfg_sent;
 static ULONGLONG cfg_deadline;
 static bool cfg_wait_commit, cfg_download, cfg_received;
 static unsigned cfg_expected_crc;
+static bool touch_write;
+static int touch_values[6];
+static ui_widget_t *touch_inputs[6], *touch_feedback;
 
 static void cfg_status(const char *status)
 {
+        if (touch_write && touch_feedback) ui_text_set_content(touch_feedback,status);
         if (g_device_status) ui_text_set_content(g_device_status, status);
         if (g_event_transfer) ui_text_set_content(g_event_transfer, status);
 }
@@ -9078,6 +9082,7 @@ static void cfg_complete(const char *status)
         cfg_download = cfg_received = false;
         checking_config = false;
         cfg_status(status);
+        touch_write = false;
 }
 
 static void cfg_send(const char *line)
@@ -9722,7 +9727,17 @@ static void device_frame(void)
                 listing = false;
                 if (g_ed_open) ui_text_set_content(g_ed_status, "设备动画查询超时，请重试。");
         }
-        if (cfg_received) cfg_restore_local();
+        if (cfg_received && touch_write) {
+                cfg_received = cfg_download = false;
+                cfg_length = espcfg_patch_touch((char *)cfg_bytes,touch_values);
+                if (!cfg_length) {
+                        cfg_complete("阈值配置重复或文件过大，未写入。");
+                } else {
+                        cfg_sent = 0;
+                        snprintf(cfg_header,sizeof(cfg_header),"cfg:begin,%u,%08x",cfg_length,cfg_checksum());
+                        cfg_send(cfg_header);
+                }
+        } else if (cfg_received) cfg_restore_local();
         if (!g_device_log && !cfg_bytes && !query_deadline) return;
         if (cfg_bytes && (!esp_link_is_open() || GetTickCount64() >= cfg_deadline))
                 cfg_complete(cfg_download ? "读取超时，请检查连接和固件是否支持 cfg:read。" : "配置更新未获确认，请检查连接和固件是否支持发送配置。");
@@ -11044,7 +11059,7 @@ static void mon_touch_frame(void)
         static touch_view_t last_view = TOUCH_NOT_CONNECTED;
         uint64_t now = GetTickCount64();
 
-        if (!g_mon_touch_open || g_active_page != PAGE_MON) {
+        if (!g_mon_touch_open || g_active_page != PAGE_MON || cfg_bytes) {
                 g_mon_touch_probe = 0;
                 return;
         }
@@ -11105,6 +11120,43 @@ static void on_mon_touch_toggle(ui_widget_t *w, ui_event_t *e, void *arg)
         st(g_mon_touch_panel, "display", g_mon_touch_open ? "flex" : "none");
 }
 
+static void touch_edit(ui_widget_t *w, ui_event_t *e, void *arg)
+{
+        const esp_touch_sample_t *s = esp_link_touch_latest();
+        int action = (int)(intptr_t)arg;
+        if (cfg_bytes) return;
+        if (action!=1 && (!esp_link_is_open() || !s->per_channel ||
+                          GetTickCount64()-s->received_ms>1800)) {
+                ui_text_set_content(touch_feedback,"请连接设备并等待三路阈值应答。");
+                return;
+        }
+        for (int i=0;i<6;i++) {
+                if (action==2) {
+                        if (!read_int_range(touch_inputs[i],1,100,&touch_values[i]) ||
+                            (i%2 && touch_values[i]>=touch_values[i-1])) {
+                                ui_text_set_content(touch_feedback,"请输入整数：1 ≤ 松开 < 按下 ≤ 100。");
+                                return;
+                        }
+                } else {
+                        char value[12];
+                        const esp_touch_channel_t *c=&s->channels[i/2];
+                        snprintf(value,sizeof(value),"%d",action==1?(i%2?5:15):(i%2?c->release_pct:c->press_pct));
+                        ui_textinput_set_text(touch_inputs[i],value);
+                }
+        }
+        if (action!=2) {
+                ui_text_set_content(touch_feedback,"已填入，点击写入阈值后生效。");
+                return;
+        }
+        if (monrun_active() || sd_deadline) {
+                ui_text_set_content(touch_feedback,"请先停止插件调试或等待检测完成。");
+                return;
+        }
+        touch_write=true;
+        on_read_config(w,e,NULL);
+        if (!cfg_bytes) touch_write=false;
+}
+
 static void build_touch_monitor(ui_widget_t *page)
 {
         ui_widget_t *header = theme_box("pp-row");
@@ -11155,9 +11207,31 @@ static void build_touch_monitor(ui_widget_t *page)
 
                 card->counts = make_text("", "11px", "fg-muted", 0);
                 ui_widget_append(item, card->counts);
+                ui_widget_t *edit=theme_box("pp-row");
+                st(edit,"margin-top","4px");
+                for (int j=0;j<2;j++) {
+                        ui_widget_t *label=make_text(j?"松开 %":"按下 %","11px","fg-muted",0);
+                        if (j) st(label,"margin-left","8px");
+                        ui_widget_append(edit,label);
+                        touch_inputs[i*2+j]=mon_small_input("","44px");
+                        ui_widget_append(edit,touch_inputs[i*2+j]);
+                }
+                ui_widget_append(item,edit);
                 ui_widget_append(cards, item);
         }
         ui_widget_append(g_mon_touch_panel, cards);
+        ui_widget_t *bar=theme_box("pp-row");
+        st(bar,"margin-top","5px");
+        const char *actions[]={"填入当前值","默认 15/5","写入阈值"};
+        for(int i=0;i<3;i++){
+                ui_widget_t *btn=make_action_button(actions[i],touch_edit,(void *)(intptr_t)i,NULL);
+                st(btn,"margin-right","6px");
+                ui_widget_append(bar,btn);
+        }
+        touch_feedback=make_text("先填入当前值，再调整。仅更新设备配置。","12px","fg-muted",0);
+        st(touch_feedback,"flex-shrink","1");
+        ui_widget_append(bar,touch_feedback);
+        ui_widget_append(g_mon_touch_panel,bar);
         st(g_mon_touch_panel, "display", "none");
         ui_widget_append(page, g_mon_touch_panel);
         show_touch_sample(TOUCH_NOT_CONNECTED, esp_link_touch_latest());

@@ -431,6 +431,58 @@ static bool set_section_text(line_list_t *ll, int start, int end,
         return ll_insert(ll, end, line);
 }
 
+/* config is the verified 65537-byte cfg:read buffer, never the PC workspace. */
+unsigned espcfg_patch_touch(char *config, const int values[6])
+{
+        const char *keys[] = {"left", "middle", "right"};
+        const char *nl = strstr(config, "\r\n") ? "\r\n" : "\n";
+        line_list_t ll = {0};
+        int start = -1, end = -1;
+        unsigned used = 0;
+        for (char *line = config; *line;) {
+                char *next = strchr(line, '\n');
+                if (next) {
+                        *next++ = 0;
+                        if (next-line >= 2 && next[-2]=='\r') next[-2]=0;
+                }
+                char section[64];
+                const char *head = line==config && !strncmp(line,"\xef\xbb\xbf",3) ? line+3 : line;
+                if (section_name(head, section)) {
+                        if (start >= 0 && end < 0) end = ll.count;
+                        if (!_stricmp(section,"touch")) {
+                                if (start >= 0) goto done;
+                                start = ll.count;
+                        }
+                }
+                if (!ll_add(&ll,line)) goto done;
+                if (!next) break;
+                line = next;
+        }
+        if (start < 0) {
+                start = ll.count;
+                if (!ll_add(&ll,"[touch]")) goto done;
+        }
+        if (end < 0) end = ll.count;
+        for (int i=0; i<3; ++i) {
+                int press=values[i*2], release=values[i*2+1], matches=0;
+                if (release<1 || release>=press || press>100) goto done;
+                for (int j=start+1; j<end; ++j)
+                        if (setting_value(ll.items[j],keys[i])) ++matches;
+                char pair[16];
+                snprintf(pair,sizeof(pair),"%d,%d",press,release);
+                if (matches>1 || !set_section_text(&ll,start,end,keys[i],pair,false)) goto done;
+                if (!matches) ++end;
+        }
+        for (int i=0; i<ll.count; ++i) {
+                int n = snprintf(config+used,65537-used,"%s%s",ll.items[i],nl);
+                if (n<0 || (unsigned)n>65536-used) { used=0; break; }
+                used += n;
+        }
+done:
+        ll_free(&ll);
+        return used;
+}
+
 static bool set_section_number(line_list_t *ll, int start, int end,
                                const char *key, int number, bool move_comment)
 {

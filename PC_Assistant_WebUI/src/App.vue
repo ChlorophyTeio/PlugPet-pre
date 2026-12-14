@@ -1126,7 +1126,21 @@ function ask(s: string): Promise<string> {
     sent.catch((err) => finish("", err));
   });
 }
+import { sample } from "./touch";
+const touchSample = ref<ReturnType<typeof sample>>();
+let touchTimeout: number;
 function log(s: string) {
+  const live = s.startsWith("bk:touch,") && sample(s);
+  if (live) {
+    touchSample.value = live;
+    clearTimeout(touchTimeout);
+    touchTimeout = window.setTimeout(
+      () => (touchSample.value = undefined),
+      1800,
+    );
+    if (panel.value === "工作区") return;
+  }
+  if (s === "→ cn:touch,channels" && panel.value === "工作区") return;
   if (s === "bk:esp") identified.value = true;
   const match = s.match(/^sd:boot,(\d+),(\d+),(\d+),(\d+)$/);
   if (match)
@@ -1186,6 +1200,7 @@ async function connect(com = "") {
     toast(err);
   } finally {
     connected.value = false;
+    touchSample.value = undefined;
     shared.value = "";
     identified.value = false;
     reply?.("cfg:err,串口已断开");
@@ -1774,6 +1789,7 @@ async function connect(com = "") {
       </h3>
       <Workspace
         :visible="panel === '工作区'"
+        :live="touchSample"
         :connected="connected"
         :ask="ask"
         :send="send"

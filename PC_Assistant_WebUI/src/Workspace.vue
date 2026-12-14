@@ -2,6 +2,11 @@
 import { ref, computed } from "vue";
 import Media from "./Media.vue";
 const media = ref(false);
+import { watch, watchEffect } from "vue";
+import { defaults, thresholds, type sample } from "./touch";
+const tuning = ref(false),
+  pairs = ref(defaults()),
+  thresholdError = ref("");
 function addResource(raw: string) {
   text.value = raw;
   inspection.value = "新资源需解压到 TF 卡";
@@ -27,6 +32,7 @@ import {
   writeDevice,
 } from "./workspace";
 const props = defineProps<{
+  live?: ReturnType<typeof sample>;
   connected: boolean;
   visible: boolean;
   ask: (cmd: string) => Promise<string>;
@@ -39,6 +45,18 @@ const text = ref(""),
   status = ref("打开本地 config.txt，或连接 ESP32 后读取设备配置。"),
   source = ref("未加载");
 let original = "";
+const pending = ref(false);
+watchEffect((cleanup) => {
+  if (!props.visible || !props.connected || !tuning.value || pending.value)
+    return;
+  const timer = window.setInterval(() => {
+    if (!document.hidden)
+      void props
+        .send("cn:touch,channels")
+        .catch((e) => (status.value = String(e)));
+  }, 500);
+  cleanup(() => clearInterval(timer));
+});
 try {
   const draft = localStorage.getItem(local);
   if (draft) {
@@ -56,7 +74,6 @@ const index = ref(0),
 const input = ref<HTMLInputElement>(),
   folder = ref<HTMLInputElement>(),
   inspection = ref(""),
-  pending = ref(false),
   cmd = ref(""),
   edit = ref(-1);
 const anim = ref(0),
@@ -71,6 +88,25 @@ const info = [
   "松开后等待已启用的动画回报，再执行接续动作",
   "接续阶段需要的回报到齐后执行，可用于恢复待机",
 ];
+function readThresholds() {
+  try {
+    pairs.value = thresholds(text.value).values;
+    thresholdError.value = "";
+  } catch (e) {
+    thresholdError.value = String(e);
+  }
+}
+watch(text, readThresholds, { immediate: true });
+function editThresholds() {
+  try {
+    text.value = thresholds(text.value).update(pairs.value);
+    thresholdError.value = "";
+    status.value = "阈值已更新到工作区。点击「写入设备」保存到 TF 卡并重载。";
+    persist();
+  } catch (e) {
+    thresholdError.value = String(e);
+  }
+}
 function persist() {
   try {
     localStorage.setItem(local + ".base", original);
@@ -289,7 +325,7 @@ async function transfer(write: boolean) {
       />
       <button @click="folder?.click()">打开目录</button>
       <button @click="input?.click()"><FolderOpen />打开配置</button>
-      <button :disabled="!text" @click="download(text)">
+      <button :disabled="!text || !!thresholdError" @click="download(text)">
         <Download />保存配置
       </button>
       <button :disabled="!text" @click="emit('use', text)">用于界面导出</button>
@@ -300,7 +336,7 @@ async function transfer(write: boolean) {
       <button :disabled="!connected" @click="transfer(false)">读取设备</button>
       <button
         class="primary"
-        :disabled="!connected || !text || !!cmd"
+        :disabled="!connected || !text || !!cmd || !!thresholdError"
         @click="transfer(true)"
       >
         <Upload />写入设备
@@ -314,10 +350,31 @@ async function transfer(write: boolean) {
       {{ inspection }}
     </div>
     <div class="tools">
-      <button :class="{ primary: !media }" @click="media = false">
+      <button
+        :class="{ primary: !media && !tuning }"
+        @click="
+          media = false;
+          tuning = false;
+        "
+      >
         触摸事件
       </button>
-      <button :class="{ primary: media }" @click="media = true">
+      <button
+        :class="{ primary: tuning }"
+        @click="
+          media = false;
+          tuning = true;
+        "
+      >
+        触摸阈值
+      </button>
+      <button
+        :class="{ primary: media }"
+        @click="
+          media = true;
+          tuning = false;
+        "
+      >
         素材制作
       </button>
     </div>
@@ -328,7 +385,57 @@ async function transfer(write: boolean) {
       :download="props.download"
       @add="addResource"
     />
-    <div class="columns" v-show="!media">
+    <div v-if="tuning">
+      <p>按下阈值越低越灵敏。松开值必须低于按下值。默认按下 15%，松开 5%。</p>
+      <div class="sensors">
+        <div v-for="(label, i) in ['左键', '中键', '右键']" :key="label">
+          <strong>{{ label }} · GPIO{{ live?.[i].gpio ?? 4 + i }}</strong>
+          <p v-if="live">
+            {{ live[i].pressed ? "按下" : "松开" }} · 变化 {{ live[i].delta }} ·
+            设备 {{ live[i].press }} / {{ live[i].release }}%
+          </p>
+          <p v-else>{{ connected ? "等待设备采样…" : "未连接设备" }}</p>
+          <label v-for="(field, j) in ['按下 %', '松开 %']"
+            >{{ field }}
+            <input
+              type="number"
+              :aria-label="label + field"
+              min="1"
+              max="100"
+              :disabled="!text"
+              v-model.number="pairs[i * 2 + j]"
+              @input="editThresholds"
+            />
+          </label>
+        </div>
+      </div>
+      <p v-if="!text">请先读取设备配置或打开 config.txt。</p>
+      <div class="tools" v-else>
+        <button
+          :disabled="!live"
+          @click="
+            pairs = live!.flatMap((c) => [c.press, c.release]);
+            editThresholds();
+          "
+        >
+          填入设备值
+        </button>
+        <button
+          @click="
+            pairs = defaults();
+            editThresholds();
+          "
+        >
+          恢复默认阈值
+        </button>
+        <button v-if="thresholdError" @click="readThresholds">
+          撤销无效输入
+        </button>
+        <span v-if="cmd">请先在触摸事件中应用或清空待编辑指令。</span>
+      </div>
+    </div>
+    <p v-if="thresholdError" class="warning">{{ thresholdError }}</p>
+    <div class="columns" v-show="!media && !tuning">
       <div class="events">
         <button
           v-for="(e, i) in events"
@@ -436,6 +543,23 @@ async function transfer(write: boolean) {
   <p class="status" role="status">{{ status }}</p>
 </template>
 <style scoped>
+.sensors {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+  margin: 14px 0;
+}
+.sensors > div {
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.sensors input {
+  width: 90px;
+}
+.sensors label {
+  justify-content: space-between;
+}
 .tools,
 .columns {
   display: flex;

@@ -53,6 +53,7 @@ bool espcfg_load(const wchar_t *sdcard, char *msg, size_t cap);
 bool espcfg_reset(const wchar_t *sdcard, char *msg, size_t cap);
 
 bool espcfg_ready(void);
+unsigned espcfg_patch_touch(char *config, const int values[6]);
 const wchar_t *espcfg_sdcard(void);
 int espcfg_anim_count(void);
 const anim_info_t *espcfg_anim(int i);
