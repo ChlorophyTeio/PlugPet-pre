@@ -20,18 +20,6 @@ export function toPreview(bytes: Uint8Array) {
   c.getContext("2d")!.putImageData(new ImageData(rgba, w, h), 0, 0);
   return c.toDataURL();
 }
-export function draft(p: Project, assets: Assets) {
-  const embedded: Record<string, string> = {};
-  for (const path of assetPaths(p)) {
-    if (!Object.hasOwn(assets, path)) continue;
-    const bytes = assets[path];
-    let raw = "";
-    for (let i = 0; i < bytes.length; i += 16384)
-      raw += String.fromCharCode(...bytes.subarray(i, i + 16384));
-    embedded[path] = btoa(raw);
-  }
-  return JSON.stringify({ ...p, embedded });
-}
 export async function convert(file: File) {
   let bitmap: ImageBitmap;
   if (/\.espimg$/i.test(file.name)) {

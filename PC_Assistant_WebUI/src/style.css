@@ -142,12 +142,131 @@ small {
 }
 .list {
   flex: 1;
+  min-height: 100px;
   overflow: auto;
   padding: 0 10px 14px;
 }
+.searchLayers {
+  display: flex;
+  align-items: center;
+  margin: 0 12px 10px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  color: #83879d;
+}
+.searchLayers:focus-within {
+  border-color: var(--accent);
+}
+.searchLayers input,
+.dark .searchLayers input {
+  background: transparent;
+  color: inherit;
+  outline: none;
+  padding: 8px;
+  font-size: 13px;
+}
+.searchLayers input:focus {
+  color: var(--accent);
+}
+.searchLayers button {
+  padding: 2px;
+}
+.cardInfo {
+  display: grid;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  font-size: 13px;
+  line-height: 1.6;
+}
+.cardInfo span {
+  color: var(--accent);
+}
+.cardInfo code {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.warning {
+  color: #ac501d;
+}
+.dark .warning {
+  color: #ffbc86;
+}
+.library {
+  padding: 10px 13px 14px;
+}
+.libraryTitle {
+  width: 100%;
+  font-weight: 600;
+  padding: 7px 4px;
+}
+.library .grid {
+  margin-top: 7px;
+  gap: 7px;
+}
+.library .tile {
+  padding-block: 10px;
+}
+.row[draggable="true"] {
+  cursor: grab;
+}
+.row.dragging {
+  opacity: 0.4;
+}
+.row.above {
+  box-shadow: inset 0 2px var(--accent);
+}
+.row.below {
+  box-shadow: inset 0 -2px var(--accent);
+}
+.row .gripIcon {
+  position: absolute;
+  left: 0;
+  width: 12px;
+  opacity: 0;
+}
+.row:hover .gripIcon {
+  opacity: 0.85;
+}
+.row .rename {
+  flex: 1;
+  background: transparent;
+  min-width: 0;
+  padding: 3px;
+  outline: 1px solid var(--accent);
+}
+.row.active {
+  box-shadow: inset 3px 0 var(--accent);
+}
+.row .grow {
+  white-space: nowrap;
+}
+.row:not(:hover):not(.active) button {
+  opacity: 0.7;
+}
+.list .thumb {
+  border-radius: 4px;
+  background: #9597ad22;
+  width: 19px;
+}
+.list p {
+  padding: 6px 8px;
+  text-align: center;
+}
+.list,
+.keylist,
+aside,
+.modal {
+  scrollbar-width: thin;
+  scrollbar-color: #9294aa66 transparent;
+}
 .row {
+  position: relative;
+  user-select: none;
   height: 38px;
-  padding: 0 7px 0 11px;
+  padding: 0 5px 0 15px;
   gap: 6px;
   cursor: pointer;
   border-radius: 7px;

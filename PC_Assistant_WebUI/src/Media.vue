@@ -63,8 +63,15 @@ watch(mode, () => {
       ? "导入 GIF 或图片序列。"
       : "导出当前素材的首帧。";
 });
+const visible = ref(!document.hidden);
+function visibility() {
+  visible.value = !document.hidden;
+}
+document.addEventListener("visibilitychange", visibility);
+onUnmounted(() => document.removeEventListener("visibilitychange", visibility));
 watchEffect((cleanup) => {
-  if (!playing.value || !props.active || count.value < 2) return;
+  if (!visible.value || !playing.value || !props.active || count.value < 2)
+    return;
   const timer = setInterval(
     () => (index.value = (index.value + 1) % count.value),
     Math.max(10, ms.value),
@@ -82,9 +89,13 @@ function fit(fill = false) {
       100 * (fill ? Math.max : Math.min)(w.value / f.width, h.value / f.height);
 }
 function draw(c: HTMLCanvasElement, i: number) {
-  c.width = Math.min(240, Math.max(1, w.value));
-  c.height = Math.min(240, Math.max(1, h.value));
+  const width = Math.min(240, Math.max(1, Math.round(w.value))),
+    height = Math.min(240, Math.max(1, Math.round(h.value)));
+  if (c.width !== width) c.width = width;
+  if (c.height !== height) c.height = height;
   const ctx = c.getContext("2d", { willReadFrequently: true })!;
+  ctx.resetTransform();
+  ctx.clearRect(0, 0, c.width, c.height);
   ctx.translate(c.width / 2 + Number(x.value), c.height / 2 + Number(y.value));
   if (isText.value) {
     ctx.textAlign = "center";

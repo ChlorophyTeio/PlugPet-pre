@@ -53,18 +53,14 @@ import {
   Scan,
   Monitor,
 } from "lucide-vue-next";
+import ClockText from "./ClockText.vue";
+import { readDraft, writeDraft } from "./drafts";
+import { Search, GripVertical, AlertCircle } from "lucide-vue-next";
 import JSZip from "jszip";
 import Workspace from "./Workspace.vue";
 import PluginManager from "./Monitor.vue";
 import { bridge, localHost, sharedPort, type Port } from "./bridge";
-import {
-  assetPaths,
-  convert,
-  draft,
-  pack,
-  toPreview,
-  type Assets,
-} from "./assets";
+import { assetPaths, convert, pack, toPreview, type Assets } from "./assets";
 import {
   bindings,
   chord,
@@ -135,6 +131,7 @@ async function importAssets(files: File[], replace = false) {
     )
       return;
     remember();
+    search.value = "";
     for (const { w, h, bytes, path, name } of results) {
       assets[path] = bytes;
       pictures.value[path] = toPreview(bytes);
@@ -192,15 +189,8 @@ const icons = {
 const key = "plugpet.web.v1";
 function initial() {
   try {
-    const data = JSON.parse(localStorage.getItem(key) || "");
-    const { embedded, ...project } = data;
+    const { project, images } = readDraft(localStorage, key);
     validate(project);
-    const images: Assets = {};
-    for (const path of assetPaths(project))
-      if (embedded?.[path])
-        images[path] = Uint8Array.from(atob(embedded[path]), (c) =>
-          c.charCodeAt(0),
-        );
     install(images);
     return project;
   } catch {
@@ -208,11 +198,77 @@ function initial() {
   }
 }
 const p = ref<Project>(initial()),
-  sel = ref(p.value.layers.length - 2),
+  sel = ref(Math.max(0, p.value.layers.length - 2)),
   a = computed(() => p.value.layers[sel.value]);
+const search = ref(""),
+  renaming = ref(-1),
+  renameText = ref(""),
+  library = ref(true);
+const dragging = ref(-1),
+  dropAt = ref(-1),
+  dropAbove = ref(false);
 const stack = computed(() =>
-  p.value.layers.map((item, i) => ({ item, i })).reverse(),
+  p.value.layers
+    .map((item, i) => ({ item, i }))
+    .filter(
+      ({ item }) =>
+        !search.value.trim() ||
+        (item.name + " " + names[item.kind])
+          .toLowerCase()
+          .includes(search.value.trim().toLowerCase()),
+    )
+    .reverse(),
 );
+async function rename(i: number) {
+  const l = p.value.layers[i];
+  if (!l || l.locked) return;
+  sel.value = renaming.value = i;
+  renameText.value = l.name;
+  await nextTick();
+  layerList.value?.querySelector<HTMLInputElement>(".rename")?.select();
+}
+function finishName() {
+  const l = p.value.layers[renaming.value],
+    name = renameText.value.trim();
+  renaming.value = -1;
+  if (l && !l.locked && name && name !== l.name) {
+    remember();
+    l.name = name;
+  }
+}
+function beginSort(e: DragEvent, i: number) {
+  if (p.value.layers[i].locked || renaming.value >= 0 || !e.dataTransfer) {
+    e.preventDefault();
+    return;
+  }
+  dragging.value = i;
+  e.dataTransfer.effectAllowed = "move";
+  e.dataTransfer.setData("application/x-plugpet-layer", String(i));
+}
+function overRow(e: DragEvent, i: number) {
+  if (dragging.value < 0) return;
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  dropAbove.value = e.clientY < r.top + r.height / 2;
+  dropAt.value = i;
+}
+function endSort() {
+  dragging.value = dropAt.value = -1;
+}
+function dropLayer(e: DragEvent) {
+  const from = dragging.value,
+    index = dropAt.value;
+  endSort();
+  if (from < 0) {
+    void importAssets(Array.from(e.dataTransfer?.files || []));
+    return;
+  }
+  if (index < 0 || !p.value.layers[from] || p.value.layers[from].locked) return;
+  const slot = index + Number(dropAbove.value);
+  const to = slot - Number(from < slot);
+  if (from === to) return;
+  sel.value = from;
+  reorder(to - from);
+}
 const layerList = ref<HTMLElement>();
 watch(
   sel,
@@ -228,41 +284,49 @@ const zoom = ref(
   panel = ref(""),
   notice = ref(""),
   saved = ref(true),
-  clock = ref(new Date());
-const tick = setInterval(() => (clock.value = new Date()), 1000);
-onUnmounted(() => clearInterval(tick));
+  pendingDraft = ref(false);
 let timer: number;
 function toast(t: unknown) {
   notice.value = String(t);
   clearTimeout(timer);
   timer = window.setTimeout(() => (notice.value = ""), 3500);
 }
-const undo = ref<string[]>([]),
-  redo = ref<string[]>([]);
+type Entry = { json: string; index: number };
+const undo = ref<Entry[]>([]),
+  redo = ref<Entry[]>([]);
+const current = computed(() => JSON.stringify(p.value));
 function snapshot() {
-  return JSON.stringify(p.value);
+  return current.value;
+}
+function entry() {
+  return { json: snapshot(), index: sel.value };
 }
 function remember() {
-  const s = snapshot();
-  if (undo.value.at(-1) !== s) undo.value.push(s);
+  const s = entry();
+  if (undo.value.at(-1)?.json !== s.json) undo.value.push(s);
   if (undo.value.length > 80) undo.value.shift();
-  redo.value = [];
 }
+let restoring = false;
 function travel(back = true) {
   const from = back ? undo : redo,
     to = back ? redo : undo;
-  if (!from.value.length) return;
-  to.value.push(snapshot());
-  p.value = JSON.parse(from.value.pop()!);
-  sel.value = -1;
+  while (from.value.at(-1)?.json === snapshot()) from.value.pop();
+  const state = from.value.pop();
+  if (!state) return;
+  to.value.push(entry());
+  restoring = true;
+  p.value = JSON.parse(state.json);
+  sel.value = p.value.layers[state.index] ? state.index : -1;
+  search.value = "";
 }
 let saveTimer: number | undefined;
 function flushDraft() {
   clearTimeout(saveTimer);
   saveTimer = undefined;
+  pendingDraft.value = false;
   try {
     validate(p.value);
-    localStorage.setItem(key, draft(p.value, assets));
+    writeDraft(localStorage, key, p.value, assets);
     saved.value = true;
   } catch {
     saved.value = false;
@@ -271,8 +335,11 @@ function flushDraft() {
 watch(
   p,
   () => {
+    if (!restoring) redo.value = [];
+    restoring = false;
+    pendingDraft.value = true;
     clearTimeout(saveTimer);
-    saveTimer = window.setTimeout(flushDraft, 140);
+    saveTimer = window.setTimeout(flushDraft, 240);
   },
   { deep: true },
 );
@@ -282,6 +349,8 @@ window.addEventListener("pagehide", () => {
 function load(project: Project, data: Assets = {}) {
   validate(project);
   install(data);
+  search.value = "";
+  endSort();
   clipboard.value = undefined;
   resetView();
   p.value = validate(project);
@@ -297,6 +366,7 @@ function load(project: Project, data: Assets = {}) {
 function add(item: Layer) {
   if (p.value.layers.length >= 24) return toast("最多 24 个图层");
   remember();
+  search.value = "";
   sel.value = p.value.layers.push(item) - 1;
 }
 function remove() {
@@ -790,20 +860,6 @@ window.onkeydown = (e) => {
     actions[id]?.();
   dismiss();
 };
-function display(l: Layer) {
-  const d = clock.value,
-    v: Record<string, number> = {
-      H: d.getHours(),
-      M: d.getMinutes(),
-      S: d.getSeconds(),
-      Y: d.getFullYear(),
-      m: d.getMonth() + 1,
-      d: d.getDate(),
-    };
-  return l.kind === "label"
-    ? l.text.replace(/%([HMSYmd])/g, (_, k) => String(v[k]).padStart(2, "0"))
-    : l.text;
-}
 function download(blob: Blob, name: string) {
   let link = document.createElement("a");
   link.href = URL.createObjectURL(blob);
@@ -961,6 +1017,42 @@ function exportFile(format: "txt" | "json") {
     toast(err);
   }
 }
+const slots = computed(() =>
+  Array.from({ length: 8 }, (_, n) => {
+    try {
+      attach(config.value, n);
+      return { n, available: true };
+    } catch {
+      return { n, available: false };
+    }
+  }),
+);
+watch(slots, (items) => {
+  if (!items[id.value]?.available)
+    id.value = items.find((s) => s.available)?.n ?? -1;
+});
+const cardInfo = computed(() => {
+  const paths = [...assetPaths(p.value)];
+  const missing = paths.filter((path) => !Object.hasOwn(assets, path));
+  const bytes = paths.reduce((n, path) => n + (assets[path]?.length ?? 0), 0);
+  let error = "";
+  try {
+    compile(p.value);
+    if (id.value < 0)
+      throw Error("没有可用的界面编号。请先在原配置中腾出一个编号。");
+    if (new Blob([attach(config.value, id.value)]).size > 65536)
+      throw Error("配置超过 64 KiB");
+  } catch (e) {
+    error = e instanceof Error ? e.message : String(e);
+  }
+  return {
+    visible: p.value.layers.filter((l) => !l.hidden).length,
+    count: paths.length - missing.length,
+    missing,
+    bytes,
+    error,
+  };
+});
 async function exportCard() {
   try {
     const zip = pack(new JSZip(), p.value, assets);
@@ -1193,12 +1285,25 @@ async function connect(com = "") {
           <SlidersHorizontal />
         </button>
       </h3>
+      <div class="searchLayers">
+        <Search /><input
+          v-model="search"
+          aria-label="搜索图层"
+          placeholder="搜索名称或组件类型"
+          @keydown.esc.stop="search = ''"
+        />
+        <button v-if="search" title="清空搜索" @click="search = ''">
+          <X />
+        </button>
+      </div>
       <div
         class="list"
         ref="layerList"
         @dragover.prevent
-        @drop.prevent="
-          importAssets(Array.from($event.dataTransfer?.files || []))
+        @drop.prevent="dropLayer"
+        @dragleave="
+          !layerList?.contains($event.relatedTarget as Node | null) &&
+          (dropAt = -1)
         "
         @contextmenu="context($event)"
       >
@@ -1207,16 +1312,41 @@ async function connect(com = "") {
           :key="i"
           class="row"
           @contextmenu.stop="context($event, i)"
-          :class="{ active: sel === i }"
+          :class="{
+            active: sel === i,
+            dragging: dragging === i,
+            above: dropAt === i && dropAbove,
+            below: dropAt === i && !dropAbove,
+          }"
+          :draggable="!item.locked && renaming < 0"
+          @dragstart="beginSort($event, i)"
+          @dragover.prevent="overRow($event, i)"
+          @dragend="endSort"
+          @dblclick="rename(i)"
           @click="sel = i"
         >
+          <GripVertical class="gripIcon" v-if="!item.locked" />
           <img
             v-if="item.kind === 'image' && pictures[item.text]"
             class="thumb"
+            draggable="false"
             :src="pictures[item.text]"
             alt=""
           />
-          <component v-else :is="icons[item.kind]" /><span
+          <component v-else :is="icons[item.kind]" />
+          <input
+            v-if="renaming === i"
+            class="rename"
+            aria-label="重命名图层"
+            v-model="renameText"
+            maxlength="32"
+            @keydown.enter.prevent="finishName"
+            @keydown.esc.stop="renaming = -1"
+            @blur="finishName"
+            @contextmenu.stop
+          />
+          <span
+            v-else
             class="grow"
             :title="item.name"
             :class="{ muted: item.hidden }"
@@ -1227,6 +1357,7 @@ async function connect(com = "") {
               remember();
               item.locked = !item.locked;
             "
+            @dblclick.stop
             title="锁定或解锁"
           >
             <Lock v-if="item.locked" /><Unlock v-else />
@@ -1236,16 +1367,26 @@ async function connect(com = "") {
               remember();
               item.hidden = !item.hidden;
             "
+            @dblclick.stop
             title="显示或隐藏"
           >
             <EyeOff v-if="item.hidden" /><Eye v-else />
           </button>
         </div>
-        <p v-if="!stack.length">拖入图片，或从组件库添加图层。</p>
+        <p v-if="!stack.length">
+          {{ search ? "未找到匹配图层。" : "拖入图片，或从组件库添加图层。" }}
+        </p>
       </div>
-      <section>
-        <h3>组件库</h3>
-        <div class="grid">
+      <section class="library">
+        <button
+          class="libraryTitle"
+          :aria-expanded="library"
+          @click="library = !library"
+        >
+          组件库<span class="grow"></span
+          ><ChevronDown v-if="library" /><ChevronUp v-else />
+        </button>
+        <div class="grid" v-show="library">
           <button v-for="k in kinds" class="tile" @click="add(make(k))">
             <component :is="icons[k]" />{{ names[k] }}<Plus />
           </button>
@@ -1416,8 +1557,12 @@ async function connect(com = "") {
                   />
                 </template>
               </svg>
-              <span v-if="l.kind === 'label' || l.kind === 'button'">{{
-                display(l)
+              <ClockText
+                v-if="l.kind === 'label' && /%[HMSYmd]/.test(l.text)"
+                :text="l.text"
+              />
+              <span v-else-if="l.kind === 'label' || l.kind === 'button'">{{
+                l.text
               }}</span>
               <div
                 v-if="l.kind === 'bar'"
@@ -1469,7 +1614,12 @@ async function connect(com = "") {
         </button>
       </div>
       <footer>
-        <Check />{{ saved ? "草稿已保存至浏览器" : "草稿保存失败"
+        <Check v-if="saved" /><AlertCircle v-else style="color: #db6853" />{{
+          pendingDraft
+            ? "保存草稿中…"
+            : saved
+              ? "本地草稿已保存"
+              : "草稿失败，请保存工程"
         }}<span class="grow"
           >{{ dirty ? "● 有修改 · " : "" }}{{ savedFile }}</span
         ><button v-if="localHost" @click="panel = '插件管理'">插件管理</button
@@ -1766,14 +1916,39 @@ async function connect(com = "") {
         </button>
         <label
           >界面编号<select v-model="id">
-            <option v-for="i in 8" :value="i - 1">{{ i - 1 }}</option>
+            <option v-if="id < 0" :value="-1" disabled>已满</option>
+            <option
+              v-for="slot in slots"
+              :value="slot.n"
+              :disabled="!slot.available"
+            >
+              {{ slot.n }} · {{ slot.available ? "可用" : "已占用" }}
+            </option>
           </select></label
         >
-        <p>
+        <div class="cardInfo">
+          <strong
+            >{{ cardInfo.visible }} 个可见图层 ·
+            {{ cardInfo.count }} 张内嵌图片</strong
+          >
+          <span>图片合计 {{ (cardInfo.bytes / 1024).toFixed(1) }} KiB</span>
+          <div v-if="cardInfo.missing.length" class="warning">
+            以下图片需另行复制到 TF 卡
+            <code v-for="path in cardInfo.missing">{{ path }}</code>
+          </div>
+          <div v-if="cardInfo.error" role="alert" class="warning">
+            {{ cardInfo.error }}
+          </div>
+        </div>
+        <p v-if="!cardInfo.error">
           包含 config.txt 与 ui/web{{ id }}.txt。显示指令 su:{{ id }}，时钟刷新
           ef:1,rtc。
         </p>
-        <button class="primary" @click="exportCard">
+        <button
+          class="primary"
+          :disabled="!!cardInfo.error"
+          @click="exportCard"
+        >
           <Download />下载资源包
         </button>
       </template>
