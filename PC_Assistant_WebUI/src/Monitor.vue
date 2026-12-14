@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ref, onMounted, computed } from "vue";
 import { bridge } from "./bridge";
-import { Plus, Trash2 } from "lucide-vue-next";
+import Graph from "./Graph.vue";
 type Plugin = { name: string; enabled: boolean; cooldown_ms?: number | null };
 type State = {
   running: boolean;
+  showTray?: boolean;
   monitors: Plugin[];
   executors: Plugin[];
   links: { monitor: string; mode: string; exec: string }[];
@@ -108,20 +109,12 @@ async function run(op: string) {
         ? "已保存，原配置备份为 config.json.webui.bak。"
         : op === "reload"
           ? "已请求重新加载。"
-          : "识别插件产生模式，响应插件执行行为。常驻响应独立于模式。";
+          : "M 识别行为，R 执行响应。常驻插件无需连线。";
   } catch (e) {
     status.value = String(e);
   } finally {
     busy.value = false;
   }
-}
-function add() {
-  const s = state.value!;
-  s.links.push({
-    monitor: s.monitors[0].name,
-    mode: s.modes[0],
-    exec: s.executors[0].name,
-  });
 }
 onMounted(() => run("monitor"));
 </script>
@@ -141,40 +134,11 @@ onMounted(() => run("monitor"));
       </button>
     </div>
     <template v-if="state">
-      <div class="pair">
-        <section>
-          <h4>行为识别 M · 冷却时间</h4>
-          <div class="tools" v-for="m in state.monitors" :key="m.name">
-            <label
-              ><input type="checkbox" v-model="m.enabled" />{{ m.name }}</label
-            ><span class="grow" />
-            <template v-if="m.cooldown_ms != null"
-              ><input
-                type="number"
-                min="0"
-                max="3600000"
-                v-model.number="m.cooldown_ms"
-              />
-              ms</template
-            >
-          </div>
-        </section>
-        <section>
-          <h4>行为响应 R</h4>
-          <div class="tools" v-for="r in state.executors" :key="r.name">
-            <label
-              ><input type="checkbox" v-model="r.enabled" />{{ r.name }}</label
-            ><span class="grow" />
-            <label
-              ><input
-                type="checkbox"
-                :value="r.name"
-                v-model="state.always"
-              />常驻</label
-            >
-          </div>
-        </section>
-      </div>
+      <label v-if="state.showTray != null" class="tray"
+        ><input type="checkbox" v-model="state.showTray" />显示托盘图标
+        <small>保存后重启 Monitor 生效</small></label
+      >
+      <Graph :key="snapshot" :state="state" :busy="busy" />
       <details>
         <summary>插件参数</summary>
         <div class="tools" style="flex-wrap: wrap">
@@ -219,35 +183,6 @@ onMounted(() => run("monitor"));
           </button>
         </section>
       </details>
-      <div class="tools">
-        <strong>响应连线 · {{ state.links.length }} / 32</strong
-        ><span class="grow" /><button
-          :disabled="
-            state.links.length >= 32 ||
-            !state.monitors.length ||
-            !state.executors.length ||
-            !state.modes.length
-          "
-          @click="add"
-        >
-          <Plus />添加
-        </button>
-      </div>
-      <div class="link" v-for="(l, i) in state.links" :key="i">
-        <select aria-label="识别插件" v-model="l.monitor">
-          <option v-for="m in state.monitors">{{ m.name }}</option>
-        </select>
-        <select aria-label="模式" v-model="l.mode">
-          <option v-for="mode in state.modes">{{ mode }}</option>
-        </select>
-        <span>→</span>
-        <select aria-label="响应插件" v-model="l.exec">
-          <option v-for="r in state.executors">{{ r.name }}</option>
-        </select>
-        <button title="删除连线" @click="state.links.splice(i, 1)">
-          <Trash2 />
-        </button>
-      </div>
     </template>
     <div class="tools">
       <p class="grow" role="status">{{ status }}</p>
@@ -269,31 +204,24 @@ summary {
   margin: 7px 0;
 }
 fieldset {
+  min-width: 0;
   border: none;
   padding: 0;
   margin: 0;
 }
 .tools,
-.link {
+.tray {
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 7px 0;
-}
-.pair {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
-  margin: 14px 0;
 }
 section {
   background: #f6f5fb;
   border-radius: 12px;
   padding: 14px;
 }
-h4 {
-  margin: 0 0 14px;
-}
+
 input[type="number"] {
   width: 86px;
 }
@@ -301,13 +229,11 @@ input[type="checkbox"] {
   accent-color: var(--accent);
   width: auto;
 }
-select {
-  flex: 1;
-  width: 0;
-}
+
 p {
   font-size: 13px;
   color: #66598d;
-  max-width: 480px;
+  white-space: normal;
+  margin: 0;
 }
 </style>

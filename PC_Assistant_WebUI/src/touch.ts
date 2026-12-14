@@ -77,15 +77,15 @@ export function sample(line: string) {
   const data = parts.map(Number);
   return keys.map((_, i) => {
     const [gpio, raw, filtered, base, pressed] = data.slice(3 + i * 5);
+    const change = base ? ((filtered - base) * data[2] * 100) / base : null;
     return {
+      change,
       gpio,
       raw,
       filtered,
       base,
       pressed,
-      delta: base
-        ? (((filtered - base) * data[2] * 100) / base).toFixed(1) + "%"
-        : "待校准",
+      delta: change == null ? "待校准" : change.toFixed(1) + "%",
       press: data[18 + i * 2],
       release: data[19 + i * 2],
     };

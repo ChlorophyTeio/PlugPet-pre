@@ -67,6 +67,7 @@ class Host {
                 }
             }
         }
+        if(body.ContainsKey("showTray")) cfg["hidden_start"]=!(bool)body["showTray"];
         var bindings=(Map)cfg["bindings"];
         Require(cfg.ContainsKey("links") && bindings.ContainsKey("always"),"需要 v3 配置");
         var modes=Modes(cfg);
@@ -148,7 +149,7 @@ class Host {
             return MonitorApi(body,"monitor");
         }
         using(var p=MonitorProcess()) return new {
-            running=p!=null, revision=Revision(raw), modes=Modes(cfg),
+            running=p!=null, showTray=!(cfg.ContainsKey("hidden_start") && (bool)cfg["hidden_start"]), revision=Revision(raw), modes=Modes(cfg),
             monitors=Items(cfg,"monitors").Select(m=>new {name=Name(m),enabled=m["enabled"],cooldown_ms=m.ContainsKey("cooldown_ms")?m["cooldown_ms"]:null}),
             executors=Items(cfg,"executors").Select(m=>new {name=Name(m),enabled=m["enabled"]}),
             links=Items(cfg,"links").Select(l=>new {monitor=l["monitor"],mode=l["mode"],exec=l["exec"]}),

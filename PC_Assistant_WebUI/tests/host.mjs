@@ -101,6 +101,7 @@ test(
       );
       const state = await (await post({ op: "monitor" })).json();
       assert.equal(state.running, false);
+      state.showTray = !state.showTray;
       state.monitors[0].enabled = !state.monitors[0].enabled;
       state.executors[0].dll = "untrusted";
       const edit = { ...state, op: "save" };
@@ -108,6 +109,7 @@ test(
       assert.equal(saved.status, 200, await saved.text());
       assert.equal(readFileSync(cfg + ".webui.bak", "utf8"), before);
       const next = JSON.parse(readFileSync(cfg, "utf8"));
+      assert.equal(next.hidden_start, !state.showTray);
       assert.equal(next.monitors[0].enabled, state.monitors[0].enabled);
       assert.deepEqual(next.executors, JSON.parse(before).executors);
       assert.deepEqual(next.behaviors, JSON.parse(before).behaviors);

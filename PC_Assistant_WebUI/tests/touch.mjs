@@ -16,6 +16,8 @@ test('阈值修改保留事件、注释、未知字段与换行',()=>{
 })
 test('解析三路实时电容与设备阈值',()=>{
  const data=sample('bk:touch,15,5,1,4,110,109,100,0,5,120,121,100,1,6,0,0,0,0,10,4,15,5,20,8')
+ assert.equal(data[0].change,9)
+ assert.equal(data[2].change,null)
  assert.equal(data[0].delta,'9.0%')
  assert.equal(data[1].pressed,1)
  assert.equal(data[2].release,8)

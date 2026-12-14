@@ -1812,9 +1812,11 @@ async function connect(com = "") {
     <div
       class="modal"
       :style="
-        ['插件管理', '快捷键设置'].includes(panel)
-          ? { width: 'min(770px,95vw)' }
-          : {}
+        panel === '插件管理'
+          ? { width: 'min(990px,95vw)' }
+          : panel === '快捷键设置'
+            ? { width: 'min(770px,95vw)' }
+            : {}
       "
     >
       <h3>

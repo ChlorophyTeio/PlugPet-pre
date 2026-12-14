@@ -4,6 +4,12 @@ import Media from "./Media.vue";
 const media = ref(false);
 import { watch, watchEffect } from "vue";
 import { defaults, thresholds, type sample } from "./touch";
+const scale = computed(() =>
+  Math.max(30, ...(props.live ?? []).map((c) => c.press * 1.25)),
+);
+function percent(v: number | null) {
+  return Math.min(100, Math.max(0, ((v ?? 0) * 100) / scale.value)) + "%";
+}
 const tuning = ref(false),
   pairs = ref(defaults()),
   thresholdError = ref("");
@@ -389,12 +395,57 @@ async function transfer(write: boolean) {
       <p>按下阈值越低越灵敏。松开值必须低于按下值。默认按下 15%，松开 5%。</p>
       <div class="sensors">
         <div v-for="(label, i) in ['左键', '中键', '右键']" :key="label">
-          <strong>{{ label }} · GPIO{{ live?.[i].gpio ?? 4 + i }}</strong>
-          <p v-if="live">
-            {{ live[i].pressed ? "按下" : "松开" }} · 变化 {{ live[i].delta }} ·
-            设备 {{ live[i].press }} / {{ live[i].release }}%
-          </p>
-          <p v-else>{{ connected ? "等待设备采样…" : "未连接设备" }}</p>
+          <div class="reading" :class="{ pressed: live?.[i].pressed }">
+            <div class="channel">
+              <strong>{{ label }} · GPIO{{ live?.[i].gpio ?? 4 + i }}</strong
+              ><b>{{
+                live
+                  ? live[i].pressed
+                    ? "按下"
+                    : "松开"
+                  : connected
+                    ? "采样中"
+                    : "离线"
+              }}</b>
+            </div>
+            <div class="channel">
+              <strong class="delta">{{
+                live
+                  ? ((live[i].change ?? 0) > 0 ? "+" : "") + live[i].delta
+                  : "—"
+              }}</strong><small>变化率</small>
+            </div>
+            <div
+              class="meter"
+              :title="'量程 0–' + scale + '%，短线为设备松开值，长线为按下值'"
+            >
+              <div :style="{ width: percent(live?.[i].change ?? null) }"></div>
+              <template v-if="live"
+                ><i :style="{ left: percent(live[i].release) }" /><i
+                  :style="{ left: percent(live[i].press) }"
+              /></template>
+            </div>
+            <div class="stats">
+              <span
+                >原始<strong>{{ live?.[i].raw ?? "—" }}</strong></span
+              ><span
+                >滤波<strong>{{ live?.[i].filtered ?? "—" }}</strong></span
+              ><span
+                >基线<strong>{{ live?.[i].base ?? "—" }}</strong></span
+              >
+            </div>
+            <small>{{
+              live
+                ? "设备按下 " +
+                  live[i].press +
+                  "% · 松开 " +
+                  live[i].release +
+                  "%"
+                : connected
+                  ? "等待设备采样…"
+                  : "未连接设备"
+            }}</small>
+          </div>
           <label v-for="(field, j) in ['按下 %', '松开 %']"
             >{{ field }}
             <input
@@ -543,6 +594,73 @@ async function transfer(write: boolean) {
   <p class="status" role="status">{{ status }}</p>
 </template>
 <style scoped>
+.reading {
+  --signal: #067da5;
+  font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid var(--line);
+  padding-bottom: 10px;
+  margin-bottom: 10px;
+}
+.dark .reading {
+  --signal: #54ccff;
+}
+.reading.pressed {
+  --signal: #138350;
+}
+.dark .reading.pressed {
+  --signal: #59dc99;
+}
+.channel,
+.stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.channel b {
+  border-radius: 6px;
+  padding: 3px 10px;
+  font-size: 12px;
+  background: var(--line);
+}
+.pressed b,
+.delta {
+  color: var(--signal);
+}
+.delta {
+  font-size: 24px;
+  margin: 8px 0;
+}
+.meter {
+  height: 7px;
+  position: relative;
+  border-radius: 5px;
+  background: var(--line);
+}
+.meter div {
+  height: 100%;
+  background: var(--signal);
+  border-radius: inherit;
+  transition: width 0.16s;
+}
+.meter i {
+  position: absolute;
+  width: 2px;
+  background: currentColor;
+  bottom: -2px;
+  height: 10px;
+}
+.meter i:last-child {
+  height: 14px;
+}
+.stats {
+  margin: 13px 0 9px;
+  font-size: 12px;
+}
+.stats strong {
+  display: block;
+  font-size: 14px;
+  margin-top: 3px;
+}
 .sensors {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
