@@ -1121,8 +1121,9 @@ function ask(s: string): Promise<string> {
       clearTimeout(timeout);
       reply = undefined;
       if (error) reject(error);
+      else if (op === "cfg:read" && value === "cfg:err,offset") resolve(value);
       else if (value.startsWith("cfg:err,"))
-        reject(Error("设备拒绝操作：" + value.slice(8)));
+        reject(Error(stage + "，设备拒绝操作：" + value.slice(8)));
       else resolve(value);
     }
     const sent = send(s);
@@ -1142,7 +1143,7 @@ function ask(s: string): Promise<string> {
               op === "cfg:end"
                 ? "请先回读确认是否已写入"
                 : identified.value
-                  ? "ESP32 已连接，请检查固件是否支持 " + op + " 及串口回包"
+                  ? "已收到设备握手。若 Monitor 正在运行，请暂停高频插件并核对固件是否支持 " + op + " 及串口回包"
                   : "未收到 bk:esp，请核对串口并发送 cn:esp";
             finish("", new ConfigTimeout(stage + " 超时。" + hint));
           },
@@ -1174,7 +1175,7 @@ function log(s: string) {
     panel.value === "工作区"
   )
     return;
-  if (s === "bk:esp") identified.value = true;
+  if (!s.startsWith("→ ") && s.endsWith("bk:esp")) identified.value = true;
   const match = s.match(/^sd:boot,(\d+),(\d+),(\d+),(\d+)$/);
   if (match)
     reportBoot.value = `开机标志 ${match[1]} ms · 首帧 ${match[2]} ms · 缓存 ${match[3]} ms · 读取 ${match[4]} ms`;

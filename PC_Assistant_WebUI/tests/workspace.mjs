@@ -108,3 +108,18 @@ test("filter stale serial replies and recover a lost read block", async () => {
     "cfg:read,1",
   ]);
 });
+
+test("expired read cursor restarts once from zero, never retry writes", async () => {
+  const calls = [];
+  await assert.rejects(readDevice(async cmd => {
+    calls.push(cmd);
+    return cmd === "cfg:read,0" ? "cfg:file,2,00000000,0,61" : "cfg:err,offset";
+  }, noop), /偏移 1/);
+  assert.deepEqual(calls, ["cfg:read,0","cfg:read,1","cfg:read,0","cfg:read,1"]);
+  let writes = 0;
+  await assert.rejects(writeDevice("[event]", async () => {
+    writes++;
+    return "cfg:err,offset";
+  }, noop));
+  assert.equal(writes, 1);
+});

@@ -415,7 +415,7 @@ async function transfer(write: boolean) {
     <div v-if="tuning">
       <p>按下阈值越低越灵敏。松开值必须低于按下值。默认按下 15%，松开 5%。</p>
       <p role="status" v-if="connected && !live && noReply">
-        未收到触摸数据，正在自动重试。请核对串口，在串口终端发送
+        未收到触摸数据，正在自动重试。若 Monitor 正在运行，请暂停高频插件。也可在串口终端发送
         cn:touch，检查固件是否返回 bk:touch。
       </p>
       <p v-if="live && !live[0].perChannel">
@@ -432,7 +432,9 @@ async function transfer(write: boolean) {
                     ? "按下"
                     : "松开"
                   : connected
-                    ? noReply
+                    ? pending
+                      ? "传输中"
+                      : noReply
                       ? "无应答"
                       : "采样中"
                     : "离线"
@@ -472,7 +474,9 @@ async function transfer(write: boolean) {
                   live[i].release +
                   "%"
                 : connected
-                  ? noReply
+                  ? pending
+                    ? "配置传输期间暂停采样"
+                    : noReply
                     ? "正在重试…"
                     : "等待设备采样…"
                   : "未连接设备"

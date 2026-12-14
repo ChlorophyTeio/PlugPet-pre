@@ -25,8 +25,12 @@ export async function sharedPort(name: string) {
     const job = queue.then(async () => {
       if (closed) return;
       const { data } = await bridge<{ data: string }>("io", { lease, line });
-      if (data)
-        chunks.push(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)));
+      if (data) {
+        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+        chunks.push(bytes);
+        // Drain bursts before returning to the low-frequency idle poll.
+        if (bytes.length >= 128) fast = Math.max(fast, Date.now() + 500);
+      }
     });
     queue = job.catch(() => {});
     return job;
@@ -68,8 +72,16 @@ export async function sharedPort(name: string) {
     writable: {
       getWriter: () => ({
         async write(bytes: Uint8Array) {
-          fast = Date.now() + 1200;
-          await io(new TextDecoder().decode(bytes).trim());
+          // Keep draining delayed replies through the entire acknowledgement window.
+          const line = new TextDecoder().decode(bytes).trim();
+          const wait =
+            line === "cfg:end"
+              ? 20000
+              : /^(cfg:|cn:touch|cn:esp$)/.test(line)
+                ? 6000
+                : 1200;
+          fast = Math.max(fast, Date.now() + wait);
+          await io(line);
           wake?.();
         },
         releaseLock() {},

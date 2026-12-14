@@ -2171,7 +2171,7 @@ static void ml_destroy_slot(int i, const char *why)
     }
     img_buf_release(&c->part.buf);
     memset(c, 0, sizeof(*c));
-    ESP_LOGI(TAG, "ml: destroyed #%d (%s)", num, why != NULL ? why : "cmd");
+    ESP_LOGD(TAG, "ml: destroyed #%d (%s)", num, why != NULL ? why : "cmd");
 }
 
 static void ml_clear_all(void)
@@ -2234,7 +2234,7 @@ static void ml_apply(const char *raw)
             ml_destroy_slot(slot, "cmd");
             ui_refresh();
         } else {
-            ESP_LOGI(TAG, "ml:k #%ld: not found", num);
+            ESP_LOGD(TAG, "ml:k #%ld: not found", num);
         }
         return;
     }
@@ -2363,7 +2363,7 @@ static void ml_apply(const char *raw)
     ml_set_layer(c->obj, lv);
     ui_refresh();
 
-    ESP_LOGI(TAG, "ml:c #%ld '%s' at (%d,%d) lv=%d mov=%s ms=%d%s%s",
+    ESP_LOGD(TAG, "ml:c #%ld '%s' at (%d,%d) lv=%d mov=%s ms=%d%s%s",
              num, kind_s, c->base_x, c->base_y, lv,
              c->mov_mode == 2 ? "to" : (c->mov_mode == 1 ? "line" : "none"),
              c->mov_ms, c->expire_tick ? " ak" : "",
@@ -4734,7 +4734,7 @@ static void sd_reply(const char *msg)
     if (s_uart_ready) {
         uart_write_bytes(UART_INPUT_PORT, msg, strlen(msg));
     }
-    if (!strncmp(msg, "cfg:file,", 9)) return;  /* Never echo configuration bytes into logs. */
+    if (!strncmp(msg, "cfg:", 4)) return;  /* Never echo configuration bytes into logs. */
     size_t n = strlen(msg);
     if (n > 0 && msg[n - 1] == '\n') {
         n--;
@@ -5946,7 +5946,7 @@ static void handle_line(char *line)
         if (ascii_ieq(arg, "esp")) {
             if (s_uart_ready) {
                 uart_write_bytes(UART_INPUT_PORT, "bk:esp\n", 7);
-                ESP_LOGI(TAG, "serial: bk:esp");
+                ESP_LOGD(TAG, "serial: bk:esp");
             }
             return;
         }
@@ -6108,7 +6108,7 @@ static void handle_line(char *line)
         sys_cmd_t cmd = { .type = SYS_CMD_ML };
         snprintf(cmd.ml_raw, sizeof(cmd.ml_raw), "%s", arg);
         queue_cmd(&cmd);
-        ESP_LOGI(TAG, "cmd: ml:%.*s", 64, arg);
+        ESP_LOGD(TAG, "cmd: ml:%.*s", 64, arg);
         return;
     }
 

@@ -129,6 +129,7 @@ export function crc(bytes: Uint8Array) {
 type Exchange = (cmd: string) => Promise<string>;
 type Progress = (n: number) => void;
 export class ConfigTimeout extends Error {}
+export class ReadOffsetError extends Error {}
 export function configReply(line: string) {
   const clean = line.replace(/\x1b\[[0-9;]*m/g, "").trim();
   return clean
@@ -152,7 +153,7 @@ export async function readDevice(ask: Exchange, progress: Progress) {
   try {
     return await readSnapshot(ask, progress);
   } catch (e) {
-    if (!(e instanceof ConfigTimeout)) throw e;
+    if (!(e instanceof ConfigTimeout || e instanceof ReadOffsetError)) throw e;
     // Firmware advances its cursor before sending a block. Restart at zero.
     progress(0);
     return readSnapshot(ask, progress);
@@ -165,6 +166,8 @@ async function readSnapshot(ask: Exchange, progress: Progress) {
     sum = "";
   do {
     const reply = await ask("cfg:read," + offset);
+    if (reply === "cfg:err,offset")
+      throw new ReadOffsetError("读取偏移 " + offset + " 已失效，请暂停高频监控插件后重试");
     const m = reply.match(
       /^cfg:file,(\d+),([a-f0-9]{8}),(\d+),((?:[a-f0-9]{2}){1,96})$/,
     );
