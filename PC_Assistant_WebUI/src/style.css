@@ -787,3 +787,62 @@ form {
   border: 1px solid var(--line);
   color: #f2efff;
 }
+
+footer {
+  height: 44px;
+  padding-right: 10px;
+  white-space: nowrap;
+}
+.canvasTools {
+  display: flex;
+  align-items: center;
+  flex: none;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: color-mix(in srgb, currentColor 5%, transparent);
+}
+.canvasTools button {
+  position: relative;
+  height: 26px;
+  padding: 0 11px;
+  gap: 6px;
+  color: #424461;
+  border-radius: 6px;
+  font-weight: 600;
+}
+.dark .canvasTools button {
+  color: #dddfee;
+}
+.canvasTools button + button::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  height: 14px;
+  border-left: 1px solid var(--line);
+}
+.canvasTools button:is(:hover, :focus-visible) {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+}
+.canvasTools svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+}
+.canvasTools i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #9397a9;
+}
+.canvasTools i.online {
+  background: #16bd89;
+  box-shadow: 0 0 0 3px #16bd8922;
+}
+@media (max-width: 1050px) {
+  .canvasTools button {
+    padding: 0 6px;
+    gap: 4px;
+  }
+}

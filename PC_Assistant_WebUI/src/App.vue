@@ -45,6 +45,7 @@ import {
   ChevronUp,
   ChevronDown,
   Usb,
+  Puzzle,
   Terminal,
   FilePlus2,
   X,
@@ -1637,8 +1638,27 @@ async function connect(com = "") {
               : "草稿失败，请保存工程"
         }}<span class="grow"
           >{{ dirty ? "● 有修改 · " : "" }}{{ savedFile }}</span
-        ><button v-if="localHost" @click="panel = '插件管理'">插件管理</button
-        ><Terminal /><button @click="panel = '设备串口'">串口终端</button>
+        >
+        <div class="canvasTools" role="group" aria-label="设备工具">
+          <button
+            v-if="localHost"
+            title="插件管理 · 配置行为识别和响应连线"
+            aria-label="插件管理"
+            @click="panel = '插件管理'"
+          >
+            <Puzzle />插件管理
+          </button>
+          <button
+            aria-label="串口终端"
+            :title="connected ? '串口已连接 ' + shared : '串口终端 · 未连接'"
+            @click="panel = '设备串口'"
+          >
+            <Terminal />串口终端<i
+              :class="{ online: connected }"
+              :aria-label="connected ? '已连接' : '未连接'"
+            />
+          </button>
+        </div>
       </footer>
     </article>
     <aside>
