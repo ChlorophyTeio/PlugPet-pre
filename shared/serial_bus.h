@@ -168,6 +168,19 @@ static BOOL pp_write(HANDLE port, const char *data, DWORD len)
     return len == 0;
 }
 
+/* Caller holds the bus lock. Read once without consuming either peer's cursor. */
+static BOOL pp_capture(HANDLE port)
+{
+    pp_history *h = pp_bus.history;
+    unsigned char chunk[1024];
+    DWORD n = 0;
+    if (!ReadFile(port, chunk, sizeof(chunk), &n, NULL)) return FALSE;
+    for (DWORD i = 0; i < n; ++i)
+        h->rx[(h->end + i) % PP_RX_SIZE] = chunk[i];
+    h->end += n;
+    return TRUE;
+}
+
 static BOOL pp_read(HANDLE port, char *out, DWORD cap, DWORD *got)
 {
     *got = 0;
@@ -176,16 +189,7 @@ static BOOL pp_read(HANDLE port, char *out, DWORD cap, DWORD *got)
     if (wait != WAIT_OBJECT_0 && wait != WAIT_ABANDONED) return wait == WAIT_TIMEOUT;
     pp_history *h = pp_bus.history;
     BOOL ok = TRUE;
-    if (pp_bus.cursor == h->end) {
-        unsigned char chunk[1024];
-        DWORD n = 0;
-        ok = ReadFile(port, chunk, sizeof(chunk), &n, NULL);
-        if (ok) {
-            for (DWORD i = 0; i < n; ++i)
-                h->rx[(h->end + i) % PP_RX_SIZE] = chunk[i];
-            h->end += n;
-        }
-    }
+    if (pp_bus.cursor == h->end) ok = pp_capture(port);
     if (h->end - pp_bus.cursor > PP_RX_SIZE) {
         pp_bus.cursor = h->end - PP_RX_SIZE;
         pp_bus.skip = 1;

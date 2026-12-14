@@ -181,8 +181,20 @@ DWORD WINAPI writer_thread(LPVOID param)
     char batch[kBatchMax];
     HANDLE waits[2] = { g_stop_event, g_data_event };
 
+    // Most plugins never call read_line. Drain their UART output into the
+    // shared history during bursts, without stealing replies or polling at idle.
+    ULONGLONG drain_until = 0;
     while (true) {
-        DWORD wr = WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+        DWORD wr = WaitForMultipleObjects(2, waits, FALSE,
+            GetTickCount64() < drain_until ? 40 : INFINITE);
+        if (wr == WAIT_TIMEOUT || wr == WAIT_OBJECT_0 + 1) {
+            DWORD acquired = WaitForSingleObject(pp_bus.lock, 0);
+            if (acquired == WAIT_OBJECT_0 || acquired == WAIT_ABANDONED) {
+                pp_capture(port);
+                ReleaseMutex(pp_bus.lock);
+            }
+        }
+        if (wr == WAIT_TIMEOUT) continue;
         if (wr == WAIT_OBJECT_0) {
             break;                  /* stop */
         }
@@ -213,6 +225,7 @@ DWORD WINAPI writer_thread(LPVOID param)
             continue;
         }
 
+        drain_until = GetTickCount64() + 1200;
         if (!write_all(port, batch, len)) {
             g_connected.store(false);
             if (!g_write_error_reported.exchange(true)) {
