@@ -4923,6 +4923,49 @@ static bool system_reload(void)
 }
 
 /* Only the render task owns this transfer and changes the active config. */
+static int cfg_ui = -1;
+static unsigned cfg_base_crc, cfg_old_crc;
+static bool cfg_replace;
+
+static bool web_path(unsigned id, char *rel, size_t cap)
+{
+    if (id >= SYS_MAX_UIS) return false;
+    snprintf(rel, cap, "ui/web%u.txt", id);
+    return true;
+}
+
+static bool file_matches(const char *path, unsigned expected)
+{
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    uint8_t buf[512];
+    uint32_t sum = 0xffffffffu;
+    size_t n;
+    while ((n = fread(buf, 1, sizeof(buf), fp)) > 0)
+        sum = img_crc32_update(sum, buf, n);
+    bool ok = !ferror(fp) && ftell(fp) > 0 && ~sum == expected;
+    fclose(fp);
+    return ok;
+}
+
+static void cfg_check_image(const char *arg)
+{
+    const char *rel = strchr(arg, ',');
+    unsigned sum;
+    if (!rel || !sd_update_rel_valid(++rel) || strlen(rel) < 8 ||
+        !ascii_ieq(rel + strlen(rel) - 7, ".espimg")) {
+        sd_reply("cfg:err,path\n");
+        return;
+    }
+    char path[SYS_PATH_MAX + 16];
+    snprintf(path, sizeof(path), SD_MOUNT_POINT "/%s", rel);
+    struct stat st;
+    bool present = stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0;
+    bool ok = present && (!strncmp(arg, "-,", 2) ||
+              (sscanf(arg, "%8x", &sum) == 1 && file_matches(path, sum)));
+    sd_reply(ok ? "cfg:ok\n" : "cfg:err,image\n");
+}
+
 static uint8_t *cfg_text;
 static bool cfg_reading;
 static unsigned cfg_size, cfg_used, cfg_crc;
@@ -4932,6 +4975,7 @@ static void cfg_finish(const char *reply)
 {
     free(cfg_text);
     cfg_text = NULL;
+    cfg_ui = -1;
     cfg_reading = false;
     if (reply) sd_reply(reply);
 }
@@ -4958,6 +5002,76 @@ static const char *cfg_install(void)
     return sd_update_recover() ? "cfg:ok\n" : "cfg:err,cleanup\n";
 }
 
+/* A new descriptor is durable before its index is appended. Existing web
+ * slots replace only their descriptor and never rewrite config.txt. */
+static const char *cfg_install_ui(void)
+{
+    char rel[32], path[64];
+    if (!web_path(cfg_ui, rel, sizeof(rel)) || cfg_used != cfg_size ||
+        cfg_size < 5 || memcmp(cfg_text, "[ui]", 4) ||
+        img_crc32(cfg_text, cfg_size) != cfg_crc) return "cfg:err,crc\n";
+    if (!sd_update_recover()) return "cfg:err,storage\n";
+    snprintf(path, sizeof(path), SD_MOUNT_POINT "/%s", rel);
+    ui_cfg_t *slot = &s_cfg.uis[cfg_ui];
+    struct stat st;
+    if (cfg_replace) {
+        if (!slot->valid || strcmp(slot->dir, rel) || !file_matches(path, cfg_old_crc))
+            return "cfg:err,changed\n";
+    } else if (slot->valid || stat(path, &st) == 0 || errno != ENOENT) {
+        return "cfg:err,occupied\n";
+    }
+    FILE *fp = fopen(CFG_PATH, "rb");
+    if (!fp) return "cfg:err,open\n";
+    uint8_t *base = malloc(65537);
+    size_t len = base ? fread(base, 1, 65537, fp) : 0;
+    bool ok = len && len <= 65536 && !ferror(fp) && img_crc32(base, len) == cfg_base_crc;
+    fclose(fp);
+    if (!ok) {
+        free(base);
+        return "cfg:err,changed\n";
+    }
+    if (!cfg_replace) {
+        base[len] = 0;
+        const char *nl = strstr((char *)base, "\r\n") ? "\r\n" : "\n";
+        int n = snprintf((char *)base + len, 65537 - len,
+            "%s%s[ui:%d]%sname=web%d%sdir=%s%slv=1%s",
+            nl, nl, cfg_ui, nl, cfg_ui, nl, rel, nl, nl);
+        if (n <= 0 || (size_t)n > 65536 - len) {
+            free(base);
+            return "cfg:err,size\n";
+        }
+        len += n;
+    }
+    if (mkdir(SD_MOUNT_POINT "/ui", 0775) && errno != EEXIST) {
+        free(base);
+        return "cfg:err,storage\n";
+    }
+    fp = fopen(SYNC_NEW, "wb");
+    bool wrote = fp && fwrite(cfg_text, 1, cfg_size, fp) == cfg_size;
+    if (!fp || !sd_update_close(fp) || !wrote || !sd_update_commit(path, rel)) {
+        free(base);
+        sd_update_recover();
+        return "cfg:err,storage\n";
+    }
+    if (cfg_replace) {
+        free(base);
+        if (!system_reload()) {
+            if (!sd_update_remove(path) || !sd_update_recover()) return "cfg:err,storage\n";
+            system_reload();
+            return "cfg:err,invalid\n";
+        }
+        return sd_update_recover() ? "cfg:ok\n" : "cfg:err,cleanup\n";
+    }
+    free(cfg_text);
+    cfg_text = base;
+    cfg_used = cfg_size = len;
+    cfg_crc = img_crc32(base, len);
+    const char *result = cfg_install();
+    if (strcmp(result, "cfg:ok\n") && file_matches(CFG_PATH, cfg_base_crc))
+        sd_update_remove(path);
+    return result;
+}
+
 static int cfg_digit(char c)
 {
     if (c >= '0' && c <= '9') return c - '0';
@@ -4966,7 +5080,7 @@ static int cfg_digit(char c)
 }
 
 /* Snapshot the active resource file once. Read sessions cannot commit writes. */
-static void cfg_read_chunk(unsigned offset)
+static void cfg_read_chunk(unsigned offset, int ui)
 {
     if (!offset) {
         if (cfg_text && !cfg_reading) {
@@ -4974,7 +5088,16 @@ static void cfg_read_chunk(unsigned offset)
             return;
         }
         cfg_finish(NULL);
-        FILE *fp = s_sd_mounted ? fopen(CFG_PATH, "rb") : NULL;
+        char rel[32], path[64];
+        if (ui >= 0) {
+            if (!web_path(ui, rel, sizeof(rel)) || strcmp(s_cfg.uis[ui].dir, rel)) {
+                sd_reply("cfg:err,occupied\n");
+                return;
+            }
+            snprintf(path, sizeof(path), SD_MOUNT_POINT "/%s", rel);
+        }
+        cfg_ui = ui;
+        FILE *fp = s_sd_mounted ? fopen(ui >= 0 ? path : CFG_PATH, "rb") : NULL;
         if (!fp) {
             sd_reply("cfg:err,open\n");
             return;
@@ -4991,7 +5114,7 @@ static void cfg_read_chunk(unsigned offset)
         cfg_used = 0;
         cfg_reading = true;
     }
-    if (!cfg_reading || offset != cfg_used) {
+    if (!cfg_reading || ui != cfg_ui || offset != cfg_used) {
         sd_reply("cfg:err,offset\n");
         return;
     }
@@ -5016,11 +5139,29 @@ static void cfg_command(const char *line)
     char extra;
     unsigned read_offset;
     if (sscanf(line, "cfg:read,%u%c", &read_offset, &extra) == 1) {
-        cfg_read_chunk(read_offset);
+        cfg_read_chunk(read_offset, -1);
         return;
     }
-    if (sscanf(line, "cfg:begin,%u,%8x%c", &size, &crc, &extra) == 2) {
+    unsigned ui, base, previous = 0;
+    if (!strncmp(line, "cfg:image,", 10)) {
+        cfg_check_image(line + 10);
+        return;
+    }
+    if (sscanf(line, "cfg:webread,%u,%u%c", &read_offset, &ui, &extra) == 2 && ui < SYS_MAX_UIS) {
+        cfg_read_chunk(read_offset, (int)ui);
+        return;
+    }
+    bool replace = sscanf(line, "cfg:web,%u,%8x,%u,%8x,%8x%c", &size, &crc, &ui, &base, &previous, &extra) == 5;
+    bool web = replace || sscanf(line, "cfg:web,%u,%8x,%u,%8x%c", &size, &crc, &ui, &base, &extra) == 4;
+    if (web || sscanf(line, "cfg:begin,%u,%8x%c", &size, &crc, &extra) == 2) {
         cfg_finish(NULL);
+        if (web) {
+            if (ui >= SYS_MAX_UIS) { sd_reply("cfg:err,slot\n"); return; }
+            cfg_ui = (int)ui;
+            cfg_replace = replace;
+            cfg_base_crc = base;
+            cfg_old_crc = previous;
+        }
         if (!s_sd_mounted || !s_sd_card) {
             sd_reply("cfg:err,card\n");
             return;
@@ -5036,7 +5177,7 @@ static void cfg_command(const char *line)
         sd_reply("cfg:err,session\n");
         return;
     } else if (!strcmp(line, "cfg:end")) {
-        cfg_finish(cfg_install());
+        cfg_finish(cfg_ui >= 0 ? cfg_install_ui() : cfg_install());
         return;
     } else {
         int pos = 0;
@@ -5693,7 +5834,7 @@ static void print_help(void)
     printf("ul:anim,<n> | ul:img,<n> | ul:ui,<n> | ul:all   unload (incl. ml)\n");
     printf("cn:ram -> bk:ram,<pct> | cn:esp -> bk:esp | cn:touch -> touch readings\n");
     puts("sd:info | sd:bench | sd:bench,deep");
-    printf("cfg:read,<offset> | cfg:begin,<size>,<crc32> | cfg:data,<offset>,<hex> | cfg:end (TF config.txt only)\n");
+    printf("cfg:read,<offset> | cfg:begin,<size>,<crc32> | cfg:data,<offset>,<hex> | cfg:end (TF text)\n");
     printf("su:<idx>[,<lv>] show UI (lv 0=below anim / 1=above)\n");
     printf("ef:1,rtc / ef:0,rtc RTC refresh\n");
     printf("cn:rtc,<y>,<m>,<d>,<h>,<mi>[,<s>] set RTC time\n");
@@ -6624,7 +6765,7 @@ void app_main(void)
            SD_PIN_D2, SD_PIN_D3, SD_SDIO_FREQ_KHZ);
     printf("CFG  : " CFG_PATH " (read at boot; send sr to reload)\n");
     printf("CMD  : sa | sa:stop | sa:list | pl | ul | su | ml | ef | cn:ram/rtc | sr\n");
-    printf("       cfg:begin/data/end (TF card config.txt only)\n");
+    printf("       cfg:begin/data/end | cfg:web/webread/image (TF card text only)\n");
     printf("==================================================\n\n");
 
     if (display_init() == ESP_OK) {

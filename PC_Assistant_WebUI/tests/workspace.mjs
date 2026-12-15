@@ -111,15 +111,74 @@ test("filter stale serial replies and recover a lost read block", async () => {
 
 test("expired read cursor restarts once from zero, never retry writes", async () => {
   const calls = [];
-  await assert.rejects(readDevice(async cmd => {
-    calls.push(cmd);
-    return cmd === "cfg:read,0" ? "cfg:file,2,00000000,0,61" : "cfg:err,offset";
-  }, noop), /偏移 1/);
-  assert.deepEqual(calls, ["cfg:read,0","cfg:read,1","cfg:read,0","cfg:read,1"]);
+  await assert.rejects(
+    readDevice(async (cmd) => {
+      calls.push(cmd);
+      return cmd === "cfg:read,0"
+        ? "cfg:file,2,00000000,0,61"
+        : "cfg:err,offset";
+    }, noop),
+    /偏移 1/,
+  );
+  assert.deepEqual(calls, [
+    "cfg:read,0",
+    "cfg:read,1",
+    "cfg:read,0",
+    "cfg:read,1",
+  ]);
   let writes = 0;
-  await assert.rejects(writeDevice("[event]", async () => {
-    writes++;
-    return "cfg:err,offset";
-  }, noop));
+  await assert.rejects(
+    writeDevice(
+      "[event]",
+      async () => {
+        writes++;
+        return "cfg:err,offset";
+      },
+      noop,
+    ),
+  );
   assert.equal(writes, 1);
+});
+
+import {
+  writeCanvas,
+  webSlots,
+  matchesReply as accepts,
+} from "../src/workspace.ts";
+test("canvas updates preserve config and require matching WebUI slots", async () => {
+  const base =
+    "[event]\ntouchLD=[sa:1]\n[ui:3]\nname=web3\ndir=ui/web3.txt\n[ui:4]\nname=custom\ndir=ui/web4.txt";
+  assert.deepEqual(webSlots(base), [3]);
+  const old = "[ui]\nbg=ffffff",
+    ui = "[ui]\n" + "字".repeat(70);
+  const calls = [];
+  let bytes = Buffer.alloc(0);
+  const ask = async (cmd) => {
+    calls.push(cmd);
+    const [op, offset, data] = cmd.split(",");
+    if (op === "cfg:data") {
+      assert.equal(+offset, bytes.length);
+      bytes = Buffer.concat([bytes, Buffer.from(data, "hex")]);
+    }
+    const answer = op === "cfg:end" ? "cfg:ok" : "cfg:ack," + bytes.length;
+    assert(accepts(cmd, answer));
+    return answer;
+  };
+  await assert.rejects(writeCanvas(ui, ask, noop, 4, base, old));
+  assert.equal(calls.length, 0);
+  await writeCanvas(ui, ask, noop, 3, base, old);
+  assert.equal(
+    calls[0],
+    [
+      "cfg:web",
+      bytes.length,
+      crc(bytes),
+      3,
+      crc(Buffer.from(base)),
+      crc(Buffer.from(old)),
+    ].join(","),
+  );
+  assert.equal(bytes.toString(), ui);
+  assert(accepts("cfg:image,-,images/test.espimg", "cfg:ok"));
+  assert(!accepts("cfg:webread,96,3", "cfg:file,100,00000000,0,00"));
 });

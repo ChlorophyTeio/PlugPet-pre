@@ -887,3 +887,39 @@ footer {
   padding-top: 14px;
   border-top: 1px solid var(--line);
 }
+
+.increment {
+  margin: 16px 0 22px;
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+}
+.increment select {
+  flex: 1;
+}
+.increment p,
+.exportGuide details {
+  font-size: 13px;
+  line-height: 1.65;
+}
+.increment [role="status"] {
+  color: var(--accent);
+}
+.exportGuide summary {
+  cursor: pointer;
+  margin-bottom: 16px;
+}
+
+.cardFallback summary {
+  cursor: pointer;
+  font-weight: 600;
+  padding: 8px 0;
+}
+.modal .increment .actions button.primary {
+  background: #6848dc;
+  color: white;
+}
+.modal .increment .actions button.primary:hover {
+  background: #795aec;
+}

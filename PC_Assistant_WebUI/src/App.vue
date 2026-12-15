@@ -26,6 +26,7 @@ import {
   ImagePlus,
   Undo2,
   Redo2,
+  Upload,
   Download,
   Save,
   Play,
@@ -1055,6 +1056,168 @@ const cardInfo = computed(() => {
     error,
   };
 });
+const deployed = ref(-1),
+  deployStatus = ref(""),
+  target = ref(-1),
+  previousSlots = ref<number[]>([]),
+  backup = ref<Blob>(),
+  backupName = ref("");
+watch(panel, () => {
+  deployed.value = -1;
+  deployStatus.value = "";
+  target.value = -1;
+  previousSlots.value = [];
+});
+async function scanWebSlots() {
+  if (transfer.value) return;
+  transfer.value = true;
+  try {
+    const base = await readDevice(
+      ask,
+      (n) => (deployStatus.value = "读取设备配置 " + n + "%"),
+    );
+    previousSlots.value = webSlots(base);
+    target.value = -1;
+    deployStatus.value = previousSlots.value.length
+      ? "在目标界面中选择要更新的 web 编号。"
+      : "没有可更新的 WebUI 界面。";
+  } catch (e) {
+    deployStatus.value = String(e);
+  } finally {
+    transfer.value = false;
+  }
+}
+async function deploy() {
+  deployed.value = -1;
+  if (!connected.value || transfer.value) return;
+  transfer.value = true;
+  try {
+    deployStatus.value = "正在读取设备配置…";
+    const ui = compile(p.value);
+    const base = await readDevice(
+      ask,
+      (n) => (deployStatus.value = "读取设备配置 " + n + "%"),
+    );
+    previousSlots.value = webSlots(base);
+    const replace = target.value >= 0;
+    if (replace && !previousSlots.value.includes(target.value))
+      throw Error("所选界面已变更，请重新选择。");
+    const slot = replace
+      ? target.value
+      : Array.from({ length: 8 }, (_, i) => i).find((i) => {
+          try {
+            attach(base, i);
+            return true;
+          } catch {
+            return false;
+          }
+        });
+    if (slot === undefined)
+      throw Error("编号已满。请选择已有的 WebUI 界面进行更新。");
+    const next = replace ? base : attach(base, slot);
+    if (new Blob([next]).size > 65536) throw Error("配置超过 64 KiB");
+    const old = replace
+      ? await readDevice(
+          ask,
+          (n) => (deployStatus.value = "读取原界面 " + n + "%"),
+          slot,
+        )
+      : undefined;
+    const missing = new Set<string>();
+    const paths = new Set(
+      p.value.layers
+        .filter((l) => !l.hidden && l.kind === "image")
+        .map((l) => l.text),
+    );
+    for (const path of paths) {
+      deployStatus.value = "检查图片 " + path;
+      const hash = Object.hasOwn(assets, path) ? crc(assets[path]) : "-";
+      try {
+        await ask("cfg:image," + hash + "," + path);
+      } catch (e) {
+        if (!String(e).endsWith(":image") && !String(e).endsWith("：image"))
+          throw e;
+        missing.add(path);
+      }
+    }
+    if (missing.size) {
+      const zip = new JSZip();
+      for (const path of missing)
+        if (Object.hasOwn(assets, path)) zip.file(path, assets[path]);
+      if (Object.keys(zip.files).length)
+        download(
+          await zip.generateAsync({ type: "blob" }),
+          filename() + "-images.zip",
+        );
+      throw Error(
+        "请先用读卡器将缺少或不同的图片合并到卡根目录，再重试。内嵌图片已打包，外部图片需自行复制。" +
+          [...missing].join("、"),
+      );
+    }
+    if (old === ui) {
+      deployed.value = slot;
+      deployStatus.value = "界面内容相同，无需写入。显示指令 su:" + slot;
+      return;
+    }
+    if (
+      !confirm(
+        (replace ? "更新" : "新增") +
+          "设备界面 " +
+          slot +
+          "（ui/web" +
+          slot +
+          ".txt）？将备份设备原配置" +
+          (replace ? "和原界面" : "") +
+          "。重载可能中断当前动画。",
+      )
+    ) {
+      deployStatus.value = "已取消，设备未更改。";
+      return;
+    }
+    const zip = new JSZip().file("config.txt", base);
+    if (old !== undefined) zip.file("ui/web" + slot + ".txt", old);
+    backup.value = await zip.generateAsync({ type: "blob" });
+    backupName.value = "PlugPet-before-web" + slot + "-" + Date.now() + ".zip";
+    download(backup.value, backupName.value);
+    await writeCanvas(
+      ui,
+      ask,
+      (n) => (deployStatus.value = "写入界面 " + n + "%"),
+      slot,
+      base,
+      old,
+    );
+    const check = await readDevice(
+      ask,
+      (n) => (deployStatus.value = "校验配置 " + n + "%"),
+    );
+    if (
+      check !== next ||
+      (await readDevice(
+        ask,
+        (n) => (deployStatus.value = "校验界面 " + n + "%"),
+        slot,
+      )) !== ui
+    )
+      throw Error("回读内容不一致，请检查设备和备份，勿重复提交。");
+    deployed.value = slot;
+    if (hasConfig.value && config.value === base) config.value = check;
+    previousSlots.value = webSlots(check);
+    target.value = slot;
+    deployStatus.value =
+      "已写入并校验 web" +
+      slot +
+      "。请在工作区重新读取配置。显示指令 su:" +
+      slot;
+  } catch (e) {
+    deployStatus.value = String(e)
+      .replace(/：session$/, "：请更新支持增量导出的固件，或使用 TF 卡资源包")
+      .replace(/：changed$/, "：卡上文件已更改，请重新读取")
+      .replace(/：occupied$/, "：文件已存在或编号被占用，请检查卡上同名文件");
+  } finally {
+    transfer.value = false;
+  }
+}
 async function exportCard() {
   try {
     const zip = pack(new JSZip(), p.value, assets);
@@ -1099,20 +1262,34 @@ watch(panel, (p) => {
 });
 const transfer = ref(false);
 const reportBoot = ref("");
-import { ConfigTimeout, configReply, matchesReply } from "./workspace";
+import {
+  readDevice,
+  webSlots,
+  writeCanvas,
+  crc,
+  ConfigTimeout,
+  configReply,
+  matchesReply,
+} from "./workspace";
 let reply: ((s: string) => void) | undefined;
 function ask(s: string): Promise<string> {
   return new Promise((resolve, reject) => {
     if (reply || !connected.value) return reject(Error("串口忙或未连接"));
     const [op, offset] = s.split(",");
     const stage =
-      op === "cfg:read"
-        ? "读取配置，偏移 " + offset
-        : op === "cfg:data"
-          ? "发送配置，偏移 " + offset
-          : op === "cfg:end"
-            ? "提交配置"
-            : "准备写入";
+      op === "cfg:image"
+        ? "检查图片"
+        : op === "cfg:webread"
+          ? "回读界面"
+          : op === "cfg:web"
+            ? "准备写入界面"
+            : op === "cfg:read"
+              ? "读取配置，偏移 " + offset
+              : op === "cfg:data"
+                ? "发送配置，偏移 " + offset
+                : op === "cfg:end"
+                  ? "提交配置"
+                  : "准备写入";
     let timeout: number | undefined;
     let settled = false;
     function finish(value: string, error?: unknown) {
@@ -1121,7 +1298,11 @@ function ask(s: string): Promise<string> {
       clearTimeout(timeout);
       reply = undefined;
       if (error) reject(error);
-      else if (op === "cfg:read" && value === "cfg:err,offset") resolve(value);
+      else if (
+        (op === "cfg:read" || op === "cfg:webread") &&
+        value === "cfg:err,offset"
+      )
+        resolve(value);
       else if (value.startsWith("cfg:err,"))
         reject(Error(stage + "，设备拒绝操作：" + value.slice(8)));
       else resolve(value);
@@ -1881,7 +2062,7 @@ async function connect(com = "") {
     >
       <h3>
         {{ panel }}<span class="grow"></span
-        ><button @click="closePanel"><X /></button>
+        ><button :disabled="transfer" @click="closePanel"><X /></button>
       </h3>
       <Shortcuts
         v-if="panel === '快捷键设置'"
@@ -1893,36 +2074,60 @@ async function connect(com = "") {
         "
       />
       <div v-else-if="panel === '如何将画布导出到 ESP32'" class="exportGuide">
-        <p>用读卡器复制界面和图片，再通过串口指令显示画布。</p>
+        <p>
+          推荐使用串口增量更新。首次使用请升级固件，插入带 config.txt 的 TF 卡。
+        </p>
         <ol>
           <li>
-            <strong>保留原有配置</strong>
+            <strong>连接设备并打开「导出」</strong>
             <p>
-              先备份 TF 卡。点击「导出」，在「TF 卡资源包」中选择卡根目录的
-              config.txt。新卡可跳过这一步。
+              新增时自动分配空闲编号。修改已有画布时，点击「读取界面列表」，选择更新对应的
+              web 编号。
             </p>
           </li>
           <li>
-            <strong>下载资源包</strong>
+            <strong>点击「增量写入」</strong>
             <p>
-              选一个空闲的界面编号（0–7），记下编号并点击「下载资源包」。只有可见图层会导出。
+              确认目标后保存自动下载的备份。若提示缺图，先把图片包解压合并到卡根目录，补齐外部图片后重试。
             </p>
           </li>
           <li>
-            <strong>复制到卡根目录</strong>
-            <p>
-              先把 ZIP 解压到空文件夹，再将里面的 config.txt、ui
-              和随包图片合并到卡根目录。保留其他文件，补齐提示缺少的外部图片。
-            </p>
-          </li>
-          <li>
-            <strong>在 ESP32 上显示</strong>
-            <p>
-              断电插卡后重新上电。连接设备，打开右下角「串口终端」。例如编号为
-              7，就发送 <code>su:7</code>。请将 7 换成你选的编号。
-            </p>
+            <strong>在设备上查看</strong>
+            <p>校验通过后点击「显示」，再到工作区读取最新设备配置。</p>
           </li>
         </ol>
+        <details>
+          <summary>旧固件或新卡 · 使用读卡器导出</summary>
+          <ol>
+            <li>
+              <strong>保留原有配置</strong>
+              <p>
+                先备份 TF 卡。点击「导出」，在「TF 卡资源包」中选择卡根目录的
+                config.txt。新卡可跳过这一步。
+              </p>
+            </li>
+            <li>
+              <strong>下载资源包</strong>
+              <p>
+                选一个空闲的界面编号（0–7），记下编号并点击「下载资源包」。只有可见图层会导出。
+              </p>
+            </li>
+            <li>
+              <strong>复制到卡根目录</strong>
+              <p>
+                先把 ZIP 解压到空文件夹，再将里面的 config.txt、ui
+                和随包图片合并到卡根目录。保留其他文件，补齐提示缺少的外部图片。
+              </p>
+            </li>
+            <li>
+              <strong>在 ESP32 上显示</strong>
+              <p>
+                断电插卡后重新上电。连接设备，打开右下角「串口终端」。例如编号为
+                7，就发送 <code>su:7</code>。请将 7 换成你选的编号。
+              </p>
+            </li>
+          </ol>
+        </details>
         <div class="actions">
           <button class="outline" @click="panel = '设备串口'">
             <Terminal />串口终端</button
@@ -2006,7 +2211,7 @@ async function connect(com = "") {
           </button>
         </form></template
       >
-      <template v-else>
+      <fieldset v-else :disabled="transfer">
         <div class="actions">
           <button @click="exportFile('txt')"><Download />界面 TXT</button>
           <button @click="exportFile('json')"><Download />工程 JSON</button>
@@ -2015,60 +2220,108 @@ async function connect(com = "") {
           TXT 仅导出可见组件。JSON 只保留图层和属性。携带图片请保存 .pproj
           或下载资源包。
         </p>
-        <h3>TF 卡资源包</h3>
-        <p>
-          选择原有 config.txt
-          以保留动画、事件和其他配置。下载后先解压到空目录检查，再合并到卡根目录。
-        </p>
-        <input type="file" accept=".txt" @change="read($event)" />
-        <p v-if="!hasConfig">未导入配置时只生成新卡示例，请勿覆盖已有配置。</p>
-        <button
-          v-else
-          @click="
-            config = '';
-            hasConfig = false;
-          "
-        >
-          移除已导入配置
-        </button>
-        <label
-          >界面编号<select v-model="id">
-            <option v-if="id < 0" :value="-1" disabled>已满</option>
-            <option
-              v-for="slot in slots"
-              :value="slot.n"
-              :disabled="!slot.available"
-            >
-              {{ slot.n }} · {{ slot.available ? "可用" : "已占用" }}
-            </option>
-          </select></label
-        >
-        <div class="cardInfo">
-          <strong
-            >{{ cardInfo.visible }} 个可见图层 ·
-            {{ cardInfo.count }} 张内嵌图片</strong
+        <fieldset :disabled="transfer" class="increment">
+          <h3>增量更新到 ESP32</h3>
+          <p>
+            自动读取卡上配置并备份。只发送界面文本，新增时自动追加索引。需要支持增量更新的固件和
+            TF 卡。
+          </p>
+          <label
+            >目标界面<select v-model="target">
+              <option :value="-1">自动分配空闲编号</option>
+              <option v-for="n in previousSlots" :value="n">
+                更新 web{{ n }}
+              </option>
+            </select></label
           >
-          <span>图片合计 {{ (cardInfo.bytes / 1024).toFixed(1) }} KiB</span>
-          <div v-if="cardInfo.missing.length" class="warning">
-            以下图片需另行复制到 TF 卡
-            <code v-for="path in cardInfo.missing">{{ path }}</code>
+          <div class="actions">
+            <button
+              v-if="!connected"
+              class="primary"
+              @click="panel = '设备串口'"
+            >
+              <Usb />连接设备
+            </button>
+            <template v-else>
+              <button @click="scanWebSlots">读取界面列表</button>
+              <button class="primary" @click="deploy">
+                <Upload />增量写入
+              </button>
+            </template>
           </div>
-          <div v-if="cardInfo.error" role="alert" class="warning">
-            {{ cardInfo.error }}
+          <p v-if="deployStatus" role="status" style="overflow-wrap: anywhere">
+            {{ deployStatus }}
+          </p>
+          <button
+            class="outline"
+            v-if="deployed >= 0 && connected"
+            @click="send('su:' + deployed)"
+          >
+            <Monitor />显示 web{{ deployed }}
+          </button>
+          <button v-if="backup" @click="download(backup, backupName)">
+            <Download />重新下载备份
+          </button>
+        </fieldset>
+        <details class="cardFallback">
+          <summary>TF 卡资源包 · 离线导出</summary>
+          <p>
+            选择原有 config.txt
+            以保留动画、事件和其他配置。下载后先解压到空目录检查，再合并到卡根目录。
+          </p>
+          <input type="file" accept=".txt" @change="read($event)" />
+          <p v-if="!hasConfig">
+            未导入配置时只生成新卡示例，请勿覆盖已有配置。
+          </p>
+          <button
+            v-else
+            @click="
+              config = '';
+              hasConfig = false;
+            "
+          >
+            移除已导入配置
+          </button>
+          <label
+            >界面编号<select v-model="id">
+              <option v-if="id < 0" :value="-1" disabled>已满</option>
+              <option
+                v-for="slot in slots"
+                :value="slot.n"
+                :disabled="!slot.available"
+              >
+                {{ slot.n }} · {{ slot.available ? "可用" : "已占用" }}
+              </option>
+            </select></label
+          >
+          <div class="cardInfo">
+            <strong
+              >{{ cardInfo.visible }} 个可见图层 ·
+              {{ cardInfo.count }} 张内嵌图片</strong
+            >
+            <span>图片合计 {{ (cardInfo.bytes / 1024).toFixed(1) }} KiB</span>
+            <div v-if="cardInfo.missing.length" class="warning">
+              以下图片需另行复制到 TF 卡
+              <code v-for="path in cardInfo.missing">{{ path }}</code>
+            </div>
+            <div v-if="cardInfo.error" role="alert" class="warning">
+              {{ cardInfo.error }}
+            </div>
           </div>
-        </div>
-        <p v-if="!cardInfo.error">
-          包含 config.txt 与 ui/web{{ id }}.txt。显示指令 su:{{ id }}，时钟刷新
-          ef:1,rtc。
-        </p>
-        <button
-          class="primary"
-          :disabled="!!cardInfo.error"
-          @click="exportCard"
-        >
-          <Download />下载资源包
-        </button>
-      </template>
+          <p v-if="!cardInfo.error">
+            包含 config.txt 与 ui/web{{ id }}.txt。显示指令 su:{{
+              id
+            }}，时钟刷新 ef:1,rtc。
+          </p>
+          <button
+            class="primary"
+            :disabled="!!cardInfo.error"
+            @click="exportCard"
+          >
+            <Download />下载资源包
+          </button>
+        </details>
+      </fieldset>
     </div>
   </div>
   <div

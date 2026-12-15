@@ -141,33 +141,46 @@ export function configReply(line: string) {
 export function matchesReply(command: string, line: string) {
   if (line.startsWith("cfg:err,")) return true;
   const [op, offset, hex] = command.split(",");
-  if (op === "cfg:read")
+  if (op === "cfg:read" || op === "cfg:webread")
     return line.startsWith("cfg:file,") && line.split(",")[3] === offset;
-  if (op === "cfg:end") return line === "cfg:ok";
+  if (op === "cfg:end" || op === "cfg:image") return line === "cfg:ok";
   return (
     line ===
-    "cfg:ack," + (op === "cfg:begin" ? 0 : Number(offset) + hex.length / 2)
+    "cfg:ack," +
+      (op === "cfg:begin" || op === "cfg:web"
+        ? 0
+        : Number(offset) + hex.length / 2)
   );
 }
-export async function readDevice(ask: Exchange, progress: Progress) {
+export async function readDevice(
+  ask: Exchange,
+  progress: Progress,
+  web?: number,
+) {
   try {
-    return await readSnapshot(ask, progress);
+    return await readSnapshot(ask, progress, web);
   } catch (e) {
     if (!(e instanceof ConfigTimeout || e instanceof ReadOffsetError)) throw e;
     // Firmware advances its cursor before sending a block. Restart at zero.
     progress(0);
-    return readSnapshot(ask, progress);
+    return readSnapshot(ask, progress, web);
   }
 }
-async function readSnapshot(ask: Exchange, progress: Progress) {
+async function readSnapshot(ask: Exchange, progress: Progress, web?: number) {
   const bytes = new Uint8Array(65536);
   let offset = 0,
     size = 0,
     sum = "";
   do {
-    const reply = await ask("cfg:read," + offset);
+    const reply = await ask(
+      web === undefined
+        ? "cfg:read," + offset
+        : "cfg:webread," + offset + "," + web,
+    );
     if (reply === "cfg:err,offset")
-      throw new ReadOffsetError("读取偏移 " + offset + " 已失效，请暂停高频监控插件后重试");
+      throw new ReadOffsetError(
+        "读取偏移 " + offset + " 已失效，请暂停高频监控插件后重试",
+      );
     const m = reply.match(
       /^cfg:file,(\d+),([a-f0-9]{8}),(\d+),((?:[a-f0-9]{2}){1,96})$/,
     );
@@ -191,7 +204,7 @@ async function readSnapshot(ask: Exchange, progress: Progress) {
     fatal: true,
     ignoreBOM: true,
   }).decode(data);
-  parseConfig(text);
+  if (web === undefined) parseConfig(text);
   return text;
 }
 export async function writeDevice(
@@ -200,8 +213,63 @@ export async function writeDevice(
   progress: Progress,
 ) {
   parseConfig(text);
+  return sendText(text, ask, progress);
+}
+export function webSlots(config: string) {
+  const found: number[] = [];
+  for (const section of config.split(/^\s*\[/m)) {
+    const m = section.match(/^ui:([0-7])\]/i);
+    if (!m) continue;
+    const lines = section.split(/\r?\n/).map((x) => x.trim());
+    if (
+      lines.includes("name=web" + m[1]) &&
+      lines.includes("dir=ui/web" + m[1] + ".txt")
+    )
+      found.push(Number(m[1]));
+  }
+  return found;
+}
+export async function writeCanvas(
+  text: string,
+  ask: Exchange,
+  progress: Progress,
+  id: number,
+  base: string,
+  previous?: string,
+) {
+  if (
+    !Number.isInteger(id) ||
+    id < 0 ||
+    id > 7 ||
+    !text.startsWith("[ui]") ||
+    !base
+  )
+    throw Error("无效的画布或编号");
+  if (previous !== undefined && !webSlots(base).includes(id))
+    throw Error("仅允许更新 WebUI 生成的界面");
+  return sendText(
+    text,
+    ask,
+    progress,
+    "," +
+      id +
+      "," +
+      crc(enc.encode(base)) +
+      (previous === undefined ? "" : "," + crc(enc.encode(previous))),
+  );
+}
+async function sendText(
+  text: string,
+  ask: Exchange,
+  progress: Progress,
+  web = "",
+) {
   const data = enc.encode(text);
-  let result = await ask("cfg:begin," + data.length + "," + crc(data));
+  if (!data.length || data.length > 65536)
+    throw Error("文本大小应为 1–65536 字节");
+  let result = await ask(
+    (web ? "cfg:web," : "cfg:begin,") + data.length + "," + crc(data) + web,
+  );
   for (let i = 0; i < data.length;) {
     if (result !== "cfg:ack," + i) throw Error("写入偏移错误，已停止");
     const block = data.subarray(i, i + 96);
