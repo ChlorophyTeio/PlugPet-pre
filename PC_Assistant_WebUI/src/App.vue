@@ -1831,8 +1831,8 @@ async function connect(com = "") {
                 <span
                   v-else
                   style="
-                    background: #eeeafa;
-                    color: #5847aa;
+                    background: #e2f4fa;
+                    color: #075d79;
                     font-size: 11px;
                     width: 100%;
                     padding: 5px;

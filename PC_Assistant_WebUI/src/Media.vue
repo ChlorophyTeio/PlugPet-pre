@@ -407,14 +407,14 @@ section {
   min-width: 0;
 }
 .stage {
-  background: #201f2c;
+  background: #192126;
   display: grid;
   place-items: center;
   height: 300px;
   border-radius: 12px;
 }
 canvas {
-  background: repeating-conic-gradient(#363644 0 25%, #30303d 0 50%) 0/20px 20px;
+  background: repeating-conic-gradient(#324147 0 25%, #2b373c 0 50%) 0/20px 20px;
   cursor: move;
   touch-action: none;
 }
@@ -441,12 +441,12 @@ input[type="color"] {
 .note {
   grid-column: 1/-1;
   padding: 11px;
-  background: #f4f2fe;
-  color: #5947af;
+  background: #e4f5fb;
+  color: #075d79;
   border-radius: 8px;
 }
 small {
-  color: #66657a;
+  color: #536873;
 }
 .warn {
   color: #ab4312;

@@ -816,7 +816,7 @@ async function transfer(write: boolean) {
 }
 .resources button,
 .action {
-  background: #f5f6fa;
+  background: #f2f7f9;
   font-size: 12px;
 }
 .action {
@@ -824,7 +824,7 @@ async function transfer(write: boolean) {
   padding-left: 10px;
 }
 .action.active {
-  background: #eeeaff;
+  background: #dcf2fa;
 }
 .params input[type="number"] {
   width: 56px;
@@ -861,15 +861,15 @@ h4 {
   grid-template-columns: clamp(190px, 17vw, 238px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   --surface: #fff;
-  --bg: #f5f6fa;
-  --sub: #666a80;
+  --bg: #f2f7f9;
+  --sub: #536873;
   --soft: color-mix(in srgb, var(--accent) 13%, transparent);
   background: var(--bg);
 }
 .dark .studio .work {
-  --surface: #20222c;
-  --bg: #15171f;
-  --sub: #afb3c6;
+  --surface: #1b252a;
+  --bg: #10171b;
+  --sub: #abc0ca;
 }
 .rail,
 .bar,
@@ -906,7 +906,7 @@ h4 {
   margin-bottom: 3px;
 }
 .pet {
-  background: #7451df;
+  background: var(--primary-fill);
   border-radius: 15px;
   width: 50px;
   height: 46px;
@@ -920,7 +920,7 @@ h4 {
   content: "";
   position: absolute;
   inset: 9px 5px;
-  background: #262440;
+  background: #122935;
   border: 2px solid white;
   border-radius: 12px;
 }
@@ -963,7 +963,7 @@ h4 {
 .device i {
   height: 8px;
   width: 8px;
-  background: #9498a9;
+  background: #8499a1;
   border-radius: 50%;
 }
 .device .online {

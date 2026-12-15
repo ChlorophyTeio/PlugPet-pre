@@ -6,9 +6,12 @@
     14px "Segoe UI",
     "Microsoft YaHei",
     sans-serif;
-  color: #28283e;
-  --accent: #6848dc;
-  --line: #e6e7ed;
+  color: #1a303a;
+  --accent: #007398;
+  --primary-fill: #007398;
+  --primary-hover: #005f80;
+  accent-color: var(--accent);
+  --line: #dce6eb;
 }
 body {
   min-width: 960px;
@@ -35,7 +38,7 @@ button {
 }
 button:hover,
 .row:hover {
-  background: #f1f1f7;
+  background: #eaf2f6;
 }
 button:disabled {
   opacity: 0.35;
@@ -86,10 +89,10 @@ header {
   padding: 10px 17px;
 }
 .primary:hover {
-  background: #5032bb;
+  background: var(--primary-hover);
 }
 .outline {
-  border: 1px solid #dbdce6;
+  border: 1px solid #d6e2e8;
   margin: 0 5px;
   padding: 9px 14px;
 }
@@ -134,8 +137,8 @@ h3 {
   flex: none;
 }
 small {
-  background: #f1f2f8;
-  color: #71748b;
+  background: #eaf2f6;
+  color: #546d79;
   padding: 2px 8px;
   border-radius: 5px;
   font-weight: 500;
@@ -153,7 +156,7 @@ small {
   padding: 0 9px;
   border: 1px solid var(--line);
   border-radius: 8px;
-  color: #83879d;
+  color: #627985;
 }
 .searchLayers:focus-within {
   border-color: var(--accent);
@@ -248,7 +251,7 @@ small {
 }
 .list .thumb {
   border-radius: 4px;
-  background: #9597ad22;
+  background: #8099a522;
   width: 19px;
 }
 .list p {
@@ -260,7 +263,7 @@ small {
 aside,
 .modal {
   scrollbar-width: thin;
-  scrollbar-color: #9294aa66 transparent;
+  scrollbar-color: #8199a366 transparent;
 }
 .row {
   position: relative;
@@ -274,7 +277,7 @@ aside,
 }
 .row svg {
   width: 15px;
-  color: #888a9d;
+  color: #687e88;
 }
 .row button {
   padding: 5px;
@@ -284,7 +287,7 @@ aside,
 }
 .active,
 .active:hover {
-  background: #ede9ff;
+  background: #dbf2fb;
   color: var(--accent);
   font-weight: 600;
 }
@@ -307,7 +310,7 @@ section h3,
   gap: 9px;
 }
 .tile {
-  background: #f5f5fa;
+  background: #f2f7f9;
   padding: 12px 3px;
   font-size: 13px;
   gap: 5px;
@@ -353,8 +356,8 @@ nav i {
   align-items: center;
   justify-content: center;
   background:
-    radial-gradient(#cfd1de 0.9px, transparent 1px) center/17px 17px,
-    #f3f4f9;
+    radial-gradient(#c9d6dd 0.9px, transparent 1px) center/17px 17px,
+    #f1f6f8;
   border-block: 1px solid var(--line);
   padding: 0;
 }
@@ -406,14 +409,14 @@ button:focus-visible {
   position: relative;
   margin: 0;
   box-shadow:
-    0 12px 32px #30275620,
-    0 0 0 1px #30275618;
+    0 12px 32px #14364520,
+    0 0 0 1px #14364518;
 }
 .caption {
   position: absolute;
   top: -28px;
   font-size: 12px;
-  color: #64697e;
+  color: #4e6671;
   width: 100%;
   white-space: nowrap;
 }
@@ -448,7 +451,7 @@ button:focus-visible {
   position: relative;
 }
 .workspace:not(.hand) .layer:hover {
-  outline: 1px dashed #8267ea88;
+  outline: 1px dashed #0898c088;
 }
 .pixelGrid,
 .guideX,
@@ -461,8 +464,8 @@ button:focus-visible {
 .pixelGrid {
   inset: 0;
   background-image:
-    linear-gradient(to right, #8475aa50 1px, transparent 1px),
-    linear-gradient(to bottom, #8475aa50 1px, transparent 1px);
+    linear-gradient(to right, #4b8da350 1px, transparent 1px),
+    linear-gradient(to bottom, #4b8da350 1px, transparent 1px);
 }
 .guideX {
   left: 50%;
@@ -477,18 +480,18 @@ button:focus-visible {
   border-top: 1px dashed #ee469d;
 }
 .selectionBox {
-  outline: 1.5px solid #7050ed;
+  outline: 1.5px solid #009acc;
   box-shadow: inset 0 0 0 1px #ffffff80;
 }
 .selectionBox.fixed {
-  outline: 1px dashed #90899e;
+  outline: 1px dashed #718792;
 }
 .grip {
   position: absolute;
   width: 10px;
   height: 10px;
   background: white;
-  border: 1.5px solid #6848dc;
+  border: 1.5px solid #007398;
   border-radius: 3px;
   pointer-events: auto;
   touch-action: none;
@@ -522,7 +525,7 @@ button:focus-visible {
   left: 50%;
   transform: translateX(-50%);
   padding: 6px 12px;
-  background: #242139ee;
+  background: #162832ee;
   color: white;
   border-radius: 6px;
   font:
@@ -566,7 +569,7 @@ nav button {
 footer {
   height: 36px;
   font-size: 12px;
-  color: #73758b;
+  color: #546d79;
 }
 footer > svg:first-child {
   color: #13a88c;
@@ -579,7 +582,7 @@ fieldset {
 }
 label {
   font-size: 13px;
-  color: #656681;
+  color: #516873;
   white-space: nowrap;
   margin: 10px 0;
 }
@@ -589,7 +592,7 @@ label {
 input,
 select {
   padding: 9px 10px;
-  background: #f5f6fa;
+  background: #f2f7f9;
   border-radius: 6px;
   width: 100%;
   outline-color: var(--accent);
@@ -605,20 +608,20 @@ input[type="color"] {
   margin-top: 10px;
 }
 .actions button {
-  background: #f5f6fa;
+  background: #f2f7f9;
   flex: 1;
 }
 p {
   font-size: 13px;
   line-height: 1.75;
-  color: #797b90;
+  color: #56707c;
 }
 .preview,
 .shade {
   position: fixed;
   inset: 0;
   z-index: 10;
-  background: #161527ed;
+  background: #0c161ded;
 }
 .preview .caption {
   color: #eee;
@@ -635,7 +638,7 @@ p {
 .shade {
   display: grid;
   place-items: center;
-  background: #16152769;
+  background: #0c161d69;
 }
 .modal {
   width: min(490px, 95vw);
@@ -646,7 +649,7 @@ p {
   overflow: auto;
 }
 pre {
-  background: #202135;
+  background: #17252c;
   color: #b8f9dc;
   height: 230px;
   overflow: auto;
@@ -669,8 +672,8 @@ form {
   border: 1px solid var(--line);
   border-radius: 12px;
   box-shadow:
-    0 8px 32px #23194626,
-    0 2px 5px #2319460c;
+    0 8px 32px #102f3e26,
+    0 2px 5px #102f3e0c;
   outline: none;
 }
 .context button {
@@ -680,7 +683,7 @@ form {
   gap: 11px;
 }
 .context button:enabled:is(:hover, :focus-visible) {
-  background: #ede9ff;
+  background: #dbf2fb;
   color: var(--accent);
 }
 .context .danger {
@@ -693,7 +696,7 @@ form {
 }
 .context kbd {
   margin-left: auto;
-  color: #797b90;
+  color: #56707c;
   font:
     12px "Segoe UI",
     sans-serif;
@@ -703,7 +706,7 @@ form {
   bottom: 40px;
   left: 50%;
   transform: translateX(-50%);
-  background: #242139;
+  background: #162832;
   color: white;
   border-radius: 10px;
   padding: 13px 20px;
@@ -719,21 +722,23 @@ form {
 }
 :root.dark {
   color-scheme: dark;
-  background: #16171e;
-  color: #e6e7f0;
-  --accent: #b6a2ff;
-  --line: #343643;
+  background: #101619;
+  color: #e4f0f5;
+  --accent: #68d6ff;
+  --primary-fill: #007ba2;
+  --primary-hover: #00658a;
+  --line: #314149;
 }
 .dark :is(header, aside, nav, footer, .modal, .context, .exit, .toast) {
-  background: #1d1f28;
+  background: #192126;
 }
 .dark .brand svg,
 .dark .primary {
-  background: #7451df;
+  background: var(--primary-fill);
   color: white;
 }
 .dark .primary:hover {
-  background: #8666ef;
+  background: var(--primary-hover);
 }
 .dark
   :is(
@@ -747,19 +752,19 @@ form {
     .modal .pair section,
     .modal details section
   ) {
-  background: #2a2d39;
+  background: #253239;
 }
 .dark .title {
   background: none;
 }
 .dark :is(p, small, footer, label, .caption, .row svg, .context kbd, .modal p) {
-  color: #b8bbd0;
+  color: #b4c9d2;
 }
 .dark .outline {
-  border-color: #484c60;
+  border-color: #45606b;
 }
 .dark :is(button:not(.primary), .row):hover {
-  background: #323646;
+  background: #2b3c44;
 }
 .dark
   :is(
@@ -771,13 +776,13 @@ form {
     .context button:enabled:hover,
     .context button:enabled:focus-visible
   ) {
-  background: #373054;
-  color: #cfbfff;
+  background: #163f50;
+  color: #86ddff;
 }
 .dark .workspace:not(.preview) {
   background:
-    radial-gradient(#393b49 0.9px, transparent 1px) center/17px 17px,
-    #14151d;
+    radial-gradient(#304149 0.9px, transparent 1px) center/17px 17px,
+    #101619;
 }
 .dark .context .danger,
 .dark .modal .warn {
@@ -785,7 +790,7 @@ form {
 }
 .dark .toast {
   border: 1px solid var(--line);
-  color: #f2efff;
+  color: #e8f7ff;
 }
 
 footer {
@@ -807,12 +812,12 @@ footer {
   height: 26px;
   padding: 0 11px;
   gap: 6px;
-  color: #424461;
+  color: #314e5b;
   border-radius: 6px;
   font-weight: 600;
 }
 .dark .canvasTools button {
-  color: #dddfee;
+  color: #d8e9ef;
 }
 .canvasTools button + button::before {
   content: "";
@@ -834,7 +839,7 @@ footer {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: #9397a9;
+  background: #8499a1;
 }
 .canvasTools i.online {
   background: #16bd89;
@@ -917,11 +922,11 @@ footer {
   padding: 8px 0;
 }
 .modal .increment .actions button.primary {
-  background: #6848dc;
+  background: var(--primary-fill);
   color: white;
 }
 .modal .increment .actions button.primary:hover {
-  background: #795aec;
+  background: var(--primary-hover);
 }
 
 .binding select {
@@ -948,7 +953,7 @@ footer {
   cursor: pointer;
 }
 .preview .layer.interactive:hover {
-  outline: 1px dashed #956aff;
+  outline: 1px dashed #00b5e5;
 }
 .triggerPreview {
   position: fixed;
@@ -959,18 +964,18 @@ footer {
   width: max-content;
   text-align: center;
   padding: 8px 14px;
-  color: #eceaf9;
-  background: #242432;
-  border: 1px solid #47465d;
+  color: #e6f2f7;
+  background: #1b282f;
+  border: 1px solid #425962;
   border-radius: 14px;
   font-size: 13px;
 }
 .triggerPreview button {
-  background: #3b3851;
+  background: #2b414c;
   margin: 2px 4px;
 }
 .triggerPreview button:hover {
-  background: #6848dc;
+  background: var(--primary-fill);
 }
 .triggerPreview span {
   display: block;

@@ -409,12 +409,12 @@ function end(e: PointerEvent) {
         transparent 1px
       )
       0 0/16px 16px,
-    #f6f7fb;
+    #f3f7f9;
   --wire: #007da7;
   font-size: 13px;
 }
 .dark .viewport {
-  background-color: #171922;
+  background-color: #131b20;
   --wire: #55c8f6;
 }
 .board {
@@ -447,12 +447,12 @@ article {
   position: absolute;
   background: white;
   box-shadow:
-    0 3px 12px #15163610,
+    0 3px 12px #0d283110,
     0 0 0 1px var(--line);
   border-radius: 12px;
 }
 .dark article {
-  background: #292c39;
+  background: #243238;
 }
 article.active,
 article.selected {

@@ -217,7 +217,7 @@ fieldset {
   margin: 7px 0;
 }
 section {
-  background: #f6f5fb;
+  background: #f2f7f9;
   border-radius: 12px;
   padding: 14px;
 }
@@ -232,7 +232,7 @@ input[type="checkbox"] {
 
 p {
   font-size: 13px;
-  color: #66598d;
+  color: #466371;
   white-space: normal;
   margin: 0;
 }
