@@ -1143,7 +1143,9 @@ function ask(s: string): Promise<string> {
               op === "cfg:end"
                 ? "请先回读确认是否已写入"
                 : identified.value
-                  ? "已收到设备握手。若 Monitor 正在运行，请暂停高频插件并核对固件是否支持 " + op + " 及串口回包"
+                  ? "已收到设备握手。若 Monitor 正在运行，请暂停高频插件并核对固件是否支持 " +
+                    op +
+                    " 及串口回包"
                   : "未收到 bk:esp，请核对串口并发送 cn:esp";
             finish("", new ConfigTimeout(stage + " 超时。" + hint));
           },
@@ -1843,12 +1845,9 @@ async function connect(com = "") {
     v-show="panel === '工作区'"
     @click.self="!transfer && (panel = '')"
   >
-    <div class="modal" style="width: min(950px, 96vw)">
-      <h3>
-        工作区 · 事件与素材<span class="grow"></span
-        ><button :disabled="transfer" @click="panel = ''"><X /></button>
-      </h3>
+    <div class="modal studio" role="dialog" aria-label="设备工作区">
       <Workspace
+        @close="panel = ''"
         :visible="panel === '工作区'"
         :live="touchSample"
         :connected="connected"

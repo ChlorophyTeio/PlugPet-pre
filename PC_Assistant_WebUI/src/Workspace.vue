@@ -19,6 +19,13 @@ function addResource(raw: string) {
   persist();
 }
 import {
+  MousePointer2,
+  Activity,
+  Images,
+  Folder,
+  X,
+  FileOutput,
+  ArrowDownToLine,
   FolderOpen,
   Download,
   Upload,
@@ -45,7 +52,12 @@ const props = defineProps<{
   send: (cmd: string) => Promise<void>;
   download: (file: Blob, name: string) => void;
 }>();
-const emit = defineEmits<{ connect: []; transfer: [boolean]; use: [string] }>();
+const emit = defineEmits<{
+  close: [];
+  connect: [];
+  transfer: [boolean];
+  use: [string];
+}>();
 const local = "plugpet.config.v1";
 const text = ref(""),
   status = ref("打开本地 config.txt，或连接 ESP32 后读取设备配置。"),
@@ -340,294 +352,346 @@ async function transfer(write: boolean) {
 </script>
 <template>
   <fieldset :disabled="pending" class="work">
-    <div class="tools">
-      <input hidden ref="input" type="file" accept=".txt" @change="open" />
-      <input
-        hidden
-        ref="folder"
-        type="file"
-        webkitdirectory
-        multiple
-        @change="open"
-      />
-      <button @click="folder?.click()">打开目录</button>
-      <button @click="input?.click()"><FolderOpen />打开配置</button>
-      <button :disabled="!text || !!thresholdError" @click="download(text)">
-        <Download />保存配置
-      </button>
-      <button :disabled="!text" @click="emit('use', text)">用于界面导出</button>
-      <span class="grow"></span>
-      <button @click="emit('connect')">
-        <Usb />{{ connected ? "断开" : "连接设备" }}
-      </button>
-      <button :disabled="!connected" @click="transfer(false)">读取设备</button>
-      <button
-        class="primary"
-        :disabled="!connected || !text || !!cmd || !!thresholdError"
-        @click="transfer(true)"
-      >
-        <Upload />写入设备
-      </button>
-    </div>
-    <div class="meta">
-      {{ source }} ·
-      {{ cfg.resources.filter((r) => r.kind === "anim").length }} 个动画 ·
-      {{ cfg.resources.filter((r) => r.kind === "img").length }} 张图片 ·
-      {{ cfg.resources.filter((r) => r.kind === "ui").length }} 个界面
-      {{ inspection }}
-    </div>
-    <div class="tools">
-      <button
-        :class="{ primary: !media && !tuning }"
-        @click="
-          media = false;
-          tuning = false;
-        "
-      >
-        触摸事件
-      </button>
-      <button
-        :class="{ primary: tuning }"
-        @click="
-          media = false;
-          tuning = true;
-        "
-      >
-        触摸阈值
-      </button>
-      <button
-        :class="{ primary: media }"
-        @click="
-          media = true;
-          tuning = false;
-        "
-      >
-        素材制作
-      </button>
-    </div>
-    <Media
-      v-show="media"
-      :active="media && visible"
-      :base="text"
-      :download="props.download"
-      @add="addResource"
-    />
-    <div v-if="tuning">
-      <p>按下阈值越低越灵敏。松开值必须低于按下值。默认按下 15%，松开 5%。</p>
-      <p role="status" v-if="connected && !live && noReply">
-        未收到触摸数据，正在自动重试。若 Monitor 正在运行，请暂停高频插件。也可在串口终端发送
-        cn:touch，检查固件是否返回 bk:touch。
-      </p>
-      <p v-if="live && !live[0].perChannel">
-        设备返回全局阈值。若要独立调整三路阈值，请更新固件。
-      </p>
-      <div class="sensors">
-        <div v-for="(label, i) in ['左键', '中键', '右键']" :key="label">
-          <div class="reading" :class="{ pressed: live?.[i].pressed }">
-            <div class="channel">
-              <strong>{{ label }} · GPIO{{ live?.[i].gpio ?? 4 + i }}</strong
-              ><b>{{
-                live
-                  ? live[i].pressed
-                    ? "按下"
-                    : "松开"
-                  : connected
-                    ? pending
-                      ? "传输中"
-                      : noReply
-                      ? "无应答"
-                      : "采样中"
-                    : "离线"
-              }}</b>
-            </div>
-            <div class="channel">
-              <strong class="delta">{{
-                live
-                  ? ((live[i].change ?? 0) > 0 ? "+" : "") + live[i].delta
-                  : "—"
-              }}</strong><small>变化率</small>
-            </div>
-            <div
-              class="meter"
-              :title="'量程 0–' + scale + '%，短线为设备松开值，长线为按下值'"
-            >
-              <div :style="{ width: percent(live?.[i].change ?? null) }"></div>
-              <template v-if="live"
-                ><i :style="{ left: percent(live[i].release) }" /><i
-                  :style="{ left: percent(live[i].press) }"
-              /></template>
-            </div>
-            <div class="stats">
-              <span
-                >原始<strong>{{ live?.[i].raw ?? "—" }}</strong></span
-              ><span
-                >滤波<strong>{{ live?.[i].filtered ?? "—" }}</strong></span
-              ><span
-                >基线<strong>{{ live?.[i].base ?? "—" }}</strong></span
-              >
-            </div>
-            <small>{{
-              live
-                ? "设备按下 " +
-                  live[i].press +
-                  "% · 松开 " +
-                  live[i].release +
-                  "%"
-                : connected
-                  ? pending
-                    ? "配置传输期间暂停采样"
-                    : noReply
-                    ? "正在重试…"
-                    : "等待设备采样…"
-                  : "未连接设备"
-            }}</small>
-          </div>
-          <label v-for="(field, j) in ['按下 %', '松开 %']"
-            >{{ field }}
-            <input
-              type="number"
-              :aria-label="label + field"
-              min="1"
-              max="100"
-              :disabled="!text"
-              v-model.number="pairs[i * 2 + j]"
-              @input="editThresholds"
-            />
-          </label>
+    <div class="rail">
+      <div class="identity">
+        <div class="pet"><i /><i /></div>
+        <div>
+          <strong>PlugPet</strong>
+          <div>ESP32-S3</div>
         </div>
       </div>
-      <p v-if="!text">请先读取设备配置或打开 config.txt。</p>
-      <div class="tools" v-else>
+      <div class="captionTitle">工作区</div>
+      <div class="sections">
         <button
-          :disabled="!live"
+          :class="{ chosen: !media && !tuning }"
           @click="
-            pairs = live!.flatMap((c) => [c.press, c.release]);
-            editThresholds();
+            media = false;
+            tuning = false;
           "
         >
-          填入设备值
+          <MousePointer2 />触摸事件
         </button>
         <button
+          :class="{ chosen: tuning }"
           @click="
-            pairs = defaults();
-            editThresholds();
+            media = false;
+            tuning = true;
           "
         >
-          恢复默认阈值
+          <Activity />触摸阈值
         </button>
-        <button v-if="thresholdError" @click="readThresholds">
-          撤销无效输入
-        </button>
-        <span v-if="cmd">请先在触摸事件中应用或清空待编辑指令。</span>
-      </div>
-    </div>
-    <p v-if="thresholdError" class="warning">{{ thresholdError }}</p>
-    <div class="columns" v-show="!media && !tuning">
-      <div class="events">
         <button
-          v-for="(e, i) in events"
-          :class="{ active: i === index }"
+          :class="{ chosen: media }"
           @click="
-            index = i;
-            reset();
+            media = true;
+            tuning = false;
           "
         >
-          {{ e.label }}<small>{{ cfg.actions(e.key).length }} / 4</small>
+          <Images />素材制作
         </button>
       </div>
-      <div class="editor">
-        <div class="tools">
-          <b>{{ event.label }} · ev:{{ event.id }}</b
-          ><span class="grow"></span
-          ><button :disabled="!connected" @click="run('ev:' + event.id)">
-            <Play />设备测试
-          </button>
-        </div>
-        <p>
-          {{
-            event.id === 12 ? "开机首次加载成功后执行" : info[event.id % 4]
-          }}。设备测试执行卡上的配置。
-        </p>
-        <div
-          class="tools action"
-          v-for="(s, i) in actions"
-          :class="{ active: edit === i }"
-        >
-          <code class="grow" :title="s">{{ s }}</code>
-          <button title="上移" :disabled="!i" @click="change(i, -1)">
-            <ChevronUp /></button
-          ><button
-            title="下移"
-            :disabled="i === actions.length - 1"
-            @click="change(i, 1)"
-          >
-            <ChevronDown />
-          </button>
-          <button
-            title="编辑"
-            @click="
-              edit = i;
-              cmd = s;
-            "
-          >
-            <Pencil />
-          </button>
-          <button title="删除" @click="change(i, 0)"><Trash2 /></button>
-        </div>
-        <p v-if="!actions.length">此事件暂无指令</p>
-        <h4>指令编辑器</h4>
-        <div class="resources">
-          <button
-            v-for="r in cfg.resources"
-            @click="
-              r.kind === 'anim'
-                ? ((anim = r.id), (cmd = 'sa:' + r.id))
-                : (cmd = (r.kind === 'img' ? 'pl:img,' : 'su:') + r.id)
-            "
-          >
-            {{
-              r.kind === "anim"
-                ? "动画"
-                : r.kind === "img"
-                  ? "预载图片"
-                  : "界面"
-            }}
-            {{ r.id }} · {{ r.name }}
-          </button>
-        </div>
-        <div class="tools params">
-          <label>动画<input type="number" v-model.number="anim" /></label>
-          <label>X<input type="number" v-model.number="x" /></label>
-          <label>Y<input type="number" v-model.number="y" /></label>
-          <label>次数<input type="number" v-model.number="loops" /></label>
-          <select v-model="mirror">
-            <option value="">原图</option>
-            <option value="x">水平翻转</option>
-            <option value="y">垂直翻转</option>
-            <option value="xy">双向翻转</option>
-          </select>
-          <label><input type="checkbox" v-model="back" />回报</label>
-          <button @click="build">生成指令</button>
-        </div>
-        <p>坐标 -1 居中，次数 0 循环。可选择资源或手动输入串口指令。</p>
+
+      <div class="captionTitle">配置文件</div>
+      <div class="files">
+        <input hidden ref="input" type="file" accept=".txt" @change="open" />
         <input
-          placeholder="例如 sa:0 或 su:0"
-          v-model="cmd"
-          @keydown.enter.prevent="cmd && text && apply()"
+          hidden
+          ref="folder"
+          type="file"
+          webkitdirectory
+          multiple
+          @change="open"
         />
-        <div class="tools bottom">
-          <button @click="reset">清空</button><span class="grow"></span>
-          <button :disabled="!cmd || !connected" @click="run(cmd)">
-            立即执行
-          </button>
-          <button class="primary" :disabled="!cmd || !text" @click="apply">
-            <Plus />{{ edit === -1 ? "添加到事件" : "更新指令" }}
-          </button>
+        <button @click="folder?.click()"><Folder />打开目录</button>
+        <button @click="input?.click()"><FolderOpen />打开配置</button>
+        <button :disabled="!text || !!thresholdError" @click="download(text)">
+          <Download />保存配置
+        </button>
+        <button :disabled="!text" @click="emit('use', text)">
+          <FileOutput />用于界面导出
+        </button>
+      </div>
+      <div class="device">
+        <i :class="{ online: connected }" />{{
+          connected ? "串口已连接" : "设备未连接"
+        }}
+      </div>
+    </div>
+    <div class="desk">
+      <div class="bar">
+        <strong>{{
+          media ? "素材制作" : tuning ? "触摸阈值" : "触摸事件"
+        }}</strong><span class="grow" />
+        <button @click="emit('connect')">
+          <Usb />{{ connected ? "断开" : "连接设备" }}
+        </button>
+        <button :disabled="!connected" @click="transfer(false)">
+          <ArrowDownToLine />读取设备
+        </button>
+        <button
+          class="primary"
+          :disabled="!connected || !text || !!cmd || !!thresholdError"
+          @click="transfer(true)"
+        >
+          <Upload />写入设备
+        </button>
+        <button
+          aria-label="关闭工作区"
+          title="关闭工作区"
+          @click="emit('close')"
+        >
+          <X />
+        </button>
+      </div>
+      <div class="summaryLine">
+        <b :title="source">{{ source }}</b><span>
+          {{ cfg.resources.filter((r) => r.kind === "anim").length }} 个动画 ·
+          {{ cfg.resources.filter((r) => r.kind === "img").length }} 张图片 ·
+          {{ cfg.resources.filter((r) => r.kind === "ui").length }}
+          个界面 </span
+        ><span v-if="inspection">{{ inspection }}</span>
+      </div>
+      <div class="bodyPane">
+        <Media
+          v-show="media"
+          :active="media && visible"
+          :base="text"
+          :download="props.download"
+          @add="addResource"
+        />
+        <div v-if="tuning">
+          <p>
+            按下阈值越低越灵敏。松开值必须低于按下值。默认按下 15%，松开 5%。
+          </p>
+          <p role="status" v-if="connected && !live && noReply">
+            未收到触摸数据，正在自动重试。若 Monitor
+            正在运行，请暂停高频插件。也可在串口终端发送
+            cn:touch，检查固件是否返回 bk:touch。
+          </p>
+          <p v-if="live && !live[0].perChannel">
+            设备返回全局阈值。若要独立调整三路阈值，请更新固件。
+          </p>
+          <div class="sensors">
+            <div v-for="(label, i) in ['左键', '中键', '右键']" :key="label">
+              <div class="reading" :class="{ pressed: live?.[i].pressed }">
+                <div class="channel">
+                  <strong
+                    >{{ label }} · GPIO{{ live?.[i].gpio ?? 4 + i }}</strong
+                  ><b>{{
+                    live
+                      ? live[i].pressed
+                        ? "按下"
+                        : "松开"
+                      : connected
+                        ? pending
+                          ? "传输中"
+                          : noReply
+                            ? "无应答"
+                            : "采样中"
+                        : "离线"
+                  }}</b>
+                </div>
+                <div class="channel">
+                  <strong class="delta">{{
+                    live
+                      ? ((live[i].change ?? 0) > 0 ? "+" : "") + live[i].delta
+                      : "—"
+                  }}</strong><small>变化率</small>
+                </div>
+                <div
+                  class="meter"
+                  :title="
+                    '量程 0–' + scale + '%，短线为设备松开值，长线为按下值'
+                  "
+                >
+                  <div
+                    :style="{ width: percent(live?.[i].change ?? null) }"
+                  ></div>
+                  <template v-if="live"
+                    ><i :style="{ left: percent(live[i].release) }" /><i
+                      :style="{ left: percent(live[i].press) }"
+                  /></template>
+                </div>
+                <div class="stats">
+                  <span
+                    >原始<strong>{{ live?.[i].raw ?? "—" }}</strong></span
+                  ><span
+                    >滤波<strong>{{ live?.[i].filtered ?? "—" }}</strong></span
+                  ><span
+                    >基线<strong>{{ live?.[i].base ?? "—" }}</strong></span
+                  >
+                </div>
+                <small>{{
+                  live
+                    ? "设备按下 " +
+                      live[i].press +
+                      "% · 松开 " +
+                      live[i].release +
+                      "%"
+                    : connected
+                      ? pending
+                        ? "配置传输期间暂停采样"
+                        : noReply
+                          ? "正在重试…"
+                          : "等待设备采样…"
+                      : "未连接设备"
+                }}</small>
+              </div>
+              <label v-for="(field, j) in ['按下 %', '松开 %']"
+                >{{ field }}
+                <input
+                  type="number"
+                  :aria-label="label + field"
+                  min="1"
+                  max="100"
+                  :disabled="!text"
+                  v-model.number="pairs[i * 2 + j]"
+                  @input="editThresholds"
+                />
+              </label>
+            </div>
+          </div>
+          <p v-if="!text">请先读取设备配置或打开 config.txt。</p>
+          <div class="tools" v-else>
+            <button
+              :disabled="!live"
+              @click="
+                pairs = live!.flatMap((c) => [c.press, c.release]);
+                editThresholds();
+              "
+            >
+              填入设备值
+            </button>
+            <button
+              @click="
+                pairs = defaults();
+                editThresholds();
+              "
+            >
+              恢复默认阈值
+            </button>
+            <button v-if="thresholdError" @click="readThresholds">
+              撤销无效输入
+            </button>
+            <span v-if="cmd">请先在触摸事件中应用或清空待编辑指令。</span>
+          </div>
+        </div>
+        <p v-if="thresholdError" class="warning">{{ thresholdError }}</p>
+        <div class="columns" v-show="!media && !tuning">
+          <div class="events">
+            <h4>选择事件</h4>
+            <button
+              v-for="(e, i) in events"
+              :class="{ active: i === index }"
+              @click="
+                index = i;
+                reset();
+              "
+            >
+              {{ e.label }}<small>{{ cfg.actions(e.key).length }} / 4</small>
+            </button>
+          </div>
+          <div class="editor">
+            <div class="tools">
+              <b>{{ event.label }} · ev:{{ event.id }}</b
+              ><span class="grow"></span
+              ><button :disabled="!connected" @click="run('ev:' + event.id)">
+                <Play />设备测试
+              </button>
+            </div>
+            <p>
+              {{
+                event.id === 12 ? "开机首次加载成功后执行" : info[event.id % 4]
+              }}。设备测试执行卡上的配置。
+            </p>
+            <div
+              class="tools action"
+              v-for="(s, i) in actions"
+              :class="{ active: edit === i }"
+            >
+              <code class="grow" :title="s">{{ s }}</code>
+              <button title="上移" :disabled="!i" @click="change(i, -1)">
+                <ChevronUp /></button
+              ><button
+                title="下移"
+                :disabled="i === actions.length - 1"
+                @click="change(i, 1)"
+              >
+                <ChevronDown />
+              </button>
+              <button
+                title="编辑"
+                @click="
+                  edit = i;
+                  cmd = s;
+                "
+              >
+                <Pencil />
+              </button>
+              <button title="删除" @click="change(i, 0)"><Trash2 /></button>
+            </div>
+            <div class="empty" v-if="!actions.length">
+              {{
+                text
+                  ? "此事件暂无指令，请在下方添加。"
+                  : "读取设备或打开配置后，即可编辑事件。"
+              }}
+            </div>
+            <h4>指令编辑器</h4>
+            <div class="resources">
+              <button
+                v-for="r in cfg.resources"
+                @click="
+                  r.kind === 'anim'
+                    ? ((anim = r.id), (cmd = 'sa:' + r.id))
+                    : (cmd = (r.kind === 'img' ? 'pl:img,' : 'su:') + r.id)
+                "
+              >
+                {{
+                  r.kind === "anim"
+                    ? "动画"
+                    : r.kind === "img"
+                      ? "预载图片"
+                      : "界面"
+                }}
+                {{ r.id }} · {{ r.name }}
+              </button>
+            </div>
+            <div class="tools params">
+              <label>动画<input type="number" v-model.number="anim" /></label>
+              <label>X<input type="number" v-model.number="x" /></label>
+              <label>Y<input type="number" v-model.number="y" /></label>
+              <label>次数<input type="number" v-model.number="loops" /></label>
+              <select v-model="mirror">
+                <option value="">原图</option>
+                <option value="x">水平翻转</option>
+                <option value="y">垂直翻转</option>
+                <option value="xy">双向翻转</option>
+              </select>
+              <label><input type="checkbox" v-model="back" />回报</label>
+              <button @click="build">生成指令</button>
+            </div>
+            <p>坐标 -1 居中，次数 0 循环。可选择资源或手动输入串口指令。</p>
+            <input
+              placeholder="例如 sa:0 或 su:0"
+              v-model="cmd"
+              @keydown.enter.prevent="cmd && text && apply()"
+            />
+            <div class="tools bottom">
+              <button @click="reset">清空</button><span class="grow"></span>
+              <button :disabled="!cmd || !connected" @click="run(cmd)">
+                立即执行
+              </button>
+              <button class="primary" :disabled="!cmd || !text" @click="apply">
+                <Plus />{{ edit === -1 ? "添加到事件" : "更新指令" }}
+              </button>
+            </div>
+          </div>
         </div>
       </div>
+      <div class="feedback" role="status">{{ status }}</div>
     </div>
   </fieldset>
-  <p class="status" role="status">{{ status }}</p>
 </template>
 <style scoped>
 .reading {
@@ -727,15 +791,7 @@ async function transfer(write: boolean) {
   align-items: stretch;
   gap: 18px;
 }
-.meta,
-.status {
-  background: #f4f2fe;
-  border-radius: 8px;
-  color: #5947af;
-  padding: 10px 14px;
-  margin: 12px 0;
-  font-size: 13px;
-}
+
 .events {
   width: 155px;
   border-right: 1px solid var(--line);
@@ -791,5 +847,325 @@ h4 {
 }
 .work {
   min-width: 0;
+}
+:global(.studio.modal) {
+  padding: 0;
+  width: min(1440px, 96vw);
+  height: min(920px, 94dvh);
+  overflow: hidden;
+  border: 1px solid var(--line);
+}
+.studio .work {
+  height: 100%;
+  display: grid;
+  grid-template-columns: clamp(190px, 17vw, 238px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  --surface: #fff;
+  --bg: #f5f6fa;
+  --sub: #666a80;
+  --soft: color-mix(in srgb, var(--accent) 13%, transparent);
+  background: var(--bg);
+}
+.dark .studio .work {
+  --surface: #20222c;
+  --bg: #15171f;
+  --sub: #afb3c6;
+}
+.rail,
+.bar,
+.feedback,
+.events,
+.editor,
+.sensors > div {
+  background: var(--surface);
+}
+.rail {
+  display: flex;
+  flex-direction: column;
+  padding: 24px 14px 14px;
+  border-right: 1px solid var(--line);
+  overflow: auto;
+}
+.identity,
+.device,
+.bar,
+.summaryLine {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.identity {
+  padding: 0 8px;
+  color: var(--sub);
+  font-size: 12px;
+}
+.identity strong {
+  display: block;
+  font-size: 19px;
+  color: var(--accent);
+  margin-bottom: 3px;
+}
+.pet {
+  background: #7451df;
+  border-radius: 15px;
+  width: 50px;
+  height: 46px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  position: relative;
+}
+.pet:before {
+  content: "";
+  position: absolute;
+  inset: 9px 5px;
+  background: #262440;
+  border: 2px solid white;
+  border-radius: 12px;
+}
+.pet i {
+  z-index: 1;
+  width: 4px;
+  height: 10px;
+  border-radius: 4px;
+  background: #75f4cf;
+}
+.captionTitle {
+  padding: 26px 14px 10px;
+  font-size: 12px;
+  color: var(--sub);
+  letter-spacing: 1px;
+}
+.sections,
+.files {
+  display: grid;
+  gap: 4px;
+}
+.rail button {
+  width: 100%;
+  justify-content: flex-start;
+  height: 42px;
+  padding: 0 14px;
+  gap: 12px;
+}
+.rail .chosen {
+  color: var(--accent);
+  background: var(--soft);
+  font-weight: 700;
+}
+.device {
+  margin-top: auto;
+  padding: 20px 12px 6px;
+  color: var(--sub);
+  font-size: 13px;
+}
+.device i {
+  height: 8px;
+  width: 8px;
+  background: #9498a9;
+  border-radius: 50%;
+}
+.device .online {
+  background: #16bd89;
+}
+.desk {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.bar {
+  padding: 16px 22px;
+  border-bottom: 1px solid var(--line);
+  gap: 6px;
+}
+.bar strong {
+  font-size: 21px;
+}
+.bar button:last-child {
+  margin-left: 6px;
+}
+.bodyPane {
+  overflow: auto;
+  padding: 0 clamp(16px, 2vw, 32px) 24px;
+  flex: 1;
+  scrollbar-width: thin;
+}
+.work .summaryLine {
+  margin: 0;
+  padding: 16px clamp(16px, 2vw, 32px);
+  font-size: 13px;
+  max-height: 90px;
+  overflow: auto;
+  background: none;
+  color: var(--sub);
+  flex-wrap: wrap;
+  gap: 8px 18px;
+}
+.summaryLine b {
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--accent);
+}
+.summaryLine span {
+  overflow-wrap: anywhere;
+}
+.feedback {
+  border-top: 1px solid var(--line);
+  padding: 14px 24px;
+  color: var(--sub);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  max-height: 95px;
+  overflow: auto;
+}
+.events,
+.editor,
+.sensors > div {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+.events {
+  width: clamp(158px, 15vw, 210px);
+  padding: 12px;
+}
+.events h4 {
+  margin: 6px 10px 12px;
+}
+.events button {
+  padding: 8px 10px;
+  height: 34px;
+}
+.events button:nth-of-type(4n + 2) {
+  margin-top: 8px;
+}
+.events button.active {
+  background: var(--soft);
+  color: var(--accent);
+  font-weight: bold;
+}
+.editor {
+  padding: clamp(16px, 2vw, 28px);
+}
+.editor b {
+  font-size: 18px;
+}
+.editor p,
+.bodyPane > div > p {
+  color: var(--sub);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.empty {
+  margin: 20px 0;
+  border-radius: 10px;
+  border: 1px dashed var(--line);
+  color: var(--sub);
+  padding: 24px 12px;
+  text-align: center;
+  background: var(--bg);
+  font-size: 13px;
+}
+.editor h4 {
+  margin: 24px 0 12px;
+  font-size: 16px;
+}
+.params {
+  gap: 6px 14px;
+  margin: 14px 0;
+}
+.params label {
+  margin: 0;
+}
+.bottom {
+  margin-top: 20px;
+}
+.sensors {
+  gap: 16px;
+}
+.sensors > div {
+  padding: clamp(14px, 1.6vw, 26px);
+}
+.reading {
+  padding-bottom: 20px;
+  margin-bottom: 20px;
+}
+.delta {
+  font-size: 32px;
+  margin: 18px 0;
+}
+.stats {
+  margin: 22px 0;
+}
+.stats strong {
+  font-size: 16px;
+}
+@media (max-width: 1120px) {
+  .work .columns {
+    gap: 10px;
+  }
+  .events {
+    padding: 8px;
+    width: 142px;
+  }
+  .events button {
+    padding: 6px;
+  }
+  .sensors {
+    gap: 8px;
+  }
+  .bar {
+    padding: 12px;
+  }
+  .bar button {
+    padding: 8px;
+  }
+  .bodyPane {
+    padding-inline: 12px;
+  }
+  .stats strong {
+    font-size: 13px;
+  }
+}
+
+@media (max-height: 800px) {
+  .events button {
+    height: 29px;
+  }
+  .events button:nth-of-type(4n + 2) {
+    margin-top: 4px;
+  }
+  .events h4 {
+    margin: 2px 8px 8px;
+  }
+  .work .summaryLine {
+    padding-block: 10px;
+  }
+  .feedback {
+    padding-block: 10px;
+  }
+  .bodyPane {
+    padding-bottom: 12px;
+  }
+}
+@media (max-height: 700px) {
+  .events button {
+    height: 27px;
+  }
+}
+.resources button {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.resources button:hover,
+.params button:hover {
+  color: var(--accent);
+}
+.params button {
+  background: var(--soft);
+  color: var(--accent);
 }
 </style>
