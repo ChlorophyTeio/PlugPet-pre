@@ -75,14 +75,6 @@ header {
   margin-right: 32px;
   letter-spacing: -0.6px;
 }
-.brand svg {
-  width: 34px;
-  height: 34px;
-  color: white;
-  background: var(--accent);
-  border-radius: 10px;
-  padding: 5px;
-}
 .primary {
   background: var(--accent);
   color: white;
@@ -732,7 +724,6 @@ form {
 .dark :is(header, aside, nav, footer, .modal, .context, .exit, .toast) {
   background: #192126;
 }
-.dark .brand svg,
 .dark .primary {
   background: var(--primary-fill);
   color: white;

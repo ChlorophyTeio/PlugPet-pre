@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import appIcon from "../../PC_Assistant/app/plugpet.ico?inline";
 import { ref, computed, watch, nextTick, onUnmounted } from "vue";
 import {
   Grid2X2,
@@ -12,7 +13,6 @@ import {
   Image as Picture,
   Gauge,
   ChartLine,
-  Bot,
   Layers,
   Square,
   Type,
@@ -1496,7 +1496,9 @@ async function connect(com = "") {
 </script>
 <template>
   <header>
-    <b class="brand"><Bot /> PlugPet</b>
+    <b class="brand"
+      ><img :src="appIcon" width="34" height="34" alt="" /> PlugPet</b
+    >
     <button title="空白工程" aria-label="空白工程" @click="newProject">
       <FilePlus2 />
     </button>

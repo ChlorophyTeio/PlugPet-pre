@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import appIcon from "../../PC_Assistant/app/plugpet.ico?inline";
 import { ref, computed } from "vue";
 import Media from "./Media.vue";
 const media = ref(false);
@@ -354,7 +355,7 @@ async function transfer(write: boolean) {
   <fieldset :disabled="pending" class="work">
     <div class="rail">
       <div class="identity">
-        <div class="pet"><i /><i /></div>
+        <img :src="appIcon" width="48" height="48" alt="" />
         <div>
           <strong>PlugPet</strong>
           <div>ESP32-S3</div>
@@ -904,32 +905,6 @@ h4 {
   font-size: 19px;
   color: var(--accent);
   margin-bottom: 3px;
-}
-.pet {
-  background: var(--primary-fill);
-  border-radius: 15px;
-  width: 50px;
-  height: 46px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  position: relative;
-}
-.pet:before {
-  content: "";
-  position: absolute;
-  inset: 9px 5px;
-  background: #122935;
-  border: 2px solid white;
-  border-radius: 12px;
-}
-.pet i {
-  z-index: 1;
-  width: 4px;
-  height: 10px;
-  border-radius: 4px;
-  background: #75f4cf;
 }
 .captionTitle {
   padding: 26px 14px 10px;
