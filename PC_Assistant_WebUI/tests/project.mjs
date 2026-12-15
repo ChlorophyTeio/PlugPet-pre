@@ -83,3 +83,36 @@ test("拒绝超出固件限制的工程", () => {
     compile({ ...example(), layers: Array(25).fill(make("rect")) }),
   );
 });
+
+test("按键绑定跨工程和 TXT 往返，拒绝非法事件及命令", () => {
+  const p = example();
+  p.layers = [
+    make("button", { bind: "1,sa:15" }),
+    make("rect", { bind: "4,toggle" }),
+    make("label", { bind: "9,su:7" }),
+    make("arc", { bind: "8,sa:stop" }),
+  ];
+  const raw = compile(JSON.parse(JSON.stringify(p)));
+  assert.equal(compile(importUI(raw, "绑定")), raw);
+  assert.throws(() =>
+    importUI(
+      raw.replace("bind=4,toggle", "bind=4,toggle\nbind=0,toggle"),
+      "重复",
+    ),
+  );
+  for (const bad of [
+    "1,sa:16",
+    "9,su:8",
+    "2,toggle",
+    "5,cfg:end",
+    "1,ev:1",
+    "1,sa:1\n",
+    "0,sa:stop;sr",
+  ]) {
+    p.layers[0].bind = bad;
+    assert.throws(() => compile(p));
+  }
+  p.layers[0].bind = "5,sa:0";
+  p.layers[0].hidden = true;
+  assert(!compile(p).includes("bind=5,sa:0"));
+});

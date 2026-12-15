@@ -286,7 +286,35 @@ typedef enum {
     UI_PART_BUTTON,
 } ui_part_kind_t;
 
+/* Component bindings use the same U/D ids as the capacitive keys. Never
+ * interpret arbitrary text from a UI description as a serial command. */
+enum { UI_BIND_NONE, UI_BIND_TOGGLE, UI_BIND_PLAY, UI_BIND_STOP, UI_BIND_SHOW };
 typedef struct {
+    uint8_t event, action, target;
+} ui_binding_t;
+
+static ui_binding_t ui_binding_parse(const char *val)
+{
+    ui_binding_t bind = {0};
+    if (!val[0] || !strchr("014589", val[0]) || val[1] != ',') return bind;
+    bind.event = val[0] - '0';
+    val += 2;
+    if (!strcmp(val, "toggle")) bind.action = UI_BIND_TOGGLE;
+    else if (!strcmp(val, "sa:stop")) bind.action = UI_BIND_STOP;
+    else if (!strncmp(val, "sa:", 3) || !strncmp(val, "su:", 3)) {
+        bool play = val[1] == 'a';
+        const char *num = val + 3;
+        if (!*num || strlen(num) > 2 || strspn(num, "0123456789") != strlen(num)) return bind;
+        int target = atoi(num);
+        if (target >= (play ? SYS_MAX_ANIMS : SYS_MAX_UIS)) return bind;
+        bind.target = target;
+        bind.action = play ? UI_BIND_PLAY : UI_BIND_SHOW;
+    }
+    return bind;
+}
+
+typedef struct {
+    ui_binding_t binding;
     ui_part_kind_t kind;
     lv_obj_t *obj;              /* 控件本身（image 的像素缓冲另存） */
     bool rtc;                   /* label：按 strftime 每秒刷新 */
@@ -1413,6 +1441,7 @@ typedef struct {
     lv_point_t points[SYS_UI_MAX_POINTS];
     int point_count;
     bool hidden;
+    ui_binding_t binding;
 } ui_section_t;
 
 static bool ui_parse_color(const char *s, uint32_t *out)
@@ -1514,7 +1543,9 @@ static void ui_section_set(ui_section_t *s, const char *key, const char *val)
     long v;
     uint32_t c;
 
-    if (ascii_ieq(key, "x")) {
+    if (ascii_ieq(key, "bind")) {
+        s->binding = ui_binding_parse(val);
+    } else if (ascii_ieq(key, "x")) {
         if (parse_long(val, &v)) { s->x = (int)v; s->has_x = true; }
     } else if (ascii_ieq(key, "y")) {
         if (parse_long(val, &v)) { s->y = (int)v; s->has_y = true; }
@@ -1834,6 +1865,7 @@ static void ui_section_finalize(ui_cfg_t *u, const ui_section_t *s, lv_obj_t *pa
         lv_obj_set_style_opa(o, (lv_opa_t)s->opa, 0);
     }
     part->obj = o;
+    part->binding = s->binding;
     u->part_count++;
 }
 
@@ -6443,6 +6475,40 @@ static void event_fire_o(int btn)
 }
 
 /* 渲染任务里处理一个触摸/事件状态（U/D 由触摸或 ev: 触发） */
+/* Called on the render task. A toggled-off component keeps its key so it
+ * can be shown again. Only the visible page receives input. */
+static void ui_binding_fire(int ev_id)
+{
+    for (int i = 0; i < SYS_MAX_UIS; i++) {
+        ui_cfg_t *u = &s_cfg.uis[i];
+        if (!u->from_file || !u->obj || lv_obj_has_flag(u->obj, LV_OBJ_FLAG_HIDDEN))
+            continue;
+        bool changed = false;
+        for (int j = 0; j < u->part_count; j++) {
+            ui_part_t *part = &u->parts[j];
+            ui_binding_t b = part->binding;
+            if (!part->obj || !b.action || b.event != ev_id) continue;
+            if (b.action == UI_BIND_TOGGLE) {
+                changed = true;
+                if (lv_obj_has_flag(part->obj, LV_OBJ_FLAG_HIDDEN))
+                    lv_obj_clear_flag(part->obj, LV_OBJ_FLAG_HIDDEN);
+                else
+                    lv_obj_add_flag(part->obj, LV_OBJ_FLAG_HIDDEN);
+            } else {
+                /* Web canvases are opaque and normally sit above the animation. */
+                if (b.action == UI_BIND_PLAY && s_cfg.anims[b.target].valid)
+                    ui_show_index(i, true, 0);
+                char cmd[16] = "sa:stop";
+                if (b.action == UI_BIND_PLAY || b.action == UI_BIND_SHOW)
+                    snprintf(cmd, sizeof(cmd), "%s:%u",
+                             b.action == UI_BIND_PLAY ? "sa" : "su", (unsigned)b.target);
+                handle_line(cmd);
+            }
+        }
+        if (changed) ui_refresh();
+    }
+}
+
 static void event_apply(int ev_id)
 {
     if (ev_id < 0 || ev_id >= EVT_COUNT) {
@@ -6454,6 +6520,7 @@ static void event_apply(int ev_id)
     }
     int btn = ev_id / 4;
     int kind = ev_id % 4;
+    if (kind <= 1 && s_cfg.loaded) ui_binding_fire(ev_id);
     if (btn < 0 || btn >= EVT_BTN_COUNT) {
         return;
     }

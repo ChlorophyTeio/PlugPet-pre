@@ -8,7 +8,15 @@ export const kinds = [
   "line",
 ] as const;
 export type Kind = (typeof kinds)[number];
+export function validBinding(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    /^[014589],(?:toggle|sa:(?:stop|[0-9]|1[0-5])|su:[0-7])$/.test(value) &&
+    !/[\r\n]/.test(value)
+  );
+}
 export type Layer = {
+  bind?: string;
   name: string;
   kind: Kind;
   x: number;
@@ -142,6 +150,7 @@ export function validate(p: Project) {
     )
       throw Error("线宽必须大于零且不能超过图层尺寸");
     if (
+      (a.bind !== undefined && !validBinding(a.bind)) ||
       !kinds.includes(a.kind) ||
       typeof a.name !== "string" ||
       typeof a.hidden !== "boolean" ||
@@ -213,6 +222,7 @@ export function compile(p: Project) {
         max: 100,
         value: a.value,
       });
+    if (a.bind) fields.bind = a.bind;
     blocks.push(
       "[" +
         a.kind +
@@ -256,6 +266,11 @@ export function importUI(text: string, name: string): Project {
     const invalid = () =>
       Error(`第 ${i + 1} 行属性不支持或格式错误：${line.slice(0, 60)}`);
     if (sep < 1) throw invalid();
+    if (key === "bind") {
+      if (!layer || layer.bind || !validBinding(value)) throw invalid();
+      layer.bind = value;
+      continue;
+    }
     if (key === "bg" || key === "color" || key === "ind") {
       if (!/^#?[0-9a-f]{6}$/i.test(value)) throw invalid();
       const color = "#" + value.replace(/^#/, "");

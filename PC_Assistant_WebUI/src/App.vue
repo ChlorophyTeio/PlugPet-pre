@@ -766,6 +766,63 @@ function startPan(e: PointerEvent) {
     panning.value = false;
   };
 }
+import { events as deviceEvents } from "./workspace";
+const triggers = deviceEvents.filter((e) => e.id < 12 && e.id % 4 < 2);
+const triggerName = (id: string) =>
+  triggers.find((e) => String(e.id) === id)?.label;
+const boundKey = computed(() => a.value?.bind?.split(",")[0] ?? "");
+const boundCommand = computed(() => a.value?.bind?.split(",")[1] ?? "toggle");
+const boundKind = computed(() =>
+  ["toggle", "sa:stop"].includes(boundCommand.value)
+    ? boundCommand.value
+    : boundCommand.value.slice(0, 2),
+);
+function setBinding(field: "trigger" | "action" | "target", event: Event) {
+  const layer = a.value;
+  if (!layer || layer.locked) return;
+  const value = (event.target as HTMLSelectElement).value;
+  remember();
+  if (field === "trigger") {
+    if (value === "") delete layer.bind;
+    else layer.bind = value + "," + boundCommand.value;
+  } else if (field === "action")
+    layer.bind =
+      boundKey.value +
+      "," +
+      (value === "sa" || value === "su" ? value + ":0" : value);
+  else layer.bind = boundKey.value + "," + boundKind.value + ":" + value;
+}
+const simulation = ref(""),
+  invisible = ref(new Set<number>());
+const activeTriggers = computed(() =>
+  triggers.filter((e) =>
+    p.value.layers.some((l) => !l.hidden && l.bind?.startsWith(e.id + ",")),
+  ),
+);
+function simulate(id: string) {
+  const results: string[] = [];
+  p.value.layers.forEach((l, i) => {
+    if (l.hidden || !l.bind?.startsWith(id + ",")) return;
+    const action = l.bind.split(",")[1];
+    if (action === "toggle") {
+      if (!invisible.value.delete(i)) invisible.value.add(i);
+      results.push(l.name + (invisible.value.has(i) ? "隐藏" : "显示"));
+    } else results.push(l.name + " → " + action);
+  });
+  simulation.value = results.join(" · ");
+}
+const otherBindings = computed(() =>
+  p.value.layers
+    .filter(
+      (l) =>
+        l !== a.value && !l.hidden && l.bind?.startsWith(boundKey.value + ","),
+    )
+    .map((l) => l.name)
+    .join("、"),
+);
+function previewBinding() {
+  panel.value = "界面预览";
+}
 const previewScale = ref(1);
 const displayScale = computed(() =>
   panel.value === "界面预览" ? previewScale.value : zoom.value,
@@ -773,11 +830,18 @@ const displayScale = computed(() =>
 function fitPreview() {
   previewScale.value = Math.max(
     0.5,
-    Math.floor(Math.min(innerWidth - 80, innerHeight - 112) / 2.4) / 100,
+    Math.floor(
+      Math.min(
+        innerWidth - 80,
+        innerHeight - (activeTriggers.value.length ? 220 : 112),
+      ) / 2.4,
+    ) / 100,
   );
 }
 window.addEventListener("resize", fitPreview);
 watch(panel, () => {
+  invisible.value.clear();
+  simulation.value = "";
   if (panel.value === "界面预览") fitPreview();
   hand.value = false;
 });
@@ -1590,7 +1654,11 @@ async function connect(com = "") {
             class="grow"
             :title="item.name"
             :class="{ muted: item.hidden }"
-            >{{ item.name }}</span
+            >{{ item.name }}</span><small
+            v-if="item.bind"
+            class="keyTag"
+            :title="item.bind"
+            >{{ triggerName(item.bind.split(",")[0]) }}</small
           >
           <button
             @click.stop="
@@ -1730,10 +1798,13 @@ async function connect(com = "") {
             <div
               v-for="(l, i) in p.layers"
               :key="i"
-              v-show="!l.hidden"
+              v-show="!l.hidden && !invisible.has(i)"
+              @click="
+                panel === '界面预览' && l.bind && simulate(l.bind.split(',')[0])
+              "
               class="layer"
               @contextmenu.stop="context($event, i)"
-              :class="{ locked: l.locked }"
+              :class="{ locked: l.locked, interactive: !!l.bind }"
               :style="{
                 left: l.x + 'px',
                 top: l.y + 'px',
@@ -1849,6 +1920,19 @@ async function connect(com = "") {
           </template>
         </div>
         <div v-if="gesture" class="readout">{{ gesture }}</div>
+        <div
+          class="triggerPreview"
+          v-if="panel === '界面预览' && activeTriggers.length"
+        >
+          <div>
+            <button v-for="e in activeTriggers" @click="simulate(String(e.id))">
+              {{ e.label }}
+            </button>
+          </div>
+          <span role="status">{{
+            simulation || "点击绑定组件或按键模拟 · 不发送到设备"
+          }}</span>
+        </div>
         <button v-if="panel === '界面预览'" class="exit" @click="panel = ''">
           <X />退出预览
         </button>
@@ -1923,6 +2007,62 @@ async function connect(com = "") {
           </div>
         </section>
         <fieldset :disabled="a.locked">
+          <section class="binding">
+            <h3>事件绑定</h3>
+            <label
+              >触发按键<select
+                aria-label="触发按键"
+                :value="boundKey"
+                @change="setBinding('trigger', $event)"
+              >
+                <option value="">不绑定</option>
+                <option v-for="event in triggers" :value="String(event.id)">
+                  {{ event.label }}
+                </option>
+              </select></label
+            >
+            <template v-if="a.bind">
+              <label
+                >执行动作<select
+                  aria-label="执行动作"
+                  :value="boundKind"
+                  @change="setBinding('action', $event)"
+                >
+                  <option value="toggle">切换自身显隐</option>
+                  <option value="sa">播放动画</option>
+                  <option value="sa:stop">停止动画</option>
+                  <option value="su">跳转界面</option>
+                </select></label
+              >
+              <label v-if="boundKind === 'sa' || boundKind === 'su'"
+                >{{ boundKind === "sa" ? "动画" : "界面" }}编号<select
+                  aria-label="目标编号"
+                  :value="boundCommand.split(':')[1]"
+                  @change="setBinding('target', $event)"
+                >
+                  <option
+                    v-for="n in boundKind === 'sa' ? 16 : 8"
+                    :value="String(n - 1)"
+                  >
+                    {{ n - 1 }}
+                  </option>
+                </select></label
+              >
+              <p v-if="a.hidden">隐藏图层不会导出，绑定也不会生效。</p>
+              <p v-else>界面显示时响应电容键。全局触摸事件仍会执行。</p>
+              <p v-if="otherBindings && !a.hidden">
+                同键触发：{{ otherBindings }}
+              </p>
+              <p v-if="boundKind === 'sa'">动画会显示在当前界面上方。</p>
+              <button
+                class="outline"
+                :disabled="a.hidden"
+                @click="previewBinding"
+              >
+                模拟按键
+              </button>
+            </template>
+          </section>
           <section>
             <h3>位置与尺寸</h3>
             <div class="alignTools" role="group" aria-label="相对画布对齐">

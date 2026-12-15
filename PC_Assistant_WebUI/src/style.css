@@ -923,3 +923,59 @@ footer {
 .modal .increment .actions button.primary:hover {
   background: #795aec;
 }
+
+.binding select {
+  min-width: 0;
+  flex: 1;
+}
+.binding p {
+  font-size: 12px;
+  line-height: 1.55;
+  margin: 8px 0;
+}
+.binding button {
+  width: 100%;
+  font-size: 13px;
+}
+.keyTag {
+  font-size: 11px;
+  padding: 2px 4px;
+  color: var(--accent);
+  flex: none;
+}
+.preview .layer.interactive {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.preview .layer.interactive:hover {
+  outline: 1px dashed #956aff;
+}
+.triggerPreview {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 90vw;
+  width: max-content;
+  text-align: center;
+  padding: 8px 14px;
+  color: #eceaf9;
+  background: #242432;
+  border: 1px solid #47465d;
+  border-radius: 14px;
+  font-size: 13px;
+}
+.triggerPreview button {
+  background: #3b3851;
+  margin: 2px 4px;
+}
+.triggerPreview button:hover {
+  background: #6848dc;
+}
+.triggerPreview span {
+  display: block;
+  margin: 5px auto 0;
+  max-width: 70vw;
+  max-height: 38px;
+  overflow: auto;
+}
