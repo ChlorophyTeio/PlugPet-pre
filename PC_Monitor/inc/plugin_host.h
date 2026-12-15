@@ -15,7 +15,7 @@ struct PluginKeyInput {
     bool caps;
 };
 
-// 读取 main.exe 同目录的 config.json（M/R + bindings），加载插件并启动
+// 读取 PC_Monitor.exe 同目录的 config.json（M/R + bindings），加载插件并启动
 // 低频服务线程（插件 tick + 配置监视）。config_path_utf8 传 nullptr 用默认路径。
 // 返回是否有插件被成功加载。
 bool plugin_host_start(const char *config_path_utf8);

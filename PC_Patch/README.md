@@ -101,7 +101,7 @@ PC_Patch/
 
 - `cooldown_ms` 是**每个 M 插件**的冷却，命中后按赢家的值进入冷却；
 - `min_probability` 低于此值不切换；
-- `dll` 相对 `main.exe`；`enabled:false` 不加载；
+- `dll` 相对 `PC_Monitor.exe`；`enabled:false` 不加载；
 - `always` 中的 R 启动即启用；修改 `config.json` 2 秒内热重载；
 - 旧格式 `"plugins": [...]` 仍兼容。
 
@@ -117,7 +117,7 @@ R_patch/coin_rain/{coin_rain.dll, coin_rain_config.json}
 ```
 
 宿主优先读取 **DLL 同目录**的 `<name>_config.json`，找不到再读
-`main.exe` 同目录（兼容旧结构）。
+`PC_Monitor.exe` 同目录（兼容旧结构）。
 
 - 文件存在时**覆盖** config.json 里的内联 `config`；
 - 文件修改后 2 秒内调用插件的 `reconfigure()`，无需重启；
@@ -178,7 +178,7 @@ cmake --build build/plugpet-plugins
   `always` 绑定启用 R。箭头上的延时、等待串口回复等自定义步骤可用节点的
   `>` 做实时测试。
 - 修改插件或独立配置后，可直接重测。更新端口或版本显示时点「重新读取」。
-  如果 `main.exe` 仍在运行，先关闭该宿主以释放它持有的 DLL。
+  如果 `PC_Monitor.exe` 仍在运行，先关闭该宿主以释放它持有的 DLL。
 - Win32 126 且插件 DLL 存在时，检查同目录的运行库。使用 MinGW C++ 时常见
   依赖包括 `libgcc_s_seh-1.dll`、`libstdc++-6.dll` 和
   `libwinpthread-1.dll`，应由构建插件时使用的工具链提供。Win32 193
@@ -188,7 +188,7 @@ cmake --build build/plugpet-plugins
 
 ```bat
 cd release\PC_Monitor
-main.exe --plugin-selftest
+PC_Monitor.exe --plugin-selftest
 ```
 
 流程：3 个按键 → 分析出 typing → 启用 letter_rain → 冷却后无 typing 停用 →

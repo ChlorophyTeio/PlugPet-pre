@@ -1,7 +1,7 @@
 /*
  * plugin_host.cpp — PC_Monitor 的插件宿主（M/R 双类 + 并行分析 + 冷却切换）
  *
- * 配置：main.exe 同目录 config.json
+ * 配置：PC_Monitor.exe 同目录 config.json
  *   analysis_interval_ms : M 分析周期（默认 5000）
  *   min_probability      : 低于该概率不切换（默认 50）
  *   monitors[]           : M 插件；entry.cooldown_ms 为赢家冷却（默认 10000）
@@ -503,7 +503,7 @@ bool resolve_plugin_cfg_path(const wchar_t *dll_path, const char *name,
         }
     }
 
-    /* 兼容旧结构：main.exe 同目录 <name>_config.json */
+    /* 兼容旧结构：PC_Monitor.exe 同目录 <name>_config.json */
     wchar_t exe[MAX_PATH];
     if (get_exe_dir(exe, MAX_PATH)) {
         wchar_t alt[MAX_PATH];

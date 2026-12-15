@@ -46,7 +46,7 @@ call :plugins publish
 if not "%ERRORLEVEL%"=="0" goto fail
 
 set "STEP=Publish PC_Monitor"
-call :copy_file "%ROOT%\PC_Monitor\main.exe" "%MON%\main.exe"
+call :copy_file "%ROOT%\PC_Monitor\PC_Monitor.exe" "%MON%\PC_Monitor.exe"
 if not "%ERRORLEVEL%"=="0" goto fail
 call :seed "%ROOT%\release\PC_Monitor\config.json" "%MON%\config.json"
 if not "%ERRORLEVEL%"=="0" goto fail

@@ -1,12 +1,14 @@
 # PC_Monitor — 测试发布版
 
-同时更新 `PC_Assistant.exe` 和 `PC_Monitor/main.exe`，在同一 Windows 会话、同一账户和相同权限下运行。先启动任意一方并连接 ESP32，再启动另一方，自动扫描优先尝试已共享的端口。上位机「设备」页显示「与 Monitor 共享」。任一方退出，另一方仍可通信。烧录或使用第三方串口工具前，请断开上位机并从托盘退出 Monitor。
+右键托盘图标，勾选「开机自启」即可随当前 Windows 用户登录启动，再次点击取消。默认关闭。移动发布目录前先取消勾选，再从新位置启用。升级前请退出旧监视器，保留配置和插件。
+
+同时更新 `PC_Assistant.exe` 和 `PC_Monitor/PC_Monitor.exe`，在同一 Windows 会话、同一账户和相同权限下运行。先启动任意一方并连接 ESP32，再启动另一方，自动扫描优先尝试已共享的端口。上位机「设备」页显示「与 Monitor 共享」。任一方退出，另一方仍可通信。烧录或使用第三方串口工具前，请断开上位机并从托盘退出 Monitor。
 
 每个插件独立一个目录，DLL 与 `<name>_config.json` 放在一起：
 
 ```
 release/PC_Monitor/
-  main.exe
+  PC_Monitor.exe
   config.json                       分析周期/冷却/模式绑定
   M_patch/
     activity/
@@ -27,21 +29,21 @@ release/PC_Monitor/
       response_config.json
 ```
 
-宿主优先读取 **DLL 同目录** 的 `<name>_config.json`，其次才是 `main.exe`
+宿主优先读取 **DLL 同目录** 的 `<name>_config.json`，其次才是 `PC_Monitor.exe`
 同目录（兼容旧结构）。
 
 ## 运行
 
 ```bat
 cd release\PC_Monitor
-main.exe                  :: 托盘静默常驻；右键 重载/退出，双击显示日志窗口
-main.exe --console        :: 保持控制台可见（调试，Ctrl+C 退出）
-main.exe --plugin-selftest
-main.exe --demo HELLO     :: 真机联调：注入按键
-main.exe --demo-watch     :: 真机联调：强制全屏观影 → 金币雨
+PC_Monitor.exe                  :: 托盘静默常驻；右键 重载/开机自启/退出，双击显示日志窗口
+PC_Monitor.exe --console        :: 保持控制台可见（调试，Ctrl+C 退出）
+PC_Monitor.exe --plugin-selftest
+PC_Monitor.exe --demo HELLO     :: 真机联调：注入按键
+PC_Monitor.exe --demo-watch     :: 真机联调：强制全屏观影 → 金币雨
 ```
 
-双击 `main.exe` 不会弹出控制台，只在通知区域（任务栏隐藏区）留一个与
+双击 `PC_Monitor.exe` 不会弹出控制台，只在通知区域（任务栏隐藏区）留一个与
 PC_Assistant 相同的小图标。双击图标可显示黑底等宽字体的日志窗口，内容
 包含从启动开始的完整日志。**点 X 只隐藏窗口，程序继续在托盘运行**；退出
 必须使用右键托盘图标 →「退出」。同一时间只运行一个常驻实例。
@@ -72,7 +74,7 @@ PC_Assistant 相同的小图标。双击图标可显示黑底等宽字体的日�
 ## 自检
 
 ```bat
-main.exe --plugin-selftest
+PC_Monitor.exe --plugin-selftest
 ```
 
 期望包含：

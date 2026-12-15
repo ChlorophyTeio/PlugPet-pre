@@ -18,6 +18,7 @@ namespace {
 constexpr UINT kTrayMessage = WM_APP + 1;
 constexpr UINT kTrayIconId = 1;
 constexpr UINT kMenuReload = 0x4D01;
+constexpr UINT kMenuStartup = 0x4D03;
 constexpr UINT kMenuExit = 0x4D02;
 constexpr wchar_t kTrayClass[] = L"PlugPetMonitorTrayWindow";
 
@@ -574,6 +575,52 @@ void tray_remove()
     }
 }
 
+// Per-user login setting. Read it again each time the menu opens so a
+// moved installation cannot silently remove another copy's registration.
+constexpr wchar_t kRunKey[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+constexpr wchar_t kRunName[] = L"PlugPetMonitor";
+
+std::wstring startup_command()
+{
+    wchar_t path[MAX_PATH];
+    DWORD n = GetModuleFileNameW(nullptr, path, ARRAYSIZE(path));
+    if (!n || n >= ARRAYSIZE(path) || n + 2 >= 260) return {};
+    return L"\"" + std::wstring(path, n) + L"\"";
+}
+
+bool startup_enabled(const std::wstring &command)
+{
+    wchar_t value[MAX_PATH + 2] = {};
+    DWORD size = sizeof(value);
+    return !command.empty() &&
+           RegGetValueW(HKEY_CURRENT_USER, kRunKey, kRunName,
+                        RRF_RT_REG_SZ, nullptr, value, &size) == ERROR_SUCCESS &&
+           _wcsicmp(command.c_str(), value) == 0;
+}
+
+void set_startup(HWND owner, const std::wstring &command, bool enable)
+{
+    if (command.empty()) {
+        MessageBoxW(owner, L"程序路径过长或不可用，请移至较短的路径后重试。",
+                    L"PlugPet", MB_OK | MB_ICONWARNING);
+        return;
+    }
+    LSTATUS result;
+    if (enable) {
+        result = RegSetKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunName, REG_SZ,
+                                 command.c_str(), (DWORD)((command.size() + 1) * sizeof(wchar_t)));
+    } else {
+        if (!startup_enabled(command)) return;
+        result = RegDeleteKeyValueW(HKEY_CURRENT_USER, kRunKey, kRunName);
+    }
+    if (result != ERROR_SUCCESS || startup_enabled(command) != enable) {
+        wchar_t message[160];
+        swprintf(message, ARRAYSIZE(message),
+                 L"未能更新当前用户的开机自启设置。请检查系统权限（%ld）。", result);
+        MessageBoxW(owner, message, L"PlugPet", MB_OK | MB_ICONWARNING);
+    }
+}
+
 void show_tray_menu(HWND hwnd)
 {
     POINT pt;
@@ -583,6 +630,11 @@ void show_tray_menu(HWND hwnd)
         return;
     }
     AppendMenuW(menu, MF_STRING, kMenuReload, L"重载");
+    const auto command = startup_command();
+    const bool enabled = startup_enabled(command);
+    AppendMenuW(menu, MF_STRING | (enabled ? MF_CHECKED : MF_UNCHECKED),
+                kMenuStartup, L"开机自启");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kMenuExit, L"退出");
     SetForegroundWindow(hwnd);
     UINT cmd = TrackPopupMenu(menu,
@@ -593,6 +645,8 @@ void show_tray_menu(HWND hwnd)
 
     if (cmd == kMenuReload) {
         plugin_host_reload();
+    } else if (cmd == kMenuStartup) {
+        set_startup(hwnd, command, !enabled);
     } else if (cmd == kMenuExit) {
         DestroyWindow(hwnd);
     }
@@ -806,7 +860,7 @@ void print_banner(bool log_window)
     std::puts(" PC_Monitor - ESP32 host (M/R plugin framework)");
     std::puts(" Type in any window; keystrokes are shown here and passed to");
     std::puts(" M plugins for analysis; recognized modes enable R plugins");
-    std::puts(" bound in config.json next to main.exe.");
+    std::puts(" bound in config.json next to PC_Monitor.exe.");
     std::puts(" Plugin config changes are reloaded automatically within 2s.");
     std::puts(" Serial: probes COM ports with \"cn:esp\", binds \"bk:esp\".");
     std::puts(" Resident mode - idle CPU is near zero.");
@@ -825,7 +879,7 @@ void print_banner(bool log_window)
 
 void print_usage()
 {
-    std::puts("Usage: main.exe [--console | --selftest | --plugin-selftest |");
+    std::puts("Usage: PC_Monitor.exe [--console | --selftest | --plugin-selftest |");
     std::puts("                 --demo [WORD] | --demo-watch | --help]");
     std::puts("  (no option)  Resident in the notification area. Right-click the");
     std::puts("               icon for Reload / Exit; double-click it to show the");

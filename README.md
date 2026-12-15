@@ -161,23 +161,23 @@ pio device monitor -e esp32s3_n16r8 --port COM7 --echo --eol LF
 
 ### 共享 ESP32 串口
 
-同时更新 `PC_Assistant.exe` 和 `PC_Monitor/main.exe`，在同一 Windows 会话、同一账户和相同权限下运行。先启动任意一方并连接 ESP32，再启动另一方，自动扫描优先尝试已共享的端口。上位机「设备」页显示「与 Monitor 共享」。任一方退出，另一方仍可通信。烧录或使用第三方串口工具前，请断开上位机并从托盘退出 Monitor。
+同时更新 `PC_Assistant.exe` 和 `PC_Monitor/PC_Monitor.exe`，在同一 Windows 会话、同一账户和相同权限下运行。先启动任意一方并连接 ESP32，再启动另一方，自动扫描优先尝试已共享的端口。上位机「设备」页显示「与 Monitor 共享」。任一方退出，另一方仍可通信。烧录或使用第三方串口工具前，请断开上位机并从托盘退出 Monitor。
 
 需要长期运行 M/R 插件时，在 `release/PC_Monitor/` 下运行：
 
 ```bat
-main.exe
-main.exe --console
-main.exe --plugin-selftest
-main.exe --demo HELLO
-main.exe --demo-watch
+PC_Monitor.exe
+PC_Monitor.exe --console
+PC_Monitor.exe --plugin-selftest
+PC_Monitor.exe --demo HELLO
+PC_Monitor.exe --demo-watch
 ```
 
-双击 `main.exe` 后不会弹出控制台，只在通知区域（任务栏隐藏区）留一个与
+双击 `PC_Monitor.exe` 后不会弹出控制台，只在通知区域（任务栏隐藏区）留一个与
 PC_Assistant 相同的小图标：**右键**只有「重载」和「退出」，**双击**显示
 黑底等宽字体的日志窗口（包含启动日志）。**点 X 只隐藏窗口，程序继续在
 托盘运行**，退出必须使用右键菜单。`--console` 用于保持真实控制台可见的
-调试模式。`main.exe` 默认自动扫描 COM 口并握手；`--plugin-selftest`
+调试模式。`PC_Monitor.exe` 默认自动扫描 COM 口并握手；`--plugin-selftest`
 可离线检查插件；`--demo HELLO` 和 `--demo-watch` 用于有设备连接时测试
 字母雨和金币雨。
 
@@ -189,7 +189,7 @@ PC_Assistant 相同的小图标：**右键**只有「重载」和「退出」，
 ┌──────────────────── Windows（PC）────────────────────┐
 │  全局键盘钩子 / 前台窗口 / 全屏检测 / 空闲时间          │
 │                        │                              │
-│                PC_Monitor 宿主 main.exe                │
+│                PC_Monitor 宿主 PC_Monitor.exe          │
 │   ┌────────────────────┴────────────────────┐         │
 │   │ M 插件（监控型，并行分析）               │         │
 │   │   activity → typing / browsing / game   │         │
@@ -287,7 +287,7 @@ PlugPet/
 ├─ document/功能指令表.xlsx   串口指令规范
 ├─ release/                   已装配的免编译运行包
 │  ├─ PC_Assistant.exe
-│  ├─ PC_Monitor/             main.exe + M/R 插件 + 配置
+│  ├─ PC_Monitor/             PC_Monitor.exe + M/R 插件 + 配置
 │  └─ sdcard/                 SD 卡内容 + 助手工作副本（单一来源）
 │     ├─ config.txt           索引配置（动画 / 图片 / UI / 事件 / 常驻）
 │     ├─ anim/                7 组 .espimg 动画
@@ -426,7 +426,7 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 
 ## PC_Monitor 配置要点
 
-`config.json`（与 `main.exe` 同目录）：
+`config.json`（与 `PC_Monitor.exe` 同目录）：
 
 ```json
 {

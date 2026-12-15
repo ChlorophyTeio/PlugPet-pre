@@ -22,7 +22,7 @@
 ## 配置
 
 优先读取 **`letter_rain.dll` 同目录**的 `letter_rain_config.json`，找不到时
-再读 `main.exe` 同目录；都没有时使用 `config.json` 中该 executors 条目的
+再读 `PC_Monitor.exe` 同目录；都没有时使用 `config.json` 中该 executors 条目的
 内联 `config`。
 
 | 键 | 默认 | 说明 |

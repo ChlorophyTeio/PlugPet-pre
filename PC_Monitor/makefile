@@ -8,7 +8,7 @@ MKDIR   := mkdir
 SRCDIR  := src
 INCDIR  := inc
 OBJDIR  := obj
-TARGET  := main.exe
+TARGET  := PC_Monitor.exe
 RC      := app.rc
 RES     := $(OBJDIR)/app.res
 

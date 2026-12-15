@@ -23,7 +23,7 @@ class Host {
 
     static readonly string root = AppDomain.CurrentDomain.BaseDirectory;
     static readonly string dir = Path.GetFullPath(Path.Combine(root,"PC_Monitor"));
-    static readonly string exe = Path.Combine(dir,"main.exe");
+    static readonly string exe = Path.Combine(dir,"PC_Monitor.exe");
     static readonly string config = Path.Combine(dir,"config.json");
     static readonly JavaScriptSerializer json = new JavaScriptSerializer();
     static readonly UTF8Encoding utf = new UTF8Encoding(false,true);
@@ -37,9 +37,11 @@ class Host {
     }
     static Process MonitorProcess() {
         int session=Process.GetCurrentProcess().SessionId;
-        foreach(var p in Process.GetProcessesByName("main")) {
+        // Still allow a running legacy copy to be stopped during upgrades.
+        foreach(var candidate in new[]{exe,Path.Combine(dir,"main.exe")})
+        foreach(var p in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(candidate))) {
             try {
-                if(p.SessionId==session && String.Equals(p.MainModule.FileName,exe,StringComparison.OrdinalIgnoreCase)) return p;
+                if(p.SessionId==session && String.Equals(p.MainModule.FileName,candidate,StringComparison.OrdinalIgnoreCase)) return p;
             } catch(System.ComponentModel.Win32Exception) {} catch(InvalidOperationException) {}
             p.Dispose();
         }

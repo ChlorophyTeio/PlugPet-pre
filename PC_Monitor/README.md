@@ -1,12 +1,14 @@
 # PC_Monitor — ESP32 上位机（常驻 M/R 插件宿主）
 
+右键托盘图标，勾选「开机自启」即可随当前 Windows 用户登录启动，再次点击取消。默认关闭。移动发布目录前先取消勾选，再从新位置启用。升级前请退出旧监视器，保留配置和插件。
+
 Win32 托盘程序：全局键盘监听 + 串口绑定 + **M/R 插件宿主**。
 双击启动后不显示控制台，只在通知区域（任务栏隐藏区）留一个小图标；
 **右键**图标只有「重载」和「退出」两项，**双击**图标会显示黑底等宽字体的
-日志窗口（仅保留近期日志）。插件由 `main.exe` 同目录的
+日志窗口（仅保留近期日志）。插件由 `PC_Monitor.exe` 同目录的
 `config.json` 加载，支持每个插件独立的 `<name>_config.json` 动态配置。
 
-同时更新 `PC_Assistant.exe` 和 `PC_Monitor/main.exe`，在同一 Windows 会话、同一账户和相同权限下运行。先启动任意一方并连接 ESP32，再启动另一方，自动扫描优先尝试已共享的端口。上位机「设备」页显示「与 Monitor 共享」。任一方退出，另一方仍可通信。烧录或使用第三方串口工具前，请断开上位机并从托盘退出 Monitor。
+同时更新 `PC_Assistant.exe` 和 `PC_Monitor/PC_Monitor.exe`，在同一 Windows 会话、同一账户和相同权限下运行。先启动任意一方并连接 ESP32，再启动另一方，自动扫描优先尝试已共享的端口。上位机「设备」页显示「与 Monitor 共享」。任一方退出，另一方仍可通信。烧录或使用第三方串口工具前，请断开上位机并从托盘退出 Monitor。
 
 共享实现位于 `shared/serial_bus.h`。两个进程各持有同一串口对象的句柄引用，写入按批互斥，读取使用 32 KiB 循环缓冲及独立游标。落后超过容量的读者会跳过残缺行。回复按广播方式分发，没有请求编号，两个程序同时发起同类请求时无法区分回复来源。避免同时运行同一插件的真机仿真与常驻响应。Monitor 不记录 cfg: 配置数据。托盘隐藏时只缓存近期文本，串口发送队列空闲时等待事件。
 
@@ -33,7 +35,7 @@ PC_Monitor/
     plugin_host.cpp        M/R 加载、并行分析、冷却切换、配置热更新
     serial_win.cpp         COM 扫描 + 握手 + 事件驱动发送队列
   config.json              插件与模式绑定
-  main.exe
+  PC_Monitor.exe
 ```
 
 开发时各插件配置放在插件源码目录（与 DLL 同目录），例如
@@ -56,18 +58,18 @@ t=0     启动，M 立即分析一次
 （后者把 `../PC_Assistant/app/plugpet.ico` 编进 exe）：
 
 ```bat
-make                        :: 生成 main.exe（GUI 子系统，内嵌托盘图标）
-main.exe                    :: 静默常驻：托盘图标；右键 重载/退出，双击显示日志窗口
-main.exe --console          :: 常驻并保持控制台可见（调试用，Ctrl+C 退出）
-main.exe --selftest         :: 只测按键翻译
-main.exe --plugin-selftest  :: 并行分析/冷却/切换/金币雨 全链路自检
-main.exe --demo [WORD]      :: 真机联调：注入按键（M→R→串口）
-main.exe --demo-watch       :: 真机联调：强制全屏观影 → Coin Rain
+make                        :: 生成 PC_Monitor.exe（GUI 子系统，内嵌托盘图标）
+PC_Monitor.exe                    :: 静默常驻：托盘图标；右键 重载/开机自启/退出，双击显示日志窗口
+PC_Monitor.exe --console          :: 常驻并保持控制台可见（调试用，Ctrl+C 退出）
+PC_Monitor.exe --selftest         :: 只测按键翻译
+PC_Monitor.exe --plugin-selftest  :: 并行分析/冷却/切换/金币雨 全链路自检
+PC_Monitor.exe --demo [WORD]      :: 真机联调：注入按键（M→R→串口）
+PC_Monitor.exe --demo-watch       :: 真机联调：强制全屏观影 → Coin Rain
 ```
 
 ## 托盘模式
 
-- 双击 `main.exe`：不出现控制台，进程在通知区域添加一个小图标；同一时间
+- 双击 `PC_Monitor.exe`：不出现控制台，进程在通知区域添加一个小图标；同一时间
   只允许一个常驻实例，重复启动会直接退出。
 - 启动时创建隐藏的日志窗口（黑底、等宽字体），所以**双击图标**显示的内容
   包含从启动开始的完整日志。
@@ -79,7 +81,7 @@ main.exe --demo-watch       :: 真机联调：强制全屏观影 → Coin Rain
 - **右键图标**菜单只有「重载」和「退出」。重载会重新读取 `config.json`
   和所有插件配置，相当于一次完整的手动热重载。
 - 命令行模式（`--console`、`--selftest`、`--plugin-selftest`、`--demo`）的
-  输出被重定向到文件/管道时（例如 `main.exe --plugin-selftest > log.txt`），
+  输出被重定向到文件/管道时（例如 `PC_Monitor.exe --plugin-selftest > log.txt`），
   会保留重定向，不会弹出控制台窗口。
 
 发布版：
@@ -150,7 +152,7 @@ build_release.bat           :: 装配助手、宿主和 5 个插件到 release\
 | `min_probability` | 低于该概率不切换（默认 50） |
 | `monitors[].cooldown_ms` | 该 M 命中后的冷却（默认 10000） |
 | `name` | 日志名；R 的 `name` 是 `bindings` 的键 |
-| `dll` | 相对 `main.exe` 的 DLL 路径 |
+| `dll` | 相对 `PC_Monitor.exe` 的 DLL 路径 |
 | `enabled` | false = 不加载 |
 | `config` | 内联配置；若存在 `<name>_config.json` 则后者优先 |
 | `persist` | `monitors[]` 可选：分析失败沿用（见下） |
@@ -188,7 +190,7 @@ R_patch/coin_rain/coin_rain_config.json
 ```
 
 宿主优先读取 **DLL 同目录**的 `<name>_config.json`，找不到再读
-`main.exe` 同目录（兼容旧结构）。文件存在时覆盖 `config.json` 内联
+`PC_Monitor.exe` 同目录（兼容旧结构）。文件存在时覆盖 `config.json` 内联
 `config`；文件变化 2 秒内调用 `reconfigure()`；删除后保持最后配置。
 
 ## 常驻资源占用

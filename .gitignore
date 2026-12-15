@@ -31,7 +31,7 @@ PC_Assistant/build/
 PC_Assistant/release/
 
 # ---------- PC_Monitor（M/R 插件宿主）----------
-PC_Monitor/main.exe
+PC_Monitor/PC_Monitor.exe
 PC_Monitor/obj/
 
 # ---------- PC_Patch（插件源码，编译产物）----------
