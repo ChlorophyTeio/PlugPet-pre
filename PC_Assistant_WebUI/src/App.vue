@@ -14,6 +14,8 @@ import {
   Gauge,
   ChartLine,
   Layers,
+  PanelsTopLeft,
+  Cpu,
   Square,
   Type,
   RectangleEllipsis,
@@ -663,10 +665,42 @@ function menuKey(e: KeyboardEvent) {
   buttons[dest]?.focus();
 }
 const manager = ref<InstanceType<typeof PluginManager>>();
-function closePanel() {
-  if (!transfer.value && (!manager.value || manager.value.canClose()))
-    panel.value = "";
+const destinations = [
+  { key: "", label: "画布设计", icon: PanelsTopLeft },
+  { key: "工作区", label: "工作区", icon: Layers },
+  { key: "插件管理", label: "插件管理", icon: Puzzle },
+  { key: "设备串口", label: "串口终端", icon: Terminal },
+];
+const toolPage = computed(() =>
+  destinations.find((d) => d.key && d.key === panel.value),
+);
+const pluginsOpened = ref(false);
+let returnAfterConnect = "";
+function requestConnection() {
+  returnAfterConnect = panel.value;
+  panel.value = "设备串口";
 }
+function navigate(key: string) {
+  if (transfer.value) return;
+  dismiss();
+  returnAfterConnect = "";
+  panel.value = key;
+}
+function closePanel() {
+  if (!transfer.value) panel.value = "";
+}
+function warnBeforeExit(event: BeforeUnloadEvent) {
+  if (!transfer.value && !manager.value?.unsaved) return;
+  event.preventDefault();
+  event.returnValue = true;
+}
+window.addEventListener("beforeunload", warnBeforeExit);
+onUnmounted(() => window.removeEventListener("beforeunload", warnBeforeExit));
+watch(toolPage, (page) => {
+  if (page?.key === "插件管理") pluginsOpened.value = true;
+  if (!page) nextTick(boundPan);
+});
+
 const keys = ref(restore()),
   dark = ref(false),
   viewport = ref<HTMLElement>(),
@@ -688,7 +722,9 @@ watch(
   { immediate: true },
 );
 const tip = (id: Action) => bindings[id][0] + " · " + keys.value[id];
+let userZoom = false;
 function resetView(actual = false) {
+  userZoom = actual;
   const v = viewport.value;
   zoom.value = actual
     ? 1
@@ -707,7 +743,14 @@ function resetView(actual = false) {
 }
 function boundPan() {
   const v = viewport.value;
-  if (!v) return;
+  if (!v || !v.clientWidth || !v.clientHeight) return;
+  if (!userZoom && panel.value !== "界面预览") {
+    const maxFit =
+      Math.floor(
+        (Math.min(v.clientWidth - 48, v.clientHeight - 80) / 240) * 100,
+      ) / 100;
+    if (zoom.value > maxFit) zoom.value = Math.max(0.5, maxFit);
+  }
   const limit = (n: number, dim: number) =>
     Math.sign(n) * Math.min(Math.abs(n), dim / 2 + zoom.value * 120 - 42);
   panX.value = limit(panX.value, v.clientWidth);
@@ -726,6 +769,7 @@ function scaleView(delta: number, event?: WheelEvent) {
   const ratio = next / zoom.value;
   panX.value = x + (panX.value - x) * ratio;
   panY.value = y + (panY.value - y) * ratio;
+  userZoom = true;
   zoom.value = next;
   boundPan();
 }
@@ -846,6 +890,7 @@ watch(panel, () => {
   hand.value = false;
 });
 window.addEventListener("blur", () => (hand.value = false));
+nextTick(boundPan);
 window.addEventListener("resize", boundPan);
 window.onkeyup = (e) => {
   if (keys.value.hand.endsWith(chord(e).split("+").pop() || " "))
@@ -1322,6 +1367,7 @@ async function scan() {
   }
 }
 watch(panel, (p) => {
+  if (p !== "设备串口") returnAfterConnect = "";
   if (p === "设备串口" && localHost && !connected.value) void scan();
 });
 const transfer = ref(false);
@@ -1469,6 +1515,8 @@ async function connect(com = "") {
     const decoder = new TextDecoder();
     let tail = "";
     await send("cn:esp");
+    if (returnAfterConnect && panel.value === "设备串口")
+      panel.value = returnAfterConnect;
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -1499,50 +1547,56 @@ async function connect(com = "") {
     <b class="brand"
       ><img :src="appIcon" width="34" height="34" alt="" /> PlugPet</b
     >
-    <button title="空白工程" aria-label="空白工程" @click="newProject">
-      <FilePlus2 />
-    </button>
-    <button :title="tip('open')" aria-label="打开工程" @click="openProject">
-      <FolderOpen />
-    </button>
-    <input
-      hidden
-      ref="openFile"
-      type="file"
-      accept=".pproj"
-      @change="read($event, true)"
-    />
-    <input
-      ref="importFile"
-      type="file"
-      hidden
-      accept=".txt,.json,.pproj"
-      @change="read($event, true)"
-    />
-    <button
-      :title="tip('import')"
-      aria-label="导入工程"
-      @click="importFile?.click()"
-    >
-      <FileInput />
-    </button>
-    <button
-      :title="tip('save')"
-      aria-label="保存工程"
-      :disabled="saving"
-      @click="saveProject()"
-    >
-      <Save />
-    </button>
-    <button
-      :title="tip('settings')"
-      aria-label="快捷键设置"
-      @click="panel = '快捷键设置'"
-    >
-      <Keyboard />
-    </button>
+    <div v-if="toolPage" class="pageName">
+      <component :is="toolPage.icon" />{{ toolPage.label }}
+    </div>
+    <div v-show="!toolPage" class="projectTools">
+      <button title="空白工程" aria-label="空白工程" @click="newProject">
+        <FilePlus2 />
+      </button>
+      <button :title="tip('open')" aria-label="打开工程" @click="openProject">
+        <FolderOpen />
+      </button>
+      <input
+        hidden
+        ref="openFile"
+        type="file"
+        accept=".pproj"
+        @change="read($event, true)"
+      />
+      <input
+        ref="importFile"
+        type="file"
+        hidden
+        accept=".txt,.json,.pproj"
+        @change="read($event, true)"
+      />
+      <button
+        :title="tip('import')"
+        aria-label="导入工程"
+        @click="importFile?.click()"
+      >
+        <FileInput />
+      </button>
+      <button
+        :title="tip('save')"
+        aria-label="保存工程"
+        :disabled="saving"
+        @click="saveProject()"
+      >
+        <Save />
+      </button>
+      <button
+        :title="tip('settings')"
+        aria-label="快捷键设置"
+        @click="panel = '快捷键设置'"
+      >
+        <Keyboard />
+      </button>
+    </div>
     <span class="grow"></span>
     <button
+      v-if="!toolPage"
       title="如何将画布导出到 ESP32"
       aria-label="如何将画布导出到 ESP32"
       @click="panel = '如何将画布导出到 ESP32'"
@@ -1556,627 +1610,654 @@ async function connect(com = "") {
     >
       <Sun v-if="dark" /><Moon v-else />
     </button>
-    <button @click="panel = '工作区'"><Layers />工作区</button>
-    <button @click="panel = '设备串口'">
-      <Usb />{{ connected ? shared || "串口已打开" : "连接设备" }}
+    <button
+      v-if="panel !== '工作区' && panel !== '设备串口'"
+      class="deviceBadge"
+      :class="{ linked: connected }"
+      :disabled="transfer"
+      @click="navigate('设备串口')"
+      :title="connected ? '打开串口终端' : '连接 ESP32'"
+    >
+      <i />{{ connected ? shared || "Web Serial" : "连接设备" }}
     </button>
-    <button class="outline" :title="tip('preview')" @click="panel = '界面预览'">
-      <Play />预览
-    </button>
-    <button class="primary" :title="tip('export')" @click="panel = '导出'">
-      <Download />导出
-    </button>
-  </header>
-  <main>
-    <aside>
-      <h3>
-        <Layers />图层 <small>{{ p.layers.length }} / 24</small
-        ><span class="grow"></span
-        ><input
-          hidden
-          multiple
-          ref="assetPicker"
-          type="file"
-          accept=".espimg,.png,.jpg,.jpeg,.webp,.gif,.bmp"
-          @change="pickAssets($event)"
-        />
-        <button
-          aria-label="导入素材"
-          :title="tip('asset')"
-          @click="assetPicker?.click()"
-        >
-          <ImagePlus />
-        </button>
-        <button @click="sel = -1" title="画布设置">
-          <SlidersHorizontal />
-        </button>
-      </h3>
-      <div class="searchLayers">
-        <Search /><input
-          v-model="search"
-          aria-label="搜索图层"
-          placeholder="搜索名称或组件类型"
-          @keydown.esc.stop="search = ''"
-        />
-        <button v-if="search" title="清空搜索" @click="search = ''">
-          <X />
-        </button>
-      </div>
-      <div
-        class="list"
-        ref="layerList"
-        @dragover.prevent
-        @drop.prevent="dropLayer"
-        @dragleave="
-          !layerList?.contains($event.relatedTarget as Node | null) &&
-          (dropAt = -1)
-        "
-        @contextmenu="context($event)"
+    <template v-if="!toolPage"
+      ><button
+        class="outline"
+        :title="tip('preview')"
+        @click="panel = '界面预览'"
       >
-        <div
-          v-for="{ item, i } in stack"
-          :key="i"
-          class="row"
-          @contextmenu.stop="context($event, i)"
-          :class="{
-            active: sel === i,
-            dragging: dragging === i,
-            above: dropAt === i && dropAbove,
-            below: dropAt === i && !dropAbove,
-          }"
-          :draggable="!item.locked && renaming < 0"
-          @dragstart="beginSort($event, i)"
-          @dragover.prevent="overRow($event, i)"
-          @dragend="endSort"
-          @dblclick="rename(i)"
-          @click="sel = i"
-        >
-          <GripVertical class="gripIcon" v-if="!item.locked" />
-          <img
-            v-if="item.kind === 'image' && pictures[item.text]"
-            class="thumb"
-            draggable="false"
-            :src="pictures[item.text]"
-            alt=""
+        <Play />预览
+      </button>
+      <button class="primary" :title="tip('export')" @click="panel = '导出'">
+        <Download />导出
+      </button>
+    </template>
+  </header>
+  <div class="studioFrame">
+    <div class="destinations" role="navigation" aria-label="主导航">
+      <button
+        v-for="d in destinations"
+        :key="d.key"
+        :aria-label="d.label"
+        :aria-current="(toolPage?.key ?? '') === d.key ? 'page' : undefined"
+        :disabled="transfer"
+        @click="navigate(d.key)"
+      >
+        <component :is="d.icon" />{{ d.label }}
+        <i
+          v-if="d.key === '插件管理' && manager?.unsaved"
+          title="有未保存的插件设置"
+        ></i>
+      </button>
+      <div class="grow"></div>
+      <div class="boardMark"><Cpu /><span>ESP32-S3</span></div>
+    </div>
+    <main v-show="!toolPage">
+      <aside>
+        <h3>
+          <Layers />图层 <small>{{ p.layers.length }} / 24</small
+          ><span class="grow"></span
+          ><input
+            hidden
+            multiple
+            ref="assetPicker"
+            type="file"
+            accept=".espimg,.png,.jpg,.jpeg,.webp,.gif,.bmp"
+            @change="pickAssets($event)"
           />
-          <component v-else :is="icons[item.kind]" />
-          <input
-            v-if="renaming === i"
-            class="rename"
-            aria-label="重命名图层"
-            v-model="renameText"
-            maxlength="32"
-            @keydown.enter.prevent="finishName"
-            @keydown.esc.stop="renaming = -1"
-            @blur="finishName"
-            @contextmenu.stop
-          />
-          <span
-            v-else
-            class="grow"
-            :title="item.name"
-            :class="{ muted: item.hidden }"
-            >{{ item.name }}</span><small
-            v-if="item.bind"
-            class="keyTag"
-            :title="item.bind"
-            >{{ triggerName(item.bind.split(",")[0]) }}</small
-          >
           <button
-            @click.stop="
-              remember();
-              item.locked = !item.locked;
-            "
-            @dblclick.stop
-            title="锁定或解锁"
-          >
-            <Lock v-if="item.locked" /><Unlock v-else />
-          </button>
-          <button
-            @click.stop="
-              remember();
-              item.hidden = !item.hidden;
-            "
-            @dblclick.stop
-            title="显示或隐藏"
-          >
-            <EyeOff v-if="item.hidden" /><Eye v-else />
-          </button>
-        </div>
-        <p v-if="!stack.length">
-          {{ search ? "未找到匹配图层。" : "拖入图片，或从组件库添加图层。" }}
-        </p>
-      </div>
-      <section class="library">
-        <button
-          class="libraryTitle"
-          :aria-expanded="library"
-          @click="library = !library"
-        >
-          组件库<span class="grow"></span
-          ><ChevronDown v-if="library" /><ChevronUp v-else />
-        </button>
-        <div class="grid" v-show="library">
-          <button v-for="k in kinds" class="tile" @click="add(make(k))">
-            <component :is="icons[k]" />{{ names[k] }}<Plus />
-          </button>
-          <button
-            class="tile assetTile"
+            aria-label="导入素材"
             :title="tip('asset')"
             @click="assetPicker?.click()"
           >
-            <ImagePlus />导入素材
+            <ImagePlus />
+          </button>
+          <button @click="sel = -1" title="画布设置">
+            <SlidersHorizontal />
+          </button>
+        </h3>
+        <div class="searchLayers">
+          <Search /><input
+            v-model="search"
+            aria-label="搜索图层"
+            placeholder="搜索名称或组件类型"
+            @keydown.esc.stop="search = ''"
+          />
+          <button v-if="search" title="清空搜索" @click="search = ''">
+            <X />
           </button>
         </div>
-      </section>
-    </aside>
-    <article>
-      <nav>
-        <button :disabled="!undo.length" @click="travel()" :title="tip('undo')">
-          <Undo2 /></button
-        ><button
-          :disabled="!redo.length"
-          @click="travel(false)"
-          :title="tip('redo')"
-        >
-          <Redo2 /></button
-        ><i></i
-        ><input
-          class="title"
-          aria-label="工程名称"
-          v-model="p.name"
-          @focus="remember"
-          maxlength="32"
-        />
-        <button
-          title="8 像素网格"
-          aria-label="网格"
-          :aria-pressed="grid"
-          :class="{ active: grid }"
-          @click="grid = !grid"
-        >
-          <Grid2X2 />
-        </button>
-        <button
-          title="吸附画布中心 · 按住 Alt 临时关闭"
-          aria-label="中心吸附"
-          :aria-pressed="snap"
-          :class="{ active: snap }"
-          @click="snap = !snap"
-        >
-          <Magnet />
-        </button>
-        <i></i>
-        <button :title="tip('zoomOut')" @click="scaleView(-0.25)">
-          <Minus />
-        </button>
-        <button
-          class="zoomLevel"
-          :title="tip('actual')"
-          @click="resetView(true)"
-        >
-          {{ Math.round(zoom * 100) }}%
-        </button>
-        <button :title="tip('zoomIn')" @click="scaleView(0.25)">
-          <Plus />
-        </button>
-        <button :title="tip('fit')" @click="resetView()"><Scan /></button>
-      </nav>
-      <div
-        class="workspace"
-        ref="viewport"
-        @wheel="wheel"
-        @pointerdown.capture="startPan"
-        @dragover.prevent
-        @drop.prevent="
-          importAssets(Array.from($event.dataTransfer?.files || []))
-        "
-        @contextmenu="context($event)"
-        :class="{ preview: panel === '界面预览', hand, panning }"
-        @pointerdown.self="sel = -1"
-      >
         <div
-          class="wrap"
-          :style="{
-            width: 240 * displayScale + 'px',
-            height: 240 * displayScale + 'px',
-            transform:
-              panel === '界面预览'
-                ? 'none'
-                : 'translate(' + panX + 'px,' + panY + 'px)',
-          }"
+          class="list"
+          ref="layerList"
+          @dragover.prevent
+          @drop.prevent="dropLayer"
+          @dragleave="
+            !layerList?.contains($event.relatedTarget as Node | null) &&
+            (dropAt = -1)
+          "
+          @contextmenu="context($event)"
         >
-          <div class="caption">
-            <Monitor /> ST7789 <span class="grow"></span>240 × 240
-          </div>
           <div
-            class="canvas"
-            :style="{
-              background: p.bg,
-              transform: 'scale(' + displayScale + ')',
+            v-for="{ item, i } in stack"
+            :key="i"
+            class="row"
+            @contextmenu.stop="context($event, i)"
+            :class="{
+              active: sel === i,
+              dragging: dragging === i,
+              above: dropAt === i && dropAbove,
+              below: dropAt === i && !dropAbove,
             }"
-            @pointerdown.self="sel = -1"
+            :draggable="!item.locked && renaming < 0"
+            @dragstart="beginSort($event, i)"
+            @dragover.prevent="overRow($event, i)"
+            @dragend="endSort"
+            @dblclick="rename(i)"
+            @click="sel = i"
           >
-            <div
-              v-for="(l, i) in p.layers"
-              :key="i"
-              v-show="!l.hidden && !invisible.has(i)"
-              @click="
-                panel === '界面预览' && l.bind && simulate(l.bind.split(',')[0])
+            <GripVertical class="gripIcon" v-if="!item.locked" />
+            <img
+              v-if="item.kind === 'image' && pictures[item.text]"
+              class="thumb"
+              draggable="false"
+              :src="pictures[item.text]"
+              alt=""
+            />
+            <component v-else :is="icons[item.kind]" />
+            <input
+              v-if="renaming === i"
+              class="rename"
+              aria-label="重命名图层"
+              v-model="renameText"
+              maxlength="32"
+              @keydown.enter.prevent="finishName"
+              @keydown.esc.stop="renaming = -1"
+              @blur="finishName"
+              @contextmenu.stop
+            />
+            <span
+              v-else
+              class="grow"
+              :title="item.name"
+              :class="{ muted: item.hidden }"
+              >{{ item.name }}</span><small
+              v-if="item.bind"
+              class="keyTag"
+              :title="item.bind"
+              >{{ triggerName(item.bind.split(",")[0]) }}</small
+            >
+            <button
+              @click.stop="
+                remember();
+                item.locked = !item.locked;
               "
-              class="layer"
-              @contextmenu.stop="context($event, i)"
-              :class="{ locked: l.locked, interactive: !!l.bind }"
-              :style="{
-                left: l.x + 'px',
-                top: l.y + 'px',
-                width: l.w + 'px',
-                height: l.h + 'px',
-                color: l.color,
-                fontSize: l.font + 'px',
-                background: ['label', 'arc', 'line', 'image'].includes(l.kind)
-                  ? 'transparent'
-                  : l.bg,
-                borderRadius: ['label', 'arc', 'line', 'image'].includes(l.kind)
-                  ? 0
-                  : l.radius + 'px',
-              }"
-              @pointerdown.stop="drag($event, i)"
+              @dblclick.stop
+              title="锁定或解锁"
             >
-              <template v-if="l.kind === 'image'">
-                <img
-                  v-if="pictures[l.text]?.startsWith?.('data:image/png')"
-                  :src="pictures[l.text]"
-                  draggable="false"
-                  style="width: 100%; height: 100%; image-rendering: pixelated"
-                />
-                <span
-                  v-else
-                  style="
-                    background: #e2f4fa;
-                    color: #075d79;
-                    font-size: 11px;
-                    width: 100%;
-                    padding: 5px;
-                  "
-                  >{{ l.text || "选择图片" }}</span
-                >
-              </template>
-              <svg
-                v-if="l.kind === 'line' || l.kind === 'arc'"
-                style="width: 100%; height: 100%; pointer-events: none"
-                :viewBox="'0 0 ' + l.w + ' ' + l.h"
-                fill="none"
-                :stroke-width="l.radius"
-                stroke-linecap="round"
-              >
-                <polyline
-                  v-if="l.kind === 'line'"
-                  :points="l.text.replaceAll(';', ' ')"
-                  :stroke="l.color"
-                  stroke-linejoin="round"
-                />
-                <template v-else>
-                  <circle
-                    v-for="part in [0, 1]"
-                    v-show="!part || l.value"
-                    :cx="l.w / 2"
-                    :cy="l.h / 2"
-                    :r="Math.max(0, (Math.min(l.w, l.h) - l.radius) / 2)"
-                    pathLength="360"
-                    :transform="'rotate(135 ' + l.w / 2 + ' ' + l.h / 2 + ')'"
-                    :stroke="part ? l.color : l.bg"
-                    :stroke-dasharray="(part ? l.value * 2.7 : 270) + ' 360'"
-                  />
-                </template>
-              </svg>
-              <ClockText
-                v-if="l.kind === 'label' && /%[HMSYmd]/.test(l.text)"
-                :text="l.text"
-              />
-              <span v-else-if="l.kind === 'label' || l.kind === 'button'">{{
-                l.text
-              }}</span>
-              <div
-                v-if="l.kind === 'bar'"
-                :style="{
-                  background: l.color,
-                  width: l.value + '%',
-                  height: '100%',
-                  marginRight: 'auto',
-                  borderRadius: 'inherit',
-                }"
-              ></div>
-            </div>
-          </div>
-          <template v-if="!panel">
-            <div
-              v-if="grid"
-              class="pixelGrid"
-              :style="{ backgroundSize: 8 * zoom + 'px ' + 8 * zoom + 'px' }"
-            ></div>
-            <div v-if="guideX" class="guideX"></div>
-            <div v-if="guideY" class="guideY"></div>
-            <div
-              v-if="a && !a.hidden"
-              class="selectionBox"
-              :class="{ fixed: a.locked }"
-              :style="{
-                left: a.x * zoom + 'px',
-                top: a.y * zoom + 'px',
-                width: a.w * zoom + 'px',
-                height: a.h * zoom + 'px',
-              }"
+              <Lock v-if="item.locked" /><Unlock v-else />
+            </button>
+            <button
+              @click.stop="
+                remember();
+                item.hidden = !item.hidden;
+              "
+              @dblclick.stop
+              title="显示或隐藏"
             >
-              <template v-if="!a.locked">
-                <div
-                  v-for="corner in corners"
-                  :key="corner"
-                  class="grip"
-                  :class="corner"
-                  title="拖动调整尺寸 · Shift 保持比例"
-                  @pointerdown.stop="drag($event, sel, corner)"
-                ></div>
-              </template>
-            </div>
-          </template>
-        </div>
-        <div v-if="gesture" class="readout">{{ gesture }}</div>
-        <div
-          class="triggerPreview"
-          v-if="panel === '界面预览' && activeTriggers.length"
-        >
-          <div>
-            <button v-for="e in activeTriggers" @click="simulate(String(e.id))">
-              {{ e.label }}
+              <EyeOff v-if="item.hidden" /><Eye v-else />
             </button>
           </div>
-          <span role="status">{{
-            simulation || "点击绑定组件或按键模拟 · 不发送到设备"
-          }}</span>
+          <p v-if="!stack.length">
+            {{ search ? "未找到匹配图层。" : "拖入图片，或从组件库添加图层。" }}
+          </p>
         </div>
-        <button v-if="panel === '界面预览'" class="exit" @click="panel = ''">
-          <X />退出预览
-        </button>
-      </div>
-      <footer>
-        <Check v-if="saved" /><AlertCircle v-else style="color: #db6853" />{{
-          pendingDraft
-            ? "保存草稿中…"
-            : saved
-              ? "本地草稿已保存"
-              : "草稿失败，请保存工程"
-        }}<span class="grow"
-          >{{ dirty ? "● 有修改 · " : "" }}{{ savedFile }}</span
-        >
-        <div class="canvasTools" role="group" aria-label="设备工具">
+        <section class="library">
           <button
-            v-if="localHost"
-            title="插件管理 · 配置行为识别和响应连线"
-            aria-label="插件管理"
-            @click="panel = '插件管理'"
+            class="libraryTitle"
+            :aria-expanded="library"
+            @click="library = !library"
           >
-            <Puzzle />插件管理
+            组件库<span class="grow"></span
+            ><ChevronDown v-if="library" /><ChevronUp v-else />
           </button>
-          <button
-            aria-label="串口终端"
-            :title="connected ? '串口已连接 ' + shared : '串口终端 · 未连接'"
-            @click="panel = '设备串口'"
-          >
-            <Terminal />串口终端<i
-              :class="{ online: connected }"
-              :aria-label="connected ? '已连接' : '未连接'"
-            />
-          </button>
-        </div>
-      </footer>
-    </article>
-    <aside>
-      <h3>
-        <SlidersHorizontal />属性<span class="grow"></span
-        ><small>{{ a ? names[a.kind] : "画布" }}</small>
-      </h3>
-      <template v-if="a">
-        <section>
-          <input
-            v-model="a.name"
-            @focus="remember"
-            maxlength="32"
-            :disabled="a.locked"
-          />
-          <div class="actions">
+          <div class="grid" v-show="library">
+            <button v-for="k in kinds" class="tile" @click="add(make(k))">
+              <component :is="icons[k]" />{{ names[k] }}<Plus />
+            </button>
             <button
-              :disabled="a.locked || sel === p.layers.length - 1"
-              :title="tip('up')"
-              @click="reorder(1)"
+              class="tile assetTile"
+              :title="tip('asset')"
+              @click="assetPicker?.click()"
             >
-              <ChevronUp /></button
-            ><button
-              :disabled="a.locked || sel === 0"
-              :title="tip('down')"
-              @click="reorder(-1)"
-            >
-              <ChevronDown /></button
-            ><button title="创建副本" @click="duplicate">
-              <Copy /></button
-            ><button
-              :title="tip('remove')"
-              :disabled="a.locked"
-              @click="remove"
-            >
-              <Trash2 />
+              <ImagePlus />导入素材
             </button>
           </div>
         </section>
-        <fieldset :disabled="a.locked">
-          <section class="binding">
-            <h3>事件绑定</h3>
-            <label
-              >触发按键<select
-                aria-label="触发按键"
-                :value="boundKey"
-                @change="setBinding('trigger', $event)"
-              >
-                <option value="">不绑定</option>
-                <option v-for="event in triggers" :value="String(event.id)">
-                  {{ event.label }}
-                </option>
-              </select></label
+      </aside>
+      <article>
+        <nav>
+          <button
+            :disabled="!undo.length"
+            @click="travel()"
+            :title="tip('undo')"
+          >
+            <Undo2 /></button
+          ><button
+            :disabled="!redo.length"
+            @click="travel(false)"
+            :title="tip('redo')"
+          >
+            <Redo2 /></button
+          ><i></i
+          ><input
+            class="title"
+            aria-label="工程名称"
+            v-model="p.name"
+            @focus="remember"
+            maxlength="32"
+          />
+          <button
+            title="8 像素网格"
+            aria-label="网格"
+            :aria-pressed="grid"
+            :class="{ active: grid }"
+            @click="grid = !grid"
+          >
+            <Grid2X2 />
+          </button>
+          <button
+            title="吸附画布中心 · 按住 Alt 临时关闭"
+            aria-label="中心吸附"
+            :aria-pressed="snap"
+            :class="{ active: snap }"
+            @click="snap = !snap"
+          >
+            <Magnet />
+          </button>
+          <i></i>
+          <button :title="tip('zoomOut')" @click="scaleView(-0.25)">
+            <Minus />
+          </button>
+          <button
+            class="zoomLevel"
+            :title="tip('actual')"
+            @click="resetView(true)"
+          >
+            {{ Math.round(zoom * 100) }}%
+          </button>
+          <button :title="tip('zoomIn')" @click="scaleView(0.25)">
+            <Plus />
+          </button>
+          <button :title="tip('fit')" @click="resetView()"><Scan /></button>
+        </nav>
+        <div
+          class="workspace"
+          ref="viewport"
+          @wheel="wheel"
+          @pointerdown.capture="startPan"
+          @dragover.prevent
+          @drop.prevent="
+            importAssets(Array.from($event.dataTransfer?.files || []))
+          "
+          @contextmenu="context($event)"
+          :class="{ preview: panel === '界面预览', hand, panning }"
+          @pointerdown.self="sel = -1"
+        >
+          <div
+            class="wrap"
+            :style="{
+              width: 240 * displayScale + 'px',
+              height: 240 * displayScale + 'px',
+              transform:
+                panel === '界面预览'
+                  ? 'none'
+                  : 'translate(' + panX + 'px,' + panY + 'px)',
+            }"
+          >
+            <div class="caption">
+              <Monitor /> ST7789 <span class="grow"></span>240 × 240
+            </div>
+            <div
+              class="canvas"
+              :style="{
+                background: p.bg,
+                transform: 'scale(' + displayScale + ')',
+              }"
+              @pointerdown.self="sel = -1"
             >
-            <template v-if="a.bind">
-              <label
-                >执行动作<select
-                  aria-label="执行动作"
-                  :value="boundKind"
-                  @change="setBinding('action', $event)"
-                >
-                  <option value="toggle">切换自身显隐</option>
-                  <option value="sa">播放动画</option>
-                  <option value="sa:stop">停止动画</option>
-                  <option value="su">跳转界面</option>
-                </select></label
+              <div
+                v-for="(l, i) in p.layers"
+                :key="i"
+                v-show="!l.hidden && !invisible.has(i)"
+                @click="
+                  panel === '界面预览' &&
+                  l.bind &&
+                  simulate(l.bind.split(',')[0])
+                "
+                class="layer"
+                @contextmenu.stop="context($event, i)"
+                :class="{ locked: l.locked, interactive: !!l.bind }"
+                :style="{
+                  left: l.x + 'px',
+                  top: l.y + 'px',
+                  width: l.w + 'px',
+                  height: l.h + 'px',
+                  color: l.color,
+                  fontSize: l.font + 'px',
+                  background: ['label', 'arc', 'line', 'image'].includes(l.kind)
+                    ? 'transparent'
+                    : l.bg,
+                  borderRadius: ['label', 'arc', 'line', 'image'].includes(
+                    l.kind,
+                  )
+                    ? 0
+                    : l.radius + 'px',
+                }"
+                @pointerdown.stop="drag($event, i)"
               >
-              <label v-if="boundKind === 'sa' || boundKind === 'su'"
-                >{{ boundKind === "sa" ? "动画" : "界面" }}编号<select
-                  aria-label="目标编号"
-                  :value="boundCommand.split(':')[1]"
-                  @change="setBinding('target', $event)"
-                >
-                  <option
-                    v-for="n in boundKind === 'sa' ? 16 : 8"
-                    :value="String(n - 1)"
+                <template v-if="l.kind === 'image'">
+                  <img
+                    v-if="pictures[l.text]?.startsWith?.('data:image/png')"
+                    :src="pictures[l.text]"
+                    draggable="false"
+                    style="
+                      width: 100%;
+                      height: 100%;
+                      image-rendering: pixelated;
+                    "
+                  />
+                  <span
+                    v-else
+                    style="
+                      background: #e2f4fa;
+                      color: #075d79;
+                      font-size: 11px;
+                      width: 100%;
+                      padding: 5px;
+                    "
+                    >{{ l.text || "选择图片" }}</span
                   >
-                    {{ n - 1 }}
+                </template>
+                <svg
+                  v-if="l.kind === 'line' || l.kind === 'arc'"
+                  style="width: 100%; height: 100%; pointer-events: none"
+                  :viewBox="'0 0 ' + l.w + ' ' + l.h"
+                  fill="none"
+                  :stroke-width="l.radius"
+                  stroke-linecap="round"
+                >
+                  <polyline
+                    v-if="l.kind === 'line'"
+                    :points="l.text.replaceAll(';', ' ')"
+                    :stroke="l.color"
+                    stroke-linejoin="round"
+                  />
+                  <template v-else>
+                    <circle
+                      v-for="part in [0, 1]"
+                      v-show="!part || l.value"
+                      :cx="l.w / 2"
+                      :cy="l.h / 2"
+                      :r="Math.max(0, (Math.min(l.w, l.h) - l.radius) / 2)"
+                      pathLength="360"
+                      :transform="'rotate(135 ' + l.w / 2 + ' ' + l.h / 2 + ')'"
+                      :stroke="part ? l.color : l.bg"
+                      :stroke-dasharray="(part ? l.value * 2.7 : 270) + ' 360'"
+                    />
+                  </template>
+                </svg>
+                <ClockText
+                  v-if="l.kind === 'label' && /%[HMSYmd]/.test(l.text)"
+                  :text="l.text"
+                />
+                <span v-else-if="l.kind === 'label' || l.kind === 'button'">{{
+                  l.text
+                }}</span>
+                <div
+                  v-if="l.kind === 'bar'"
+                  :style="{
+                    background: l.color,
+                    width: l.value + '%',
+                    height: '100%',
+                    marginRight: 'auto',
+                    borderRadius: 'inherit',
+                  }"
+                ></div>
+              </div>
+            </div>
+            <template v-if="!panel">
+              <div
+                v-if="grid"
+                class="pixelGrid"
+                :style="{ backgroundSize: 8 * zoom + 'px ' + 8 * zoom + 'px' }"
+              ></div>
+              <div v-if="guideX" class="guideX"></div>
+              <div v-if="guideY" class="guideY"></div>
+              <div
+                v-if="a && !a.hidden"
+                class="selectionBox"
+                :class="{ fixed: a.locked }"
+                :style="{
+                  left: a.x * zoom + 'px',
+                  top: a.y * zoom + 'px',
+                  width: a.w * zoom + 'px',
+                  height: a.h * zoom + 'px',
+                }"
+              >
+                <template v-if="!a.locked">
+                  <div
+                    v-for="corner in corners"
+                    :key="corner"
+                    class="grip"
+                    :class="corner"
+                    title="拖动调整尺寸 · Shift 保持比例"
+                    @pointerdown.stop="drag($event, sel, corner)"
+                  ></div>
+                </template>
+              </div>
+            </template>
+          </div>
+          <div v-if="gesture" class="readout">{{ gesture }}</div>
+          <div
+            class="triggerPreview"
+            v-if="panel === '界面预览' && activeTriggers.length"
+          >
+            <div>
+              <button
+                v-for="e in activeTriggers"
+                @click="simulate(String(e.id))"
+              >
+                {{ e.label }}
+              </button>
+            </div>
+            <span role="status">{{
+              simulation || "点击绑定组件或按键模拟 · 不发送到设备"
+            }}</span>
+          </div>
+          <button v-if="panel === '界面预览'" class="exit" @click="panel = ''">
+            <X />退出预览
+          </button>
+        </div>
+        <footer>
+          <Check v-if="saved" /><AlertCircle v-else style="color: #db6853" />{{
+            pendingDraft
+              ? "保存草稿中…"
+              : saved
+                ? "本地草稿已保存"
+                : "草稿失败，请保存工程"
+          }}<span class="grow"
+            >{{ dirty ? "● 有修改 · " : "" }}{{ savedFile }}</span
+          >
+          <span>ESP32-S3 · 240 × 240</span>
+        </footer>
+      </article>
+      <aside>
+        <h3>
+          <SlidersHorizontal />属性<span class="grow"></span
+          ><small>{{ a ? names[a.kind] : "画布" }}</small>
+        </h3>
+        <template v-if="a">
+          <section>
+            <input
+              v-model="a.name"
+              @focus="remember"
+              maxlength="32"
+              :disabled="a.locked"
+            />
+            <div class="actions">
+              <button
+                :disabled="a.locked || sel === p.layers.length - 1"
+                :title="tip('up')"
+                @click="reorder(1)"
+              >
+                <ChevronUp /></button
+              ><button
+                :disabled="a.locked || sel === 0"
+                :title="tip('down')"
+                @click="reorder(-1)"
+              >
+                <ChevronDown /></button
+              ><button title="创建副本" @click="duplicate">
+                <Copy /></button
+              ><button
+                :title="tip('remove')"
+                :disabled="a.locked"
+                @click="remove"
+              >
+                <Trash2 />
+              </button>
+            </div>
+          </section>
+          <fieldset :disabled="a.locked">
+            <section class="binding">
+              <h3>事件绑定</h3>
+              <label
+                >触发按键<select
+                  aria-label="触发按键"
+                  :value="boundKey"
+                  @change="setBinding('trigger', $event)"
+                >
+                  <option value="">不绑定</option>
+                  <option v-for="event in triggers" :value="String(event.id)">
+                    {{ event.label }}
                   </option>
                 </select></label
               >
-              <p v-if="a.hidden">隐藏图层不会导出，绑定也不会生效。</p>
-              <p v-else>界面显示时响应电容键。全局触摸事件仍会执行。</p>
-              <p v-if="otherBindings && !a.hidden">
-                同键触发：{{ otherBindings }}
-              </p>
-              <p v-if="boundKind === 'sa'">动画会显示在当前界面上方。</p>
-              <button
-                class="outline"
-                :disabled="a.hidden"
-                @click="previewBinding"
+              <template v-if="a.bind">
+                <label
+                  >执行动作<select
+                    aria-label="执行动作"
+                    :value="boundKind"
+                    @change="setBinding('action', $event)"
+                  >
+                    <option value="toggle">切换自身显隐</option>
+                    <option value="sa">播放动画</option>
+                    <option value="sa:stop">停止动画</option>
+                    <option value="su">跳转界面</option>
+                  </select></label
+                >
+                <label v-if="boundKind === 'sa' || boundKind === 'su'"
+                  >{{ boundKind === "sa" ? "动画" : "界面" }}编号<select
+                    aria-label="目标编号"
+                    :value="boundCommand.split(':')[1]"
+                    @change="setBinding('target', $event)"
+                  >
+                    <option
+                      v-for="n in boundKind === 'sa' ? 16 : 8"
+                      :value="String(n - 1)"
+                    >
+                      {{ n - 1 }}
+                    </option>
+                  </select></label
+                >
+                <p v-if="a.hidden">隐藏图层不会导出，绑定也不会生效。</p>
+                <p v-else>界面显示时响应电容键。全局触摸事件仍会执行。</p>
+                <p v-if="otherBindings && !a.hidden">
+                  同键触发：{{ otherBindings }}
+                </p>
+                <p v-if="boundKind === 'sa'">动画会显示在当前界面上方。</p>
+                <button
+                  class="outline"
+                  :disabled="a.hidden"
+                  @click="previewBinding"
+                >
+                  模拟按键
+                </button>
+              </template>
+            </section>
+            <section>
+              <h3>位置与尺寸</h3>
+              <div class="alignTools" role="group" aria-label="相对画布对齐">
+                <button
+                  v-for="([title, icon], i) in alignments"
+                  :key="title"
+                  :title="title"
+                  :aria-label="title"
+                  @click="align(i)"
+                >
+                  <component :is="icon" />
+                </button>
+              </div>
+              <div class="grid">
+                <label v-for="k in dims"
+                  >{{ k.toUpperCase()
+                  }}<input
+                    type="number"
+                    :value="a[k]"
+                    @change="adjust(k, $event)"
+                /></label>
+              </div>
+            </section>
+            <section>
+              <h3>外观</h3>
+              <template v-if="a.kind === 'label' || a.kind === 'button'">
+                <input v-model="a.text" maxlength="80" @focus="remember" />
+                <p v-if="a.kind === 'label'">时钟格式 %H:%M:%S</p>
+                <label
+                  >字号<select v-model="a.font" @focus="remember">
+                    <option v-for="f in fonts" :value="f">{{ f }}</option>
+                  </select></label
+                ></template
               >
-                模拟按键
-              </button>
-            </template>
-          </section>
-          <section>
-            <h3>位置与尺寸</h3>
-            <div class="alignTools" role="group" aria-label="相对画布对齐">
-              <button
-                v-for="([title, icon], i) in alignments"
-                :key="title"
-                :title="title"
-                :aria-label="title"
-                @click="align(i)"
+              <template v-if="a.kind === 'image'">
+                <label class="outline replaceAsset"
+                  >替换素材<input
+                    type="file"
+                    accept=".espimg,.gif,.png,.jpg,.jpeg,.webp,.bmp"
+                    hidden
+                    @change="pickAssets($event, true)"
+                /></label>
+                <input
+                  :readonly="!!pictures[a.text]"
+                  v-model="a.text"
+                  placeholder="images/logo.espimg"
+                  maxlength="80"
+                  @focus="remember"
+                />
+                <p>
+                  {{
+                    pictures[a.text]
+                      ? "素材已嵌入工程，将随资源包导出。"
+                      : "外部路径，请另行复制卡内文件。"
+                  }}
+                </p>
+              </template>
+              <template v-if="a.kind === 'line'"
+                ><input v-model="a.text" maxlength="80" @focus="remember" />
+                <p>相对坐标，例如 2,2;30,20</p></template
               >
-                <component :is="icon" />
-              </button>
-            </div>
-            <div class="grid">
-              <label v-for="k in dims"
-                >{{ k.toUpperCase()
+              <label v-if="a.kind === 'bar' || a.kind === 'arc'"
+                >进度<input
+                  type="number"
+                  :value="a.value"
+                  @change="adjust('value', $event)"
+              /></label>
+              <label v-if="!['label', 'image'].includes(a.kind)"
+                >{{ ["arc", "line"].includes(a.kind) ? "线宽" : "圆角"
                 }}<input
                   type="number"
-                  :value="a[k]"
-                  @change="adjust(k, $event)"
+                  :value="a.radius"
+                  @change="adjust('radius', $event)"
               /></label>
-            </div>
-          </section>
-          <section>
-            <h3>外观</h3>
-            <template v-if="a.kind === 'label' || a.kind === 'button'">
-              <input v-model="a.text" maxlength="80" @focus="remember" />
-              <p v-if="a.kind === 'label'">时钟格式 %H:%M:%S</p>
-              <label
-                >字号<select v-model="a.font" @focus="remember">
-                  <option v-for="f in fonts" :value="f">{{ f }}</option>
-                </select></label
-              ></template
-            >
-            <template v-if="a.kind === 'image'">
-              <label class="outline replaceAsset"
-                >替换素材<input
-                  type="file"
-                  accept=".espimg,.gif,.png,.jpg,.jpeg,.webp,.bmp"
-                  hidden
-                  @change="pickAssets($event, true)"
-              /></label>
-              <input
-                :readonly="!!pictures[a.text]"
-                v-model="a.text"
-                placeholder="images/logo.espimg"
-                maxlength="80"
-                @focus="remember"
-              />
-              <p>
-                {{
-                  pictures[a.text]
-                    ? "素材已嵌入工程，将随资源包导出。"
-                    : "外部路径，请另行复制卡内文件。"
-                }}
-              </p>
-            </template>
-            <template v-if="a.kind === 'line'"
-              ><input v-model="a.text" maxlength="80" @focus="remember" />
-              <p>相对坐标，例如 2,2;30,20</p></template
-            >
-            <label v-if="a.kind === 'bar' || a.kind === 'arc'"
-              >进度<input
-                type="number"
-                :value="a.value"
-                @change="adjust('value', $event)"
-            /></label>
-            <label v-if="!['label', 'image'].includes(a.kind)"
-              >{{ ["arc", "line"].includes(a.kind) ? "线宽" : "圆角"
-              }}<input
-                type="number"
-                :value="a.radius"
-                @change="adjust('radius', $event)"
-            /></label>
-            <label v-if="!['rect', 'image'].includes(a.kind)"
-              >前景<input type="color" v-model="a.color" @click="remember" />{{
-                a.color
-              }}</label
-            >
-            <label v-if="!['label', 'image', 'line'].includes(a.kind)"
-              >背景<input type="color" v-model="a.bg" @click="remember" />{{
-                a.bg
-              }}</label
-            >
-          </section>
-        </fieldset></template
-      >
-      <section>
-        <h3>画布</h3>
-        <label
-          >底色<input type="color" v-model="p.bg" @click="remember" />{{
-            p.bg
-          }}</label
+              <label v-if="!['rect', 'image'].includes(a.kind)"
+                >前景<input
+                  type="color"
+                  v-model="a.color"
+                  @click="remember"
+                />{{ a.color }}</label
+              >
+              <label v-if="!['label', 'image', 'line'].includes(a.kind)"
+                >背景<input type="color" v-model="a.bg" @click="remember" />{{
+                  a.bg
+                }}</label
+              >
+            </section>
+          </fieldset></template
         >
-        <p>ESP32-S3 · 240 × 240 px</p>
-      </section>
-    </aside>
-  </main>
-  <div
-    class="shade"
-    v-show="panel === '工作区'"
-    @click.self="!transfer && (panel = '')"
-  >
-    <div class="modal studio" role="dialog" aria-label="设备工作区">
+        <section>
+          <h3>画布</h3>
+          <label
+            >底色<input type="color" v-model="p.bg" @click="remember" />{{
+              p.bg
+            }}</label
+          >
+          <p>ESP32-S3 · 240 × 240 px</p>
+        </section>
+      </aside>
+    </main>
+    <div
+      v-show="panel === '工作区'"
+      class="modal studio toolPage"
+      aria-label="设备工作区"
+    >
       <Workspace
-        @close="panel = ''"
         :visible="panel === '工作区'"
         :live="touchSample"
         :connected="connected"
         :ask="ask"
         :send="send"
-        @connect="localHost && !connected ? (panel = '设备串口') : connect()"
+        @connect="localHost && !connected ? requestConnection() : connect()"
         @transfer="transfer = $event"
         :download="download"
         @use="
@@ -2186,21 +2267,112 @@ async function connect(com = "") {
         "
       />
     </div>
+    <div
+      v-if="pluginsOpened"
+      v-show="panel === '插件管理'"
+      class="modal toolPage pluginsPage"
+    >
+      <PluginManager v-if="localHost" ref="manager" />
+      <div class="offlinePlugins" v-else>
+        <Puzzle />
+        <h2>连接本机插件服务</h2>
+        <p>
+          在运行 PC_Monitor 的电脑上启动
+          <code>release/Start_WebUI.bat</code>，使用它打开的 127.0.0.1
+          地址管理插件。
+        </p>
+        <p>本机连接支持 M/R 连线、参数编辑和托盘控制。</p>
+      </div>
+    </div>
+    <div v-if="panel === '设备串口'" class="modal toolPage serialPage">
+      <div class="portCard">
+        <h2><Usb />设备连接</h2>
+        <template v-if="localHost && !connected">
+          <div class="actions" style="margin-top: 14px">
+            <select
+              aria-label="共享串口"
+              style="flex: 1"
+              v-model="selectedPort"
+            >
+              <option v-for="p in ports" :value="p.name">
+                {{ p.name }}{{ p.shared ? " · 已共享" : "" }}
+              </option>
+            </select>
+            <button @click="scan" :disabled="busy">刷新</button>
+            <button
+              class="primary"
+              @click="connect(selectedPort)"
+              :disabled="busy || !selectedPort"
+            >
+              共享连接
+            </button>
+          </div>
+          <p>
+            {{ bridgeStatus || "可与 Monitor 共用串口，请先断开旧版上位机。" }}
+          </p>
+        </template>
+        <p v-if="connected">
+          {{ shared ? "本机桥接 · " + shared : "Web Serial" }} ·
+          {{ identified ? "ESP32 已应答" : "等待 bk:esp" }}
+        </p>
+        <button class="outline" :disabled="busy" @click="connect()">
+          {{ connected ? "断开串口" : "Web Serial 直连" }} · 115200
+        </button>
+        <p v-if="!connected">
+          Web Serial 直连需要独占端口。仅直连时需退出 Monitor。
+        </p>
+      </div>
+      <div class="logCard">
+        <h2><Terminal />串口日志</h2>
+        <div class="actions">
+          <button :disabled="!connected" @click="send('sd:info')">
+            开机耗时与卡信息
+          </button>
+          <button :disabled="!connected" @click="send('sd:bench')">
+            只读测速
+          </button>
+          <button
+            @click="
+              lines = [];
+              reportBoot = '';
+            "
+          >
+            清空日志
+          </button>
+        </div>
+        <p v-if="reportBoot">{{ reportBoot }}</p>
+        <pre :class="{ quiet: !lines.length }">{{
+          !lines.length
+            ? "等待设备返回数据…"
+            : lines.slice().reverse().join("\n")
+        }}</pre>
+        <div class="actions">
+          <button
+            v-for="cmd in ['cn:esp', 'sa:list', 'sa:stop', 'ev:12']"
+            @click="command = cmd"
+          >
+            {{ cmd }}
+          </button>
+        </div>
+        <form @submit.prevent="send(command)">
+          <input aria-label="串口指令" v-model="command" /><button
+            class="primary"
+            :disabled="!connected"
+          >
+            发送
+          </button>
+        </form>
+      </div>
+    </div>
   </div>
   <div
     class="shade"
-    v-if="panel && panel !== '界面预览' && panel !== '工作区'"
+    v-if="panel && panel !== '界面预览' && !toolPage"
     @click.self="closePanel"
   >
     <div
       class="modal"
-      :style="
-        panel === '插件管理'
-          ? { width: 'min(990px,95vw)' }
-          : panel === '快捷键设置'
-            ? { width: 'min(770px,95vw)' }
-            : {}
-      "
+      :style="panel === '快捷键设置' ? { width: 'min(770px,95vw)' } : {}"
     >
       <h3>
         {{ panel }}<span class="grow"></span
@@ -2264,7 +2436,7 @@ async function connect(com = "") {
             <li>
               <strong>在 ESP32 上显示</strong>
               <p>
-                断电插卡后重新上电。连接设备，打开右下角「串口终端」。例如编号为
+                断电插卡后重新上电。连接设备，打开左侧「串口终端」。例如编号为
                 7，就发送 <code>su:7</code>。请将 7 换成你选的编号。
               </p>
             </li>
@@ -2278,81 +2450,6 @@ async function connect(com = "") {
           </button>
         </div>
       </div>
-      <PluginManager v-else-if="panel === '插件管理'" ref="manager" />
-      <template v-else-if="panel === '设备串口'">
-        <div class="actions" v-if="localHost">
-          <button class="outline" @click="panel = '插件管理'">插件管理</button>
-          <span>PC_Monitor · 本机桥接</span>
-        </div>
-        <template v-if="localHost && !connected">
-          <div class="actions" style="margin-top: 14px">
-            <select
-              aria-label="共享串口"
-              style="flex: 1"
-              v-model="selectedPort"
-            >
-              <option v-for="p in ports" :value="p.name">
-                {{ p.name }}{{ p.shared ? " · 已共享" : "" }}
-              </option>
-            </select>
-            <button @click="scan" :disabled="busy">刷新</button>
-            <button
-              class="primary"
-              @click="connect(selectedPort)"
-              :disabled="busy || !selectedPort"
-            >
-              共享连接
-            </button>
-          </div>
-          <p>
-            {{ bridgeStatus || "可与 Monitor 共用串口，请先断开旧版上位机。" }}
-          </p>
-        </template>
-        <p v-if="connected">
-          {{ shared ? "本机桥接 · " + shared : "Web Serial" }} ·
-          {{ identified ? "ESP32 已应答" : "等待 bk:esp" }}
-        </p>
-        <button class="outline" :disabled="busy" @click="connect()">
-          {{ connected ? "断开串口" : "Web Serial 直连" }} · 115200
-        </button>
-        <p v-if="!connected">
-          Web Serial 直连需要独占端口。仅直连时需退出 Monitor。
-        </p>
-        <div class="actions">
-          <button :disabled="!connected" @click="send('sd:info')">
-            开机耗时与卡信息
-          </button>
-          <button :disabled="!connected" @click="send('sd:bench')">
-            只读测速
-          </button>
-          <button
-            @click="
-              lines = [];
-              reportBoot = '';
-            "
-          >
-            清空日志
-          </button>
-        </div>
-        <p v-if="reportBoot">{{ reportBoot }}</p>
-        <pre>{{ lines.slice().reverse().join("\n") }}</pre>
-        <div class="actions">
-          <button
-            v-for="cmd in ['cn:esp', 'sa:list', 'sa:stop', 'ev:12']"
-            @click="command = cmd"
-          >
-            {{ cmd }}
-          </button>
-        </div>
-        <form @submit.prevent="send(command)">
-          <input v-model="command" /><button
-            class="primary"
-            :disabled="!connected"
-          >
-            发送
-          </button>
-        </form></template
-      >
       <fieldset v-else :disabled="transfer">
         <div class="actions">
           <button @click="exportFile('txt')"><Download />界面 TXT</button>
@@ -2380,7 +2477,7 @@ async function connect(com = "") {
             <button
               v-if="!connected"
               class="primary"
-              @click="panel = '设备串口'"
+              @click="requestConnection"
             >
               <Usb />连接设备
             </button>

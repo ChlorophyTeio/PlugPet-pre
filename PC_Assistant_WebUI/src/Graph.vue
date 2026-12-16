@@ -398,7 +398,7 @@ function end(e: PointerEvent) {
   margin-right: auto;
 }
 .viewport {
-  max-height: clamp(250px, calc(95vh - 365px), 570px);
+  max-height: max(260px, calc(100dvh - 354px));
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: 12px;

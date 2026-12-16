@@ -79,9 +79,7 @@ async function settings(name: string, save = false) {
   }
 }
 defineExpose({
-  canClose: () =>
-    !busy.value &&
-    (!(changed.value || dirty.value) || confirm("放弃未保存的插件修改？")),
+  unsaved: computed(() => !!(busy.value || dirty.value || changed.value)),
 });
 async function run(op: string) {
   if (busy.value) return;

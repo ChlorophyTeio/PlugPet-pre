@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import appIcon from "../../PC_Assistant/app/plugpet.ico?inline";
 import { ref, computed } from "vue";
 import Media from "./Media.vue";
 const media = ref(false);
@@ -24,7 +23,6 @@ import {
   Activity,
   Images,
   Folder,
-  X,
   FileOutput,
   ArrowDownToLine,
   FolderOpen,
@@ -54,7 +52,6 @@ const props = defineProps<{
   download: (file: Blob, name: string) => void;
 }>();
 const emit = defineEmits<{
-  close: [];
   connect: [];
   transfer: [boolean];
   use: [string];
@@ -354,14 +351,7 @@ async function transfer(write: boolean) {
 <template>
   <fieldset :disabled="pending" class="work">
     <div class="rail">
-      <div class="identity">
-        <img :src="appIcon" width="48" height="48" alt="" />
-        <div>
-          <strong>PlugPet</strong>
-          <div>ESP32-S3</div>
-        </div>
-      </div>
-      <div class="captionTitle">工作区</div>
+      <div class="captionTitle">设备工具</div>
       <div class="sections">
         <button
           :class="{ chosen: !media && !tuning }"
@@ -435,13 +425,6 @@ async function transfer(write: boolean) {
           @click="transfer(true)"
         >
           <Upload />写入设备
-        </button>
-        <button
-          aria-label="关闭工作区"
-          title="关闭工作区"
-          @click="emit('close')"
-        >
-          <X />
         </button>
       </div>
       <div class="summaryLine">
@@ -849,17 +832,11 @@ h4 {
 .work {
   min-width: 0;
 }
-:global(.studio.modal) {
-  padding: 0;
-  width: min(1440px, 96vw);
-  height: min(920px, 94dvh);
-  overflow: hidden;
-  border: 1px solid var(--line);
-}
+
 .studio .work {
   height: 100%;
   display: grid;
-  grid-template-columns: clamp(190px, 17vw, 238px) minmax(0, 1fr);
+  grid-template-columns: clamp(176px, 16vw, 232px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   --surface: #fff;
   --bg: #f2f7f9;
@@ -883,11 +860,10 @@ h4 {
 .rail {
   display: flex;
   flex-direction: column;
-  padding: 24px 14px 14px;
+  padding: 22px 10px 14px;
   border-right: 1px solid var(--line);
   overflow: auto;
 }
-.identity,
 .device,
 .bar,
 .summaryLine {
@@ -895,16 +871,8 @@ h4 {
   align-items: center;
   gap: 10px;
 }
-.identity {
-  padding: 0 8px;
-  color: var(--sub);
-  font-size: 12px;
-}
-.identity strong {
-  display: block;
-  font-size: 19px;
-  color: var(--accent);
-  margin-bottom: 3px;
+.rail .captionTitle:first-child {
+  padding-top: 0;
 }
 .captionTitle {
   padding: 26px 14px 10px;
@@ -957,9 +925,7 @@ h4 {
 .bar strong {
   font-size: 21px;
 }
-.bar button:last-child {
-  margin-left: 6px;
-}
+
 .bodyPane {
   overflow: auto;
   padding: 0 clamp(16px, 2vw, 32px) 24px;
