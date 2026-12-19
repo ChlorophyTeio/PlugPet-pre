@@ -1,0 +1,28 @@
+@echo off
+setlocal EnableExtensions DisableDelayedExpansion
+set "PORT=%~1"
+if not defined PORT set /p "PORT=ESP32-S3 port (e.g. COM4): "
+if not defined PORT exit /b 1
+set "FW=%~dp0ESP_Firmware"
+set "PYTHONPATH=%FW%\tools"
+set "PYTHONDONTWRITEBYTECODE=1"
+set "PY=py -3"
+py -3 -c "import esptool,serial" >nul 2>&1
+if errorlevel 1 set "PY=python"
+%PY% -c "import esptool,serial" >nul 2>&1
+if errorlevel 1 (
+    echo Python 3 and the release ESP_Firmware tools are required.
+    pause
+    exit /b 1
+)
+echo PlugPet S3 N16R8 only. Replaces app with serial-only TF diagnostics.
+echo Restore normal operation using DL_FW.bat after testing.
+%PY% -m esptool --chip esp32s3 -p "%PORT%" -b 460800 write_flash 0x10000 "%FW%\tf_diag.bin"
+if errorlevel 1 (
+    echo Flash failed. Enter download mode with BOOT and RESET, then retry.
+    pause
+    exit /b 1
+)
+echo Disconnect power, insert TF, reconnect with a 115200 serial terminal.
+echo Copy the log through TF RESULT. Power off fully after SPI tests.
+pause

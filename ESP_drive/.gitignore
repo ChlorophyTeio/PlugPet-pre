@@ -5,3 +5,5 @@ sdkconfig.old
 sdkconfig.esp32s3_n16r8
 sdkconfig.esp32s3_n16r8.old
 .vscode/
+sdkconfig.tf_diag
+sdkconfig.tf_diag.old
