@@ -1,6 +1,12 @@
 # PlugPet Windows 发布目录
 
-板子已有固件时，双击 [Start_WebUI.bat](Start_WebUI.bat)。全新开发板先完成「烧录 ESP32-S3 固件」。更新发布包时同时替换下面四个 WebUI 文件，保留自己的端口设置、TF 卡内容与插件配置。
+## 启动和退出
+
+解压整个 release 目录后双击 `Start_WebUI.bat`，无需安装 Node.js、Python 或编译工具。宿主使用 Windows x64 的 .NET Framework 4.x。局域网监听权限不足时尝试仅本机访问。关闭浏览器标签页后服务仍运行，双击同目录 `Stop_WebUI.bat` 可释放串口和监听端口。更新旧版前请先关闭旧服务窗口。
+
+USB 烧录和 TF 诊断需要 Python 3，可在 ESP_Firmware/python 放置可用的 Python 运行环境，也可安装 Python 并加入 PATH。源码编译脚本仍需相应开发工具。
+
+板子已有固件时，双击 [Start_WebUI.bat](Start_WebUI.bat)。全新开发板先完成「烧录 ESP32-S3 固件」。更新发布包时同时替换WebUI 文件和启停脚本，保留自己的端口设置、TF 卡内容与插件配置。
 
 ```
 release/

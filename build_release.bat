@@ -1,5 +1,17 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
+if not "%~1"=="" goto pp_entry
+if defined PLUGPET_BATCH_ACTIVE goto pp_entry
+if defined CI goto pp_entry
+set "PLUGPET_BATCH_ACTIVE=1"
+call "%~f0"
+set "PP_RC=%ERRORLEVEL%"
+if not "%PP_RC%"=="0" echo [PlugPet] %~nx0 failed with code %PP_RC%. See the messages above.
+pause
+exit /b %PP_RC%
+
+:pp_entry
+setlocal EnableExtensions DisableDelayedExpansion
 if /I "%~1"=="/?" goto usage
 if /I "%~1"=="--help" goto usage
 if not "%~2"=="" goto bad_args
@@ -65,7 +77,7 @@ call :seed "%ROOT%\release\README.md" "%OUT%\README.md"
 if not "%ERRORLEVEL%"=="0" goto fail
 if /I "%OUT%"=="%ROOT%\release" goto done
 set "STEP=Package firmware and OTA resources"
-for %%F in (DL_FW.bat NETWORK.md) do (
+for %%F in (DL_FW.bat NETWORK.md Stop_WebUI.bat) do (
     call :copy_file "%ROOT%\release\%%F" "%OUT%\%%F"
     if errorlevel 1 goto fail
 )

@@ -211,31 +211,66 @@ class Host {
             if(req.HttpMethod!="HEAD") res.OutputStream.Write(payload,0,payload.Length);
         }
     }
-    static int Main() {
+    static int Main(string[] args) {
         try {
             int port=int.Parse(Environment.GetEnvironmentVariable("WEBUI_PORT")??"8765");
             string host=Environment.GetEnvironmentVariable("WEBUI_HOST")??"127.0.0.1";
             Require(port>0 && port<=65535 && (host=="127.0.0.1" || host=="0.0.0.0"),"Invalid WEBUI_HOST or WEBUI_PORT");
             origin="http://127.0.0.1:"+port;
+            string id;
+            using(var sha=SHA256.Create())
+                id="PlugPet.Web."+BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(root.ToUpperInvariant()))).Replace("-","");
+            bool created;
+            using(var stop=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,id,out created)) {
+            if(args.Length==1 && args[0]=="--stop") {
+                if(created) { Console.WriteLine("No WebUI running from this directory."); return 0; }
+                stop.Set();
+                Console.WriteLine("Stopping PlugPet WebUI and releasing serial port.");
+                return 0;
+            }
+            if(!created) {
+                Console.WriteLine("WebUI already running from this folder. Use Stop_WebUI.bat before changing ports.");
+                if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBUI_NO_BROWSER"))) Process.Start(origin+"/");
+                return 0;
+            }
             byte[] page=File.ReadAllBytes(Path.Combine(root,"PC_Assistant.html"));
             try {detach();native=true;}catch(Exception e){Console.WriteLine(e.Message);}
             using(var server=new HttpListener()) {
                 server.Prefixes.Add(host=="0.0.0.0"?"http://+:"+port+"/":origin+"/");
-                server.Start();
-                Console.WriteLine("PlugPet WebUI: "+origin+"/ (close window to stop)");
-                if(host=="0.0.0.0") foreach(var ip in Dns.GetHostAddresses(Dns.GetHostName()))
-                    if(ip.AddressFamily==AddressFamily.InterNetwork)Console.WriteLine("LAN editor: http://"+ip+":"+port+"/");
-                if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBUI_NO_BROWSER")))
-                    try {Process.Start(origin+"/");}catch(Exception e){Console.WriteLine(e.Message);}
-                while(server.IsListening) {
-                    var task=server.GetContextAsync();
-                    while(lease!=null && !task.Wait(5000))
-                        if((DateTime.UtcNow-last).TotalSeconds>90) Close();
-                    try {Serve(task.Result,page);} catch(HttpListenerException) {} catch(IOException) {}
+                try { server.Start(); }
+                catch(HttpListenerException ex) {
+                    if(ex.ErrorCode!=5 || host!="0.0.0.0") throw;
+                    Console.WriteLine("LAN access denied. Retrying local access only.");
+                    return RunLocal(page,stop);
                 }
+                return Listen(server,stop,page,host,port);
             }
-            return 0;
+            }
         } catch(Exception e) {Console.Error.WriteLine(e.Message);return 1;}
         finally {Close();}
+    }
+    static int RunLocal(byte[] page,System.Threading.EventWaitHandle stop) {
+        using(var server=new HttpListener()) {
+            server.Prefixes.Add(origin+"/");
+            server.Start();
+            return Listen(server,stop,page,"127.0.0.1",new Uri(origin).Port);
+        }
+    }
+    static int Listen(HttpListener server,System.Threading.EventWaitHandle stop,byte[] page,string host,int port) {
+        Console.WriteLine("PlugPet WebUI: "+origin+"/ (keep this window open; closing the browser does not stop the server. Use Stop_WebUI.bat to quit.)");
+        if(host=="0.0.0.0") foreach(var ip in Dns.GetHostAddresses(Dns.GetHostName()))
+            if(ip.AddressFamily==AddressFamily.InterNetwork)Console.WriteLine("LAN editor: http://"+ip+":"+port+"/");
+        if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBUI_NO_BROWSER")))
+            try {Process.Start(origin+"/");}catch(Exception e){Console.WriteLine(e.Message);}
+        while(server.IsListening) {
+            var task=server.GetContextAsync();
+            while(!task.Wait(500)) {
+                if(stop.WaitOne(0)) return 0;
+                if(lease!=null && (DateTime.UtcNow-last).TotalSeconds>90) Close();
+            }
+            if(stop.WaitOne(0)) return 0;
+            try {Serve(task.Result,page);} catch(HttpListenerException) {} catch(IOException) {}
+        }
+        return 0;
     }
 }

@@ -7,8 +7,15 @@ set "WEBUI_PORT=8765"
 title PlugPet WebUI
 set "WEBUI_NO_BROWSER="
 if /i "%~1"=="--no-browser" set "WEBUI_NO_BROWSER=1"
+echo [PlugPet] Keep this window open. Use Stop_WebUI.bat to stop the server.
+if not exist "%~dp0PlugPetWeb.exe" goto missing
+if not exist "%~dp0PC_Assistant.html" goto missing
 "%~dp0PlugPetWeb.exe"
-if errorlevel 1 (
-    if not defined WEBUI_NO_BROWSER pause
-    exit /b 1
-)
+if "%ERRORLEVEL%"=="0" exit /b 0
+echo [FAIL] Check .NET Framework 4.8 x64, port %WEBUI_PORT% and access permissions.
+goto failed
+:missing
+echo [FAIL] Missing PlugPetWeb.exe or PC_Assistant.html. Extract the entire release folder.
+:failed
+if not defined WEBUI_NO_BROWSER pause
+exit /b 1

@@ -1,5 +1,17 @@
 @echo off
 setlocal EnableExtensions DisableDelayedExpansion
+if not "%~1"=="" goto pp_entry
+if defined PLUGPET_BATCH_ACTIVE goto pp_entry
+if defined CI goto pp_entry
+set "PLUGPET_BATCH_ACTIVE=1"
+call "%~f0"
+set "PP_RC=%ERRORLEVEL%"
+if not "%PP_RC%"=="0" echo [PlugPet] %~nx0 failed with code %PP_RC%. See the messages above.
+pause
+exit /b %PP_RC%
+
+:pp_entry
+setlocal EnableExtensions DisableDelayedExpansion
 if /I "%~1"=="/?" goto usage
 if /I "%~1"=="--help" goto usage
 if /I "%~1"=="-h" goto usage
@@ -22,13 +34,21 @@ if not exist "%FW_DIR%" mkdir "%FW_DIR%"
 
 rem ---- Locate Python 3 ----
 set "PY_CMD="
+if exist "%FW_DIR%\python\python.exe" (
+    set PY_CMD="%FW_DIR%\python\python.exe"
+    goto python_ready
+)
 py -3 -c "import sys" >nul 2>&1
 if not errorlevel 1 set "PY_CMD=py -3"
+if not defined PY_CMD (
+    where python.exe 2>nul | findstr /i /v /l "WindowsApps" >nul
+    if errorlevel 1 goto no_python
+)
 if not defined PY_CMD (
     python -c "import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)" >nul 2>&1
     if not errorlevel 1 set "PY_CMD=python"
 )
-if not defined PY_CMD if exist "%TEMP%\plugpet-pio-env\Scripts\python.exe" set PY_CMD="%TEMP%\plugpet-pio-env\Scripts\python.exe"
+:no_python
 if not defined PY_CMD (
     >&2 echo [FAIL] Python 3 was not found in PATH.
     >&2 echo        Install Python 3.7 or newer: https://www.python.org/downloads/
@@ -36,6 +56,7 @@ if not defined PY_CMD (
 )
 
 rem ---- Stage the newest build output into ESP_Firmware ----
+:python_ready
 if not exist "%TOOLS%\stage_fw.py" (
     >&2 echo [FAIL] Missing "%TOOLS%\stage_fw.py".
     exit /b 1

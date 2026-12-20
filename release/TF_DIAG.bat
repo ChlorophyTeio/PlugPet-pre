@@ -4,13 +4,30 @@ set "PORT=%~1"
 set "IMAGE=tf_diag.bin"
 if /I "%~2"=="gpio" set "IMAGE=tf_gpio.bin"
 if not defined PORT set /p "PORT=ESP32-S3 port (e.g. COM4): "
-if not defined PORT exit /b 1
+if not defined PORT (
+    echo [FAIL] Enter a COM port.
+    pause
+    exit /b 1
+)
 set "FW=%~dp0ESP_Firmware"
 set "PYTHONPATH=%FW%\tools"
 set "PYTHONDONTWRITEBYTECODE=1"
+if exist "%FW%\python\python.exe" (
+    set PY="%FW%\python\python.exe"
+    goto check_py
+)
 set "PY=py -3"
 py -3 -c "import esptool,serial" >nul 2>&1
-if errorlevel 1 set "PY=python"
+if errorlevel 1 (
+    where python.exe 2>nul | findstr /i /v /l "WindowsApps" >nul
+    if errorlevel 1 (
+        echo [FAIL] Install Python 3 from https://www.python.org/downloads/
+        pause
+        exit /b 1
+    )
+    set "PY=python"
+)
+:check_py
 %PY% -c "import esptool,serial" >nul 2>&1
 if errorlevel 1 (
     echo Python 3 and the release ESP_Firmware tools are required.
