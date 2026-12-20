@@ -1372,6 +1372,44 @@ watch(panel, (p) => {
 });
 const transfer = ref(false);
 const reportBoot = ref("");
+const clockStatus = ref("等待设备应答"), syncing = ref(false);
+let clockTimer = 0, nextSync = 0, probes = 0;
+let expectedTime = "", timeAck = false, refreshAck = false;
+
+async function syncClock() {
+  if (!connected.value || transfer.value || syncing.value || port.writable.locked) return;
+  const session = port;
+  syncing.value = true;
+  nextSync = Date.now() + 30 * 60_000;
+  clockStatus.value = "正在同步电脑时间…";
+  const now = new Date();
+  const parts = [now.getFullYear(), now.getMonth()+1, now.getDate(),
+    now.getHours(), now.getMinutes(), now.getSeconds()];
+  const padded = parts.map(n => String(n).padStart(2, "0"));
+  expectedTime = padded.slice(0,3).join("-") + " " + padded.slice(3).join(":");
+  timeAck = refreshAck = false;
+  try {
+    await send("cn:rtc," + parts.join(","));
+    if (session !== port || !connected.value || transfer.value) return;
+    await send("ef:1,rtc");
+    for (let i = 0; i < 30 && session === port && !(timeAck && refreshAck); i++)
+      await new Promise(resolve => setTimeout(resolve, 100));
+    if (session === port)
+      clockStatus.value = timeAck && refreshAck ? "设备已确认 · " + expectedTime
+        : timeAck ? "时间已设置，刷新未确认" : "设备未确认校时，请重试";
+  } catch {
+    if (session === port) clockStatus.value = "同步失败，请重试";
+  } finally {
+    if (session === port) syncing.value = false;
+  }
+}
+function clockTick() {
+  if (!connected.value || transfer.value || syncing.value || port.writable.locked) return;
+  if (!identified.value) {
+    if (probes++ < 5) void send("cn:esp").catch(() => {});
+  } else if (Date.now() >= nextSync) void syncClock();
+}
+onUnmounted(() => clearInterval(clockTimer));
 import {
   readDevice,
   webSlots,
@@ -1468,7 +1506,16 @@ function log(s: string) {
     panel.value === "工作区"
   )
     return;
-  if (!s.startsWith("→ ") && s.endsWith("bk:esp")) identified.value = true;
+  if (!s.startsWith("→ ")) {
+    if (s.endsWith("bk:esp")) identified.value = true;
+    if (syncing.value && s.includes("RTC set: " + expectedTime)) timeAck = true;
+    if (syncing.value && s.includes("RTC clock enabled")) refreshAck = true;
+    if (s.startsWith("ESP-ROM:esp32s3")) {
+      identified.value = false;
+      probes = nextSync = 0;
+      clockStatus.value = "设备重启，等待重新校时";
+    }
+  }
   const match = s.match(/^sd:boot,(\d+),(\d+),(\d+),(\d+)$/);
   if (match)
     reportBoot.value = `开机标志 ${match[1]} ms · 首帧 ${match[2]} ms · 缓存 ${match[3]} ms · 读取 ${match[4]} ms`;
@@ -1511,6 +1558,9 @@ async function connect(com = "") {
     if (!com) await port.open({ baudRate: 115200 });
     reader = port.readable.getReader();
     connected.value = true;
+    clockStatus.value = "等待设备应答";
+    probes = nextSync = 0;
+    clockTimer = window.setInterval(clockTick, 2000);
     busy.value = false;
     const decoder = new TextDecoder();
     let tail = "";
@@ -1530,6 +1580,8 @@ async function connect(com = "") {
     toast(err);
   } finally {
     connected.value = false;
+    clearInterval(clockTimer);
+    syncing.value = false;
     touchSample.value = undefined;
     shared.value = "";
     identified.value = false;
@@ -2315,6 +2367,10 @@ async function connect(com = "") {
           {{ shared ? "本机桥接 · " + shared : "Web Serial" }} ·
           {{ identified ? "ESP32 已应答" : "等待 bk:esp" }}
         </p>
+        <button v-if="connected" :disabled="syncing || transfer" @click="syncClock">
+          {{ syncing ? "同步中…" : "同步电脑时间" }}
+        </button>
+        <p v-if="connected">{{ clockStatus }} · 连接后自动校时，每 30 分钟同步</p>
         <button class="outline" :disabled="busy" @click="connect()">
           {{ connected ? "断开串口" : "Web Serial 直连" }} · 115200
         </button>
