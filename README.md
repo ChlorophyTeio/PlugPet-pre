@@ -93,9 +93,7 @@ CMD 和 DAT0–DAT3 各用约 10 kΩ 上拉到 3V3。卡座已经带上拉时可
 
 #### 免安装烧录（使用发布包）
 
-只烧录现成固件时，不需要安装 PlatformIO 或 ESP-IDF。发布包的
-`release\DL_FW.bat` 会用随包的 esptool 烧录 `release\ESP_Firmware\` 中的
-bootloader、分区表和应用镜像；本机需要 Python 3.7 或更新版本。
+Windows 10/11 x64 解压发布包后双击 `release/PlugPetFlash.exe`，选择正式固件、串口并确认。已内置 Python、esptool 和固件，无需另装开发环境。命令行仍可使用以下脚本。
 
 ```bat
 release\DL_FW.bat COM7

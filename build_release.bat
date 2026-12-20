@@ -77,7 +77,7 @@ call :seed "%ROOT%\release\README.md" "%OUT%\README.md"
 if not "%ERRORLEVEL%"=="0" goto fail
 if /I "%OUT%"=="%ROOT%\release" goto done
 set "STEP=Package firmware and OTA resources"
-for %%F in (DL_FW.bat NETWORK.md Stop_WebUI.bat) do (
+for %%F in (PlugPetFlash.exe DL_FW.bat TF_DIAG.bat TF_GPIO.bat TF_GPIO.md NETWORK.md Stop_WebUI.bat) do (
     call :copy_file "%ROOT%\release\%%F" "%OUT%\%%F"
     if errorlevel 1 goto fail
 )
