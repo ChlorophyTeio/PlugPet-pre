@@ -13,6 +13,7 @@ release/
     bootloader.bin      0x0
     partition-table.bin 0x8000
     firmware.bin        0x10000
+    ota_data_initial.bin 0x3F0000
     tools/              esptool / pyserial / intelhex 与镜像整理脚本
   PC_Assistant.exe      由 PC_Assistant\build.bat 生成并复制
   PC_Monitor/           插件宿主（托盘常驻）、配置和五个 DLL
@@ -32,17 +33,14 @@ release/
 **Python 3.7 或更新版本**（PATH 中的 `py` 或 `python`）。
 
 ```bat
-DL_FW.bat                 :: 默认 COM6、460800
+DL_FW.bat                 :: 默认 COM3、460800
 DL_FW.bat COM7            :: 指定串口
 DL_FW.bat COM7 115200     :: 指定串口和波特率（连接不稳时降低）
 DL_FW.bat --stage         :: 只刷新 ESP_Firmware，不烧录
 ```
 
-- 在源码仓库里运行时，脚本会优先把 `ESP_drive\build`（ESP-IDF）或
-  `ESP_drive\.pio\build\esp32s3_n16r8`（PlatformIO）的最新产物整理成
-  `ESP_Firmware` 里的固定文件名再烧录；发布副本没有构建目录时直接使用随包镜像。
-- 烧录写入 `0x0` 的 bootloader、`0x8000` 的分区表和 `0x10000` 的应用，
-  不会擦除 `0x400000` 起的 `petdata` 资源分区。
+- 默认使用随包镜像。仅 `--stage` 从构建目录刷新镜像。详见 [Wi-Fi 配网与 OTA](NETWORK.md)。
+- 完整刷写会更新引导程序、分区表、应用和 OTA 槽位记录，恢复从 ota_0 启动，不会擦除 `0x400000` 起的 `petdata` 资源分区。
 - 烧录前关闭占用该串口的串口助手、监视器或 PC_Assistant 串口连接。
 - 烧录完成后开发板自动复位。首次使用时，按下方步骤准备 TF 卡。
 

@@ -103,7 +103,11 @@ release\DL_FW.bat COM7 115200
 release\DL_FW.bat --stage    :: 只从 ESP_drive 构建目录刷新 ESP_Firmware
 ```
 
-在源码仓库中运行时会自动把最新构建整理到 `ESP_Firmware`；烧录前关闭占用
+默认烧录随包镜像。需要使用本地编译结果时先运行 `release\DL_FW.bat --stage`。
+
+[网络与系统](release/NETWORK.md) 支持 2.4 GHz Wi-Fi 配网、自动重连、网络校时和 OTA。旧单分区设备须先通过 USB 刷入完整发布包，后续无线升级只选 `release/ESP_Firmware/firmware.bin`。
+
+烧录前关闭占用
 串口的串口助手、监视器或上位机连接。详见 `release/README.md`。
 
 #### 从源码编译并烧录（PlatformIO）
