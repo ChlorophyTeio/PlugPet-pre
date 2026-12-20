@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import appIcon from "../../PC_Assistant/app/plugpet.ico?inline";
+import Network from "./Network.vue";
+import { Wifi } from "lucide-vue-next";
 import { ref, computed, watch, nextTick, onUnmounted } from "vue";
 import {
   Grid2X2,
@@ -665,10 +667,13 @@ function menuKey(e: KeyboardEvent) {
   buttons[dest]?.focus();
 }
 const manager = ref<InstanceType<typeof PluginManager>>();
+const network = ref<InstanceType<typeof Network>>();
+const ntpActive = ref(false);
 const destinations = [
   { key: "", label: "画布设计", icon: PanelsTopLeft },
   { key: "工作区", label: "工作区", icon: Layers },
   { key: "插件管理", label: "插件管理", icon: Puzzle },
+  { key: "网络与系统", label: "网络与系统", icon: Wifi },
   { key: "设备串口", label: "串口终端", icon: Terminal },
 ];
 const toolPage = computed(() =>
@@ -1377,6 +1382,7 @@ let clockTimer = 0, nextSync = 0, probes = 0;
 let expectedTime = "", timeAck = false, refreshAck = false;
 
 async function syncClock() {
+  if (ntpActive.value) return;
   if (!connected.value || transfer.value || syncing.value || port.writable.locked) return;
   const session = port;
   syncing.value = true;
@@ -1394,7 +1400,7 @@ async function syncClock() {
     await send("ef:1,rtc");
     for (let i = 0; i < 30 && session === port && !(timeAck && refreshAck); i++)
       await new Promise(resolve => setTimeout(resolve, 100));
-    if (session === port)
+    if (session === port && !ntpActive.value)
       clockStatus.value = timeAck && refreshAck ? "设备已确认 · " + expectedTime
         : timeAck ? "时间已设置，刷新未确认" : "设备未确认校时，请重试";
   } catch {
@@ -1489,6 +1495,14 @@ import { sample } from "./touch";
 const touchSample = ref<ReturnType<typeof sample>>();
 let touchTimeout: number;
 function log(s: string) {
+  if (s.startsWith("net:")) {
+    network.value?.receive(s);
+    if (s.startsWith("net:state,") || s === "net:time,sntp") {
+      ntpActive.value = s === "net:time,sntp" || s.split(",")[8] === "1";
+      if (ntpActive.value) clockStatus.value = "已使用网络时间";
+    }
+  }
+  if (/net:(join|pair),/.test(s)) return;
   const offset = s.indexOf("bk:touch,");
   const live =
     offset >= 0 && sample(s.slice(offset).replace(/\x1b\[[0-9;]*m/g, ""));
@@ -1511,6 +1525,7 @@ function log(s: string) {
     if (syncing.value && s.includes("RTC set: " + expectedTime)) timeAck = true;
     if (syncing.value && s.includes("RTC clock enabled")) refreshAck = true;
     if (s.startsWith("ESP-ROM:esp32s3")) {
+      ntpActive.value = false;
       identified.value = false;
       probes = nextSync = 0;
       clockStatus.value = "设备重启，等待重新校时";
@@ -1534,7 +1549,7 @@ async function send(s: string) {
     await writer.write(new TextEncoder().encode(s.trim() + "\n"));
     log("→ " + s);
   } catch (err) {
-    if (transfer.value || panel.value === "工作区") throw err;
+    if (transfer.value || panel.value === "工作区" || s.startsWith("net:")) throw err;
     toast(err);
   } finally {
     writer.releaseLock();
@@ -1580,6 +1595,7 @@ async function connect(com = "") {
     toast(err);
   } finally {
     connected.value = false;
+    ntpActive.value = false;
     clearInterval(clockTimer);
     syncing.value = false;
     touchSample.value = undefined;
@@ -2336,6 +2352,8 @@ async function connect(com = "") {
         <p>本机连接支持 M/R 连线、参数编辑和托盘控制。</p>
       </div>
     </div>
+    <Network ref="network" v-show="panel === '网络与系统'" :visible="panel === '网络与系统'"
+      :connected="connected" :send="send" @connect="requestConnection" />
     <div v-if="panel === '设备串口'" class="modal toolPage serialPage">
       <div class="portCard">
         <h2><Usb />设备连接</h2>
@@ -2367,7 +2385,7 @@ async function connect(com = "") {
           {{ shared ? "本机桥接 · " + shared : "Web Serial" }} ·
           {{ identified ? "ESP32 已应答" : "等待 bk:esp" }}
         </p>
-        <button v-if="connected" :disabled="syncing || transfer" @click="syncClock">
+        <button v-if="connected && !ntpActive" :disabled="syncing || transfer" @click="syncClock">
           {{ syncing ? "同步中…" : "同步电脑时间" }}
         </button>
         <p v-if="connected">{{ clockStatus }} · 连接后自动校时，每 30 分钟同步</p>

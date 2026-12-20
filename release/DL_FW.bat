@@ -15,7 +15,7 @@ if /I "%~1"=="--stage" (
     set "PORT="
     set "BAUD="
 )
-if not defined PORT set "PORT=COM6"
+if not defined PORT set "PORT=COM3"
 if not defined BAUD set "BAUD=460800"
 
 if not exist "%FW_DIR%" mkdir "%FW_DIR%"
@@ -28,6 +28,7 @@ if not defined PY_CMD (
     python -c "import sys; sys.exit(0 if sys.version_info[0] == 3 else 1)" >nul 2>&1
     if not errorlevel 1 set "PY_CMD=python"
 )
+if not defined PY_CMD if exist "%TEMP%\plugpet-pio-env\Scripts\python.exe" set PY_CMD="%TEMP%\plugpet-pio-env\Scripts\python.exe"
 if not defined PY_CMD (
     >&2 echo [FAIL] Python 3 was not found in PATH.
     >&2 echo        Install Python 3.7 or newer: https://www.python.org/downloads/
@@ -41,6 +42,7 @@ if not exist "%TOOLS%\stage_fw.py" (
 )
 set "IDF_BUILD=%ROOT%..\ESP_drive\build"
 set "PIO_BUILD=%ROOT%..\ESP_drive\.pio\build\esp32s3_n16r8"
+if /I not "%~1"=="--stage" goto staged
 if exist "%IDF_BUILD%\flasher_args.json" goto stage_idf
 if exist "%PIO_BUILD%\firmware.bin" goto stage_pio
 echo [stage] No build output found. Using the files already in ESP_Firmware.
@@ -58,7 +60,7 @@ echo [stage] PlatformIO build: %PIO_BUILD%
 if errorlevel 1 exit /b 1
 
 :staged
-for %%F in (bootloader.bin partition-table.bin firmware.bin) do (
+for %%F in (bootloader.bin partition-table.bin firmware.bin ota_data_initial.bin) do (
     if not exist "%FW_DIR%\%%F" (
         >&2 echo [FAIL] Missing "%FW_DIR%\%%F".
         >&2 echo        Build the firmware first, or use a complete release package.
@@ -81,7 +83,7 @@ if errorlevel 1 (
 
 echo [flash] ESP32-S3 firmware: %FW_DIR%
 echo [flash] Port "%PORT%", baud "%BAUD%"
-%PY_CMD% -m esptool --chip esp32s3 -p "%PORT%" -b "%BAUD%" --before default_reset --after hard_reset write_flash --flash_mode dio --flash_size 16MB --flash_freq 80m 0x0 "%FW_DIR%\bootloader.bin" 0x8000 "%FW_DIR%\partition-table.bin" 0x10000 "%FW_DIR%\firmware.bin"
+%PY_CMD% -m esptool --chip esp32s3 -p "%PORT%" -b "%BAUD%" --before default_reset --after hard_reset write_flash --flash_mode dio --flash_size 16MB --flash_freq 80m 0x0 "%FW_DIR%\bootloader.bin" 0x8000 "%FW_DIR%\partition-table.bin" 0x10000 "%FW_DIR%\firmware.bin" 0x3f0000 "%FW_DIR%\ota_data_initial.bin"
 set "RC=%ERRORLEVEL%"
 if not "%RC%"=="0" (
     >&2 echo [FAIL] Flash failed ^(exit %RC%^).
@@ -95,5 +97,5 @@ exit /b 0
 echo Usage: %~nx0 [--stage] [COM-port] [baud]
 echo.
 echo Flashes bootloader + partition table + application to an ESP32-S3.
-echo Defaults: COM6 and 460800. --stage only copies the build into ESP_Firmware.
+echo Defaults: COM3 and 460800. --stage only copies the build into ESP_Firmware.
 exit /b 0

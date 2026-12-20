@@ -20,6 +20,7 @@ ROLES = (
 )
 
 PIO_FILES = (
+    ("ota_data_initial.bin", "ota_data_initial.bin"),
     ("bootloader.bin", "bootloader.bin"),
     ("partitions.bin", "partition-table.bin"),
     ("partition_table.bin", "partition-table.bin"),
@@ -42,6 +43,7 @@ def copy_file(src, dst):
 
 
 def stage_idf(build, out):
+    copy_file(os.path.join(build, "ota_data_initial.bin"), os.path.join(out, "ota_data_initial.bin"))
     path = os.path.join(build, "flasher_args.json")
     with open(path, "r", encoding="utf-8-sig") as handle:
         args = json.load(handle)
@@ -65,10 +67,12 @@ def main(argv):
     build, out = argv[1], argv[2]
     os.makedirs(out, exist_ok=True)
     try:
-        if os.path.isfile(os.path.join(build, "flasher_args.json")):
+        if os.path.isfile(os.path.join(build, "firmware.bin")):
+            stage_pio(build, out)
+        elif os.path.isfile(os.path.join(build, "flasher_args.json")):
             stage_idf(build, out)
         else:
-            stage_pio(build, out)
+            return fail("missing firmware.bin or flasher_args.json")
     except (IOError, OSError, ValueError) as exc:
         return fail(str(exc))
     return 0

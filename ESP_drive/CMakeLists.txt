@@ -8,4 +8,7 @@ if(PLUGPET_PLATFORMIO)
     idf_build_set_property(DEPENDENCIES_LOCK "${CMAKE_BINARY_DIR}/dependencies.lock")
 endif()
 
+if(NOT PLUGPET_TF_DIAG AND NOT PLUGPET_TF_GPIO)
+    set(PROJECT_VER "ppnet-1.3")
+endif()
 project(esp_desk_sys)

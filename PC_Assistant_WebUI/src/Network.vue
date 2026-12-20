@@ -1,0 +1,442 @@
+<script setup lang="ts">
+import { ref, computed, watch, onUnmounted } from "vue";
+import { Wifi, Clock3, UploadCloud, RefreshCw, Usb } from "lucide-vue-next";
+const props = defineProps<{
+  visible: boolean;
+  connected: boolean;
+  send: (s: string) => Promise<void>;
+}>();
+defineEmits(["connect"]);
+const state = ref<string[]>([]),
+  aps = ref<{ name: string; rssi: number; secure: boolean }[]>([]);
+const ssid = ref(""),
+  password = ref(""),
+  message = ref(""),
+  scanning = ref(false);
+const zone = ref(480),
+  auto = ref(true),
+  pending = ref(""),
+  ip = ref(""),
+  file = ref<File>();
+const progress = ref(0),
+  uploading = ref(false),
+  paired = ref(!!localStorage.getItem("plugpet.ota.key"));
+const encoder = new TextEncoder();
+const hex = (a: Uint8Array) =>
+  Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
+const bytes = (s: string) =>
+  Uint8Array.from(s.match(/../g) || [], (x) => parseInt(x, 16));
+const name = computed(() =>
+  new TextDecoder().decode(bytes(state.value[2] || "")),
+);
+const label = computed(
+  () =>
+    (
+      ({
+        online: "已连接",
+        off: "已关闭",
+        retry: "正在重连",
+        idle: "尚未配网",
+      }) as Record<string, string>
+    )[state.value[1]] || "等待设备",
+);
+let timer = 0,
+  timeout = 0;
+async function send(s: string) {
+  if (!props.connected) return;
+  try {
+    await props.send("net:" + s);
+  } catch (e) {
+    message.value = String(e);
+  }
+}
+function receive(s: string) {
+  const v = s.split(",");
+  if (v[0] === "net:state") {
+    if (!state.value.length) {
+      zone.value = Number(v[6]);
+      auto.value = v[7] === "1";
+    }
+    state.value = v;
+    if (v[1] === "online") {
+      if (message.value === "正在连接，请稍候") message.value = "已连接";
+      ip.value = v[3];
+      localStorage.setItem("plugpet.ota.ip", v[3]);
+    }
+  } else if (v[0] === "net:ap") {
+    const n = new TextDecoder().decode(bytes(v[1]));
+    if (n && !aps.value.some((a) => a.name === n))
+      aps.value.push({ name: n, rssi: Number(v[2]), secure: v[3] !== "0" });
+  } else if (s === "net:paired" && pending.value) {
+    localStorage.setItem("plugpet.ota.key", pending.value);
+    pending.value = "";
+    paired.value = true;
+    message.value = "已与此浏览器配对";
+  } else if (v[0] === "net:error" || s === "net:done") {
+    scanning.value = false;
+    clearTimeout(timeout);
+    message.value =
+      s === "net:done"
+        ? "扫描完成，共 " + aps.value.length + " 个网络"
+        : "设备错误 · " + v[1];
+  }
+}
+defineExpose({ receive });
+ip.value = localStorage.getItem("plugpet.ota.ip") || "";
+watch(
+  () => [props.visible, props.connected],
+  () => {
+    clearInterval(timer);
+    if (!props.connected) {
+      state.value = [];
+      pending.value = "";
+      password.value = "";
+    }
+    if (props.visible && props.connected) {
+      void send("status");
+      timer = window.setInterval(() => {
+        if (!scanning.value && !uploading.value) void send("status");
+      }, 5000);
+    }
+  },
+);
+onUnmounted(() => {
+  clearTimeout(timeout);
+  clearInterval(timer);
+});
+function scan() {
+  scanning.value = true;
+  aps.value = [];
+  message.value = "正在扫描附近的 2.4 GHz 网络…";
+  timeout = window.setTimeout(() => {
+    scanning.value = false;
+    message.value = "扫描超时，请检查固件版本";
+  }, 15000);
+  void send("scan");
+}
+function join() {
+  const n = encoder.encode(ssid.value),
+    p = encoder.encode(password.value);
+  if (
+    !n.length ||
+    n.length > 32 ||
+    p.length > 63 ||
+    (p.length && p.length < 8)
+  ) {
+    message.value = "网络名需 1–32 字节，密码需 8–63 字节，开放网络请留空";
+    return;
+  }
+  message.value = "正在连接，请稍候";
+  void send("join," + hex(n) + "," + hex(p));
+  password.value = "";
+}
+function pair() {
+  if (!confirm("重新配对会替换设备原密钥及此浏览器保存的密钥。继续？")) return;
+  pending.value = hex(crypto.getRandomValues(new Uint8Array(32)));
+  void send("pair," + pending.value);
+}
+function forget() {
+  if (confirm("忘记设备保存的所有 Wi-Fi 网络？")) void send("forget");
+}
+async function upload() {
+  const key = localStorage.getItem("plugpet.ota.key");
+  if (!file.value || !key) return;
+  if (!crypto.subtle) {
+    message.value = "请通过 127.0.0.1 打开 WebUI";
+    return;
+  }
+  if (
+    !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip.value) ||
+    ip.value.split(".").some((n) => Number(n) > 255)
+  )
+    return (message.value = "请输入有效 IPv4 地址");
+  if (
+    !confirm(
+      "向 " +
+        ip.value +
+        " 上传 " +
+        file.value.name +
+        " 并重启？升级期间请勿断电。",
+    )
+  )
+    return;
+  uploading.value = true;
+  progress.value = 0;
+  message.value = "正在验证固件…";
+  try {
+    if (file.value.size > 0x1f0000) throw Error("固件超过分区大小");
+    const image = new Uint8Array(await file.value.arrayBuffer());
+    const text = (i: number) =>
+      new TextDecoder().decode(image.slice(i, i + 32)).split("\0")[0];
+    if (
+      image[0] !== 233 ||
+      !text(48).startsWith("ppnet-") ||
+      text(80) !== "esp_desk_sys"
+    )
+      throw Error("请选择 PlugPet 网络版应用 firmware.bin");
+    const url = "http://" + ip.value + "/ota";
+    const res = await fetch(url, {
+      cache: "no-store",
+      signal: AbortSignal.timeout(6000),
+    });
+    const challenge = await res.text();
+    if (!res.ok || !/^[0-9a-f]{32}$/.test(challenge)) throw Error("设备未就绪");
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", image));
+    const secret = await crypto.subtle.importKey(
+      "raw",
+      bytes(key),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["sign"],
+    );
+    const mac = new Uint8Array(
+      await crypto.subtle.sign(
+        "HMAC",
+        secret,
+        new Uint8Array([...bytes(challenge), ...digest]),
+      ),
+    );
+    message.value = "正在上传并校验…";
+    await new Promise<void>((resolve, reject) => {
+      const x = new XMLHttpRequest();
+      x.open("POST", url);
+      x.timeout = 120000;
+      if (state.value[10] && state.value[10] !== "ppnet-1.0")
+        x.upload.onprogress = (e) => {
+          if (e.lengthComputable)
+            progress.value = Math.round((e.loaded / e.total) * 100);
+        };
+      x.onload = () =>
+        x.status === 200 && x.responseText === "reboot"
+          ? resolve()
+          : reject(Error("升级未确认，请检查配对和固件"));
+      x.onerror = x.ontimeout = () =>
+        reject(Error("请求失败，请检查网络及设备版本"));
+      x.send(new Blob([hex(digest) + hex(mac), image], { type: "text/plain" }));
+    });
+    message.value = "设备已接受固件，重启后请核对版本和启动槽";
+  } catch (e) {
+    message.value = String(e);
+  } finally {
+    uploading.value = false;
+  }
+}
+</script>
+<template>
+  <div class="modal toolPage net">
+    <div class="wrap">
+      <header>
+        <div>
+          <small>ESP32-S3　/　2.4 GHz</small>
+          <h2>{{ name || "无线网络" }} · {{ label }}</h2>
+          <span v-if="state[1] === 'online'"
+            >{{ state[3] }}　{{ state[4] }} dBm</span
+          >
+          <span v-else>{{
+            connected
+              ? state[5] && state[5] !== "0"
+                ? "重连原因码 " + state[5]
+                : "等待网络信息"
+              : "连接 USB 进行配网和首次配对"
+          }}</span>
+        </div>
+        <button
+          class="primary"
+          @click="connected ? send('status') : $emit('connect')"
+        >
+          <Usb />{{ connected ? "刷新状态" : "连接设备" }}
+        </button>
+      </header>
+      <p role="status">{{ message }}</p>
+      <div class="columns">
+        <section>
+          <h3>
+            <Wifi />Wi-Fi
+            <button :disabled="!connected || scanning" @click="scan">
+              <RefreshCw />扫描
+            </button>
+          </h3>
+          <fieldset :disabled="!connected || uploading">
+            <div class="list">
+              <button
+                v-for="ap in aps"
+                :key="ap.name"
+                @click="
+                  ssid = ap.name;
+                  password = '';
+                "
+              >
+                <strong>{{ ap.name }}</strong><small
+                  >{{ ap.secure ? "加密" : "开放" }} · {{ ap.rssi }} dBm</small
+                >
+              </button>
+            </div>
+            <label
+              >网络名称<input v-model="ssid" placeholder="扫描选择或手动输入"
+            /></label>
+            <label
+              >密码<input
+                v-model="password"
+                type="password"
+                autocomplete="new-password"
+                placeholder="开放网络留空"
+                @keyup.enter="join"
+            /></label>
+            <button class="primary" :disabled="!ssid || scanning" @click="join">
+              保存并连接
+            </button>
+            <p>最多保存三个网络，断线后依次重试。请在可信电脑上配网。</p>
+            <button
+              class="outline"
+              @click="send(state[1] === 'off' ? 'on' : 'off')"
+            >
+              {{ state[1] === "off" ? "开启" : "关闭" }} Wi-Fi
+            </button>
+            <button @click="forget">忘记全部网络</button>
+          </fieldset>
+        </section>
+        <div>
+          <section>
+            <h3><Clock3 />日期与时间</h3>
+            <fieldset :disabled="!connected">
+              <label
+                ><input type="checkbox" v-model="auto" /> 自动网络校时</label
+              >
+              <label
+                >UTC 偏移（分钟，北京时间 480）<input
+                  v-model.number="zone"
+                  type="number"
+                  min="-720"
+                  max="840"
+                  step="15"
+              /></label>
+              <button
+                class="outline"
+                :disabled="!Number.isInteger(zone) || zone < -720 || zone > 840"
+                @click="send('clock,' + zone + ',' + Number(auto))"
+              >
+                应用设置
+              </button>
+              {{ state[8] === "1" ? "网络已校时" : "尚未网络同步" }}
+            </fieldset>
+          </section>
+          <section>
+            <h3><UploadCloud />无线升级</h3>
+            <p>
+              {{ state[10] || "未读取版本" }}　{{ state[11] }} ·
+              {{ paired ? "本浏览器已保存密钥" : "请先 USB 配对" }}
+            </p>
+            <button
+              class="outline"
+              :disabled="!connected || uploading"
+              @click="pair"
+            >
+              USB 配对
+            </button>
+            <label
+              >设备 IP<input v-model="ip" placeholder="192.168.1.100"
+            /></label>
+            <input
+              type="file"
+              accept=".bin"
+              @change="file = ($event.target as HTMLInputElement).files?.[0]"
+            />
+            <progress v-if="uploading" :value="progress" max="100" />
+            <button
+              class="primary"
+              :disabled="!paired || !ip || !file || uploading"
+              @click="upload"
+            >
+              {{ uploading ? progress + "%" : "上传应用固件" }}
+            </button>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+<style scoped>
+.wrap {
+  max-width: 1120px;
+  margin: auto;
+}
+header,
+section {
+  background: var(--pane);
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  padding: 24px;
+}
+header,
+h3,
+.list button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+h2 {
+  margin: 8px 0;
+}
+h3 {
+  justify-content: flex-start;
+  margin: 0 0 16px;
+  font-size: 17px;
+}
+h3 button,
+.list small {
+  margin-left: auto;
+}
+small,
+h3 svg,
+header span,
+p[role] {
+  color: var(--accent);
+}
+.columns {
+  display: grid;
+  grid-template-columns: 1.1fr 1fr;
+  gap: 16px;
+  align-items: start;
+}
+section + section {
+  margin-top: 16px;
+}
+fieldset {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+label,
+input:not([type="checkbox"]),
+progress {
+  display: block;
+  width: 100%;
+  margin: 12px 0;
+}
+input:not([type="checkbox"]) {
+  background: var(--surface);
+  padding: 11px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.list {
+  max-height: 250px;
+  overflow: auto;
+}
+.list button {
+  width: 100%;
+}
+strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+p {
+  min-height: 20px;
+  line-height: 1.6;
+}
+svg {
+  width: 18px;
+  height: 18px;
+}
+</style>

@@ -122,6 +122,8 @@
 #include "lvgl.h"
 
 #include "board_pins.h"
+#include "network.h"
+#include <stdatomic.h>
 #include "resource_flash.h"
 #include "ram_preview.h"
 
@@ -132,6 +134,7 @@ static const char *TAG = "sys";
 #define LCD_H_RES           240
 #define LCD_V_RES           240
 #define LCD_DRAW_PIXELS     (LCD_H_RES * LCD_V_RES)
+#define LCD_DMA_ROWS        16
 #define LCD_INVERT_COLOR    1
 #define LCD_RGB_ELEMENT_ORDER   LCD_RGB_ELEMENT_ORDER_RGB
 #define LCD_X_GAP           0
@@ -497,6 +500,7 @@ typedef struct {
 /* ============================ 运行时状态 ============================ */
 static esp_lcd_panel_handle_t s_lcd_panel;
 static SemaphoreHandle_t s_lcd_done_sem;
+static uint16_t *s_lcd_dma;
 static uint16_t *s_lcd_fb;          /* LVGL 输出缓冲（面板大端字节序） */
 
 static sdmmc_card_t *s_sd_card;
@@ -584,7 +588,8 @@ typedef struct {
 
 static btn_evt_state_t s_btn_state[EVT_BTN_COUNT];
 
-static bool s_rtc_enabled;
+static bool s_rtc_enabled = true;
+static atomic_bool render_alive;
 static int64_t s_rtc_last_sec;
 static rtc_label_t s_rtc_labels[SYS_RTC_LABELS];
 static int s_rtc_label_count;
@@ -815,7 +820,7 @@ static esp_err_t display_init(void)
         .miso_io_num = -1,
         .quadwp_io_num = -1,
         .quadhd_io_num = -1,
-        .max_transfer_sz = LCD_DRAW_PIXELS * sizeof(uint16_t),
+        .max_transfer_sz = LCD_H_RES * LCD_DMA_ROWS * sizeof(uint16_t),
     };
     ESP_RETURN_ON_ERROR(spi_bus_initialize(LCD_HOST, &bus_cfg, SPI_DMA_CH_AUTO),
                         TAG, "LCD spi bus init failed");
@@ -863,12 +868,17 @@ static esp_err_t display_init(void)
     ESP_RETURN_ON_ERROR(esp_lcd_panel_disp_on_off(s_lcd_panel, true),
                         TAG, "LCD display on failed");
 
-    s_lcd_fb = heap_caps_malloc(LCD_DRAW_PIXELS * sizeof(uint16_t),
-                                MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
-    if (s_lcd_fb == NULL) {
+    s_lcd_fb = heap_caps_malloc(LCD_DRAW_PIXELS * sizeof(uint16_t), IMAGE_MEMORY_CAPS);
+    s_lcd_dma = heap_caps_malloc(LCD_H_RES * LCD_DMA_ROWS * sizeof(uint16_t),
+                                 MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
+    if (!s_lcd_fb || !s_lcd_dma) {
+        free(s_lcd_fb);
+        free(s_lcd_dma);
+        s_lcd_fb = s_lcd_dma = NULL;
         ESP_LOGE(TAG, "frame buffer malloc failed");
         return ESP_ERR_NO_MEM;
     }
+    ESP_LOGI(TAG, "LCD frame: PSRAM %u bytes, DMA %u bytes", (unsigned)(LCD_DRAW_PIXELS * 2), (unsigned)(LCD_H_RES * LCD_DMA_ROWS * 2));
     memset(s_lcd_fb, 0, LCD_DRAW_PIXELS * sizeof(uint16_t));
 
     gpio_set_level(LCD_PIN_BL, 1);
@@ -1222,7 +1232,12 @@ static void ui_flush_pending(void)
 {
     if (s_ui_dirty) {
         int64_t before = esp_timer_get_time();
-        lcd_draw(0, 0, LCD_H_RES, LCD_V_RES, s_lcd_fb);
+        // Keep LVGL's complete frame in PSRAM. lcd_draw waits for DMA completion.
+        for (int y = 0; y < LCD_V_RES; y += LCD_DMA_ROWS) {
+            int rows = LCD_V_RES - y < LCD_DMA_ROWS ? LCD_V_RES - y : LCD_DMA_ROWS;
+            memcpy(s_lcd_dma, s_lcd_fb + y * LCD_H_RES, rows * LCD_H_RES * sizeof(uint16_t));
+            if (!lcd_draw(0, y, LCD_H_RES, y + rows, s_lcd_dma)) break;
+        }
         if (s_anim_job.active) {
             s_anim_job.lcd_us += esp_timer_get_time() - before;
         }
@@ -2495,7 +2510,9 @@ static void rtc_refresh_labels(bool force)
     localtime_r(&now, &tmv);
     for (int i = 0; i < s_rtc_label_count; i++) {
         char buf[96];
-        if (strftime(buf, sizeof(buf), s_rtc_labels[i].fmt, &tmv) > 0) {
+        if (tmv.tm_year < 120) {
+            lv_label_set_text(s_rtc_labels[i].obj, "--:--");
+        } else if (strftime(buf, sizeof(buf), s_rtc_labels[i].fmt, &tmv) > 0) {
             lv_label_set_text(s_rtc_labels[i].obj, buf);
         }
     }
@@ -5495,6 +5512,10 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
         break;
 
     case SYS_CMD_RTC_SET: {
+        if (network_time_valid()) {
+            puts("net:time,sntp");
+            break;
+        }
         struct tm tmv = {0};
         tmv.tm_year = cmd->rtc[0] - 1900;
         tmv.tm_mon = cmd->rtc[1] - 1;
@@ -5579,6 +5600,7 @@ static void render_task(void *arg)
         }
 
         /* RTC 时间文本（rtc=1 的 label）跨秒刷新 */
+        render_alive = true;
         rtc_tick();
 
         if (!s_cfg.loaded) {
@@ -6651,7 +6673,10 @@ static void line_flush(void)
 {
     if (s_line.len > 0) {
         s_line.buf[s_line.len] = '\0';
-        handle_line(s_line.buf);
+        if (!strncmp(s_line.buf, "net:", 4)) {
+            network_command(s_line.buf+4);
+            memset(s_line.buf, 0, sizeof(s_line.buf));
+        } else handle_line(s_line.buf);
         s_line.len = 0;
     }
 }
@@ -6849,8 +6874,9 @@ void app_main(void)
         ESP_LOGW(TAG, "Resource storage unavailable (render task will retry)");
     }
 
+    network_start();
     if (uart_ok) {
-        xTaskCreate(input_task, "sys_input", 8192, NULL, 4, NULL);
+        uart_ok = xTaskCreate(input_task, "sys_input", 8192, NULL, 4, NULL) == pdPASS;
     } else {
         ESP_LOGW(TAG, "uart init FAILED; no commands");
     }
@@ -6859,7 +6885,6 @@ void app_main(void)
         ESP_LOGW(TAG, "touch init failed; use ev:<0..12> to trigger events");
     }
 
-    while (true) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
+    vTaskDelay(pdMS_TO_TICKS(12000));
+    network_health(uart_ok && render_alive);
 }

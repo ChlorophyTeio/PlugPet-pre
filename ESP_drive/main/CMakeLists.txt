@@ -10,7 +10,7 @@ if(PLUGPET_TF_DIAG)
     return()
 endif()
 
-idf_component_register(SRCS "main.c" "resource_flash.c" "ram_preview.c"
+idf_component_register(SRCS "main.c" "network.c" "resource_flash.c" "ram_preview.c"
                        INCLUDE_DIRS "."
                        REQUIRES driver
                                 esp_timer
@@ -21,4 +21,4 @@ idf_component_register(SRCS "main.c" "resource_flash.c" "ram_preview.c"
                                 esp_driver_spi
                                 esp_driver_gpio
                                 esp_driver_uart
-                       PRIV_REQUIRES esp_partition wear_levelling)
+                       PRIV_REQUIRES esp_wifi esp_netif esp_event nvs_flash esp_http_server app_update mbedtls esp_partition wear_levelling)
