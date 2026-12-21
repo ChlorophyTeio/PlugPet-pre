@@ -165,7 +165,13 @@ watch(
   },
   { immediate: true },
 );
-defineExpose({ receive });
+const root = ref<HTMLElement>();
+function jump(id:string) {
+  const page = root.value;
+  const el = page?.querySelector('[data-section="'+id+'"]');
+  if (page && el) page.scrollTop += el.getBoundingClientRect().top - page.getBoundingClientRect().top - 70;
+}
+defineExpose({ receive, jump });
 ip.value = localStorage.getItem("plugpet.ota.ip") || "";
 watch(
   () => [props.visible, props.connected],
@@ -419,9 +425,16 @@ async function flashUsb() {
 }
 </script>
 <template>
-  <div class="modal toolPage net">
+  <div ref="root" class="modal toolPage net">
     <div class="wrap">
-      <header>
+      <div class="quickNav">
+        <button @click="jump('connect')"><Wifi />连接设备</button>
+        <button @click="jump('display')"><Monitor />显示与时间</button>
+        <button @click="jump('usb')"><Usb />有线烧录</button>
+        <button @click="jump('web')"><RefreshCw />WebUI 更新</button>
+        <button @click="jump('ota')"><UploadCloud />无线升级</button>
+      </div>
+      <header data-section="connect">
         <div>
           <small>ESP32-S3　/　2.4 GHz</small>
           <h2>{{ name || "无线网络" }} · {{ label }}</h2>
@@ -445,7 +458,7 @@ async function flashUsb() {
       </header>
       <section class="lan">
         <h3>
-          <Wifi />局域网连接 <small>ppnet-3.0</small>
+          <Wifi />局域网连接 <small v-if="state[10]">{{state[10]}}</small>
           <button
             v-if="localHost && !connected"
             :disabled="searching || busy"
@@ -573,7 +586,7 @@ async function flashUsb() {
           </fieldset>
         </section>
         <div>
-          <section>
+          <section data-section="display">
             <h3><Monitor />显示屏方向</h3>
             <div class="angles" role="group" aria-label="顺时针旋转">
               <button v-for="angle in angles" :key="angle"
@@ -619,7 +632,7 @@ async function flashUsb() {
               {{ state[8] === "1" ? "网络已校时" : "尚未网络同步" }}
             </fieldset>
           </section>
-          <section>
+          <section data-section="usb">
             <h3><Usb />有线烧录</h3>
             <p v-if="!localHost">请用 Start_WebUI.bat 打开本机 127.0.0.1 页面。</p>
             <template v-else>
@@ -645,7 +658,7 @@ async function flashUsb() {
               <small>若停在 Connecting，按住 BOOT，点按 RESET 后松开 BOOT。</small>
             </template>
           </section>
-          <section class="ota">
+          <section class="ota" data-section="web">
             <h3><RefreshCw />WebUI 更新 · {{ webVersion }}</h3>
             <template v-if="localHost">
               <div class="sourceRow">
@@ -665,7 +678,7 @@ async function flashUsb() {
             <small v-else>请在服务所在电脑通过 127.0.0.1 打开更新功能。</small>
             <a :href="releases" target="_blank" rel="noopener" style="color:var(--accent)">下载完整包（含服务程序） ↗</a>
           </section>
-          <section class="ota">
+          <section class="ota" data-section="ota">
             <h3><UploadCloud />无线升级</h3>
             <div class="pairRow">
               <div>
@@ -706,6 +719,11 @@ async function flashUsb() {
   </div>
 </template>
 <style scoped>
+.quickNav {display:flex;gap:5px;position:sticky;top:-12px;z-index:3;padding:6px;margin:0 0 14px;background:var(--pane);border:1px solid var(--line);border-radius:12px;overflow:auto}
+.quickNav button {flex:1;font-size:13px}
+.quickNav svg {color:var(--accent)}
+[data-section] {scroll-margin-top:70px}
+
 .angles {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
 .angles.mirrors {margin-top:10px; grid-template-columns:repeat(3,minmax(0,1fr))}
 .angles button {display:flex;flex-direction:column;align-items:center;gap:6px;margin:0;padding:10px 0;border:1px solid var(--line)}

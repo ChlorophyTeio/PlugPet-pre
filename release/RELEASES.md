@@ -1,12 +1,12 @@
 # PlugPet 发布编号与下载说明
 
-## 下载 261201
+## 下载 261203
 
-打开 [正式版 Assets](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261201)，按用途选择一个附件。
+打开 [正式版 Assets](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261203)，按用途选择一个附件。
 
 | 文件 | 用途 |
 | --- | --- |
-| PlugPet-Windows-x64-261201.zip | 首次安装或更新上位机。完整解压后运行 release/Start_WebUI.bat。首次刷机请用有线烧录。 |
+| PlugPet-Windows-x64-261203.zip | 首次安装或更新上位机。完整解压后运行 release/Start_WebUI.bat。首次刷机请用有线烧录。 |
 | firmware.bin | 已使用 ppnet 分区的 ESP32-S3 N16R8 可直接使用此应用镜像升级。 |
 
 GitHub 自动生成的 Source code 是源码。更新前备份自定义配置和 TF 卡资源。
@@ -14,6 +14,8 @@ GitHub 自动生成的 Source code 是源码。更新前备份自定义配置和
 ## 版本号
 
 六位编号 YYMMNN 依次表示两位年份、月份和当月发布序号。2026 年 12 月第一版为 261201，第二版为 261202。2027 年 1 月从 270101 开始。每月序号从 01 到 99，同一批次的预览版与正式版可共用编号，通过通道区分。已发布的编号不重复用于其他构建。
+
+261203 改进无线投屏，固件与 261202 相同，均为 ppnet-3.2。已有 261202 的用户可热更新页面，Windows 后台视频选择框修复需要更新完整包。
 
 261201 对应固件内部版本 ppnet-3.1。仅更新上位机时，设备显示的内部版本可能保持不变。
 

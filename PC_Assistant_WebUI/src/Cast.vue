@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, onBeforeUnmount, watch } from "vue";
 import {
+  Image as ImageIcon,
   Camera,
   Monitor,
   Film,
@@ -13,8 +14,9 @@ import { viewport, castSession } from "./cast";
 const props = defineProps<{ ip: string }>();
 defineEmits(["network"]);
 const canvas = ref<HTMLCanvasElement>(),
-  video = ref<HTMLVideoElement>(),
-  picker = ref<HTMLInputElement>();
+  video = ref<HTMLVideoElement>();
+const still = ref<ImageBitmap>(), switching = ref(false);
+const sourceKind = ref("");
 const ready = ref(false),
   active = ref(false),
   paused = ref(true),
@@ -76,11 +78,14 @@ function clear() {
   decoder = undefined;
   image?.close();
   image = undefined;
+  still.value?.close();
+  still.value = undefined;
   index = due = 0;
   loading = false;
   duration.value = time.value = 0;
   ready.value = false;
   paused.value = true;
+  sourceKind.value = "";
   name.value = "选择播放来源";
   message.value = "";
   reset();
@@ -92,7 +97,7 @@ function stop() {
   paused.value = true;
   video.value?.pause();
   if (stream) clear();
-  else if (!decoder && video.value) video.value.currentTime = 0;
+  else if (!still.value && !decoder && video.value) video.value.currentTime = 0;
 }
 async function gifFrame() {
   const d = decoder;
@@ -135,10 +140,10 @@ function render(now: number) {
   }
   const v = video.value!,
     c = canvas.value!;
-  if (!image && v.readyState < 2) return;
+  if (!still.value && !image && v.readyState < 2) return;
   const r = viewport(
-    image?.displayWidth || v.videoWidth,
-    image?.displayHeight || v.videoHeight,
+    still.value?.width || image?.displayWidth || v.videoWidth,
+    still.value?.height || image?.displayHeight || v.videoHeight,
     fill.value,
     zoom.value,
     x.value,
@@ -147,21 +152,59 @@ function render(now: number) {
   const ctx = c.getContext("2d", { alpha: false })!;
   ctx.fillStyle = "black";
   ctx.fillRect(0, 0, 240, 240);
-  ctx.drawImage(image || v, r.left, r.top, r.width, r.height);
+  ctx.drawImage(still.value || image || v, r.left, r.top, r.width, r.height);
   ready.value = true;
-  if (!decoder) {
+  if (!decoder && !still.value) {
     time.value = v.currentTime;
     duration.value = Number.isFinite(v.duration) ? v.duration : 0;
   }
 }
+function chooseFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = "";
+  if (file) void open("file", file);
+}
+function dropFile(event: DragEvent) {
+  const file = event.dataTransfer?.files[0];
+  if (file && !pending.value) void open("file", file);
+}
 async function open(source: "file" | "screen" | "camera", file?: File) {
   if (source === "file" && !file) return;
-  clear();
-  const epoch = version;
+  if (switching.value) return;
+  switching.value = true;
+  let epoch = version;
+  let replacing = false;
+  let media: MediaStream | undefined;
+  let bitmap: ImageBitmap | undefined;
   try {
+    problem.value = "";
+    const gif = file && (file.type === "image/gif" || /\.gif$/i.test(file.name));
+    if (!file) {
+      // Request capture within the click gesture. Cancelling keeps the old preview.
+      if (!navigator.mediaDevices || (source === "screen" && !navigator.mediaDevices.getDisplayMedia))
+        throw Error("共享屏幕和摄像头需要在 Chrome 或 Edge 通过 127.0.0.1 或 HTTPS 打开");
+      media = source === "screen"
+        ? await navigator.mediaDevices.getDisplayMedia({video:true,audio:false})
+        : await navigator.mediaDevices.getUserMedia({video:true,audio:false});
+    } else if (!gif && (file.type.startsWith("image/") || /\.(png|jpe?g|webp|bmp|avif)$/i.test(file.name))) {
+      bitmap = await createImageBitmap(file);
+    }
+    if (epoch !== version) return;
+    if (job.value?.running && !leaving.value) {
+      await background("stop");
+      if (problem.value || epoch !== version) return;
+    }
+    clear();
+    replacing = true;
+    epoch = version;
     const v = video.value!;
+    sourceKind.value = file ? (gif || bitmap ? "picture" : "video") : source;
     name.value = file?.name || (source === "screen" ? "屏幕共享" : "摄像头");
-    if (file && /\.gif$/i.test(file.name)) {
+    if (bitmap) {
+      still.value = bitmap;
+      bitmap = undefined;
+    } else if (file && gif) {
       const D = (window as any).ImageDecoder;
       if (!D) throw Error("GIF 请使用新版 Chrome 或 Edge 打开本机地址");
       const bytes = await file.arrayBuffer();
@@ -173,38 +216,41 @@ async function open(source: "file" | "screen" | "camera", file?: File) {
       if (file) {
         url = URL.createObjectURL(file);
         v.src = url;
-      } else {
-        const media =
-          source === "screen"
-            ? await navigator.mediaDevices.getDisplayMedia({
-                video: true,
-                audio: false,
-              })
-            : await navigator.mediaDevices.getUserMedia({
-                video: true,
-                audio: false,
-              });
-        if (epoch !== version) {
-          media.getTracks().forEach((t) => t.stop());
-          return;
-        }
+      } else if (media) {
         stream = media;
         v.srcObject = media;
         media.getVideoTracks()[0].onended = clear;
+        media = undefined;
       }
-      await v.play();
+      if (file) await v.play();
+      else void v.play().catch(e => { if (epoch === version) { clear(); problem.value = String(e); } });
     }
     if (version === epoch) {
       paused.value = false;
-      paint(performance.now());
+      if (still.value) { last = -Infinity; render(performance.now()); }
+      else paint(performance.now());
     }
   } catch (e) {
     if (version === epoch) {
-      clear();
-      message.value = String(e);
+      const badVideo = file && url && video.value?.error;
+      if (replacing) clear();
+      if (badVideo) message.value = "无法解码视频，请尝试 H.264 MP4 或 WebM";
+      else problem.value = e instanceof DOMException && e.name === "NotAllowedError" ? "已取消共享或未授予权限" : String(e);
     }
+  } finally {
+    bitmap?.close();
+    media?.getTracks().forEach(t => t.stop());
+    switching.value = false;
   }
 }
+let stillChanged = false;
+watch([zoom, x, y, fill], () => {
+  if (still.value) {
+    last = -Infinity;
+    render(performance.now());
+    stillChanged = true;
+  }
+});
 async function toggle() {
   if (!decoder) {
     if (paused.value) await video.value!.play();
@@ -229,7 +275,7 @@ async function start() {
   stopping = false;
   message.value = "正在连接…";
   try {
-    if (paused.value) await toggle();
+    if (paused.value && !still.value) await toggle();
     const session = await castSession(props.ip, ctrl.signal);
     let first = true,
       frames = 0,
@@ -242,7 +288,8 @@ async function start() {
         break;
       }
       if (document.hidden) render(begin);
-      const hold = paused.value && !first;
+      const hold = (paused.value || !!still.value) && !first && !stillChanged;
+      stillChanged = false;
       const data = hold
         ? new Uint8Array([1]).buffer
         : await (await jpeg()).arrayBuffer();
@@ -294,6 +341,7 @@ type Task = {
   duration: number;
   preview?: string;
 };
+const leaving = ref(false);
 const job = ref<Task>(),
   problem = ref(""),
   pending = ref(false);
@@ -332,9 +380,10 @@ async function background(action = "status", value?: number | boolean) {
       ...settings,
     });
     if (id !== serial) return;
-    if (result.running && !job.value?.running) clear();
+    if (action === "stop") leaving.value = result.running;
+    if (!result.running) leaving.value = false;
+    if (result.running && !job.value?.running && !leaving.value) clear();
     job.value = result;
-    problem.value = "";
   } catch (e) {
     if (id === serial) problem.value = String(e);
   } finally {
@@ -352,19 +401,33 @@ onBeforeUnmount(() => {
 });
 </script>
 <template>
-  <div class="modal toolPage cast">
+  <div class="modal toolPage cast" @dragover.prevent @drop.prevent="dropFile">
     <div class="wrap">
       <header>
         <div>
           <h2>无线投屏</h2>
           <p>240 × 240 · 临时播放，不写入 TF 卡或 Flash</p>
         </div>
-        <button @click="$emit('network')">
+        <button :class="ip ? 'outline' : 'primary'" @click="$emit('network')">
           {{ ip ? "Wi-Fi · " + ip : "连接无线设备" }}
         </button>
       </header>
       <p v-if="problem" role="status">{{ problem }}</p>
-      <div v-if="job?.running" class="grid">
+      <div class="sources">
+        <label class="choose" :class="{selected:sourceKind==='picture'}"><ImageIcon />图片 / GIF
+          <input type="file" aria-label="选择图片或 GIF" :disabled="switching || pending"
+            accept="image/png,image/jpeg,image/webp,image/bmp,image/avif,image/gif,.png,.jpg,.jpeg,.webp,.bmp,.avif,.gif"
+            @change="chooseFile" />
+        </label>
+        <label class="choose" :class="{selected:sourceKind==='video'}"><Film />选择视频
+          <input type="file" aria-label="选择视频" :disabled="switching || pending"
+            accept="video/*,.mp4,.m4v,.mov,.webm,.mkv,.avi" @change="chooseFile" />
+        </label>
+        <button :disabled="switching || pending" :aria-pressed="sourceKind==='screen'" @click="open('screen')"><Monitor />共享屏幕</button>
+        <button :disabled="switching || pending" :aria-pressed="sourceKind==='camera'" @click="open('camera')"><Camera />摄像头</button>
+      </div>
+      <p v-if="job?.running && !leaving">选择新来源会结束后台串流。共享屏幕前请隐藏敏感内容。</p>
+      <div v-if="job?.running && !leaving" class="grid">
         <section>
           <div class="screen">
             <img
@@ -405,7 +468,7 @@ onBeforeUnmount(() => {
             可以关闭浏览器。保留 PlugPetWeb
             服务窗口，重新打开「无线投屏」即可继续控制。
           </p>
-          <div v-if="job.name" class="row">
+          <div v-if="job.name" class="castRow">
             <button
               class="primary"
               :disabled="pending"
@@ -424,17 +487,17 @@ onBeforeUnmount(() => {
               />循环播放</label
             >
           </div>
-          <p v-else>请在 Windows 文件选择框中选择视频或点击取消。</p>
+          <p v-else>请在 Windows 文件选择框中选择视频或点击取消。<button :disabled="pending" @click="background('stop')">返回浏览器投屏</button></p>
           <p>预览为低频采样。重新选择视频前请结束当前串流。</p>
         </section>
       </div>
-      <div v-else class="grid">
+      <div v-show="!job?.running || leaving" class="grid">
         <section>
           <div class="screen">
             <canvas ref="canvas" width="240" height="240" v-show="ready" />
             <div v-if="!ready">
               <Monitor :size="48" />
-              <p>选择来源，在这里预览</p>
+              <p>点击上方选择来源，或拖入图片、GIF、视频</p>
             </div>
           </div>
           <video ref="video" playsinline :loop="loop" @ended="stop" hidden />
@@ -455,7 +518,7 @@ onBeforeUnmount(() => {
               )
             "
           />
-          <div class="row">
+          <div class="castRow">
             <button
               class="primary"
               :disabled="!ip || !ready || active"
@@ -463,67 +526,31 @@ onBeforeUnmount(() => {
             >
               <Cast />{{ active ? "投屏中" : "开始投屏" }}
             </button>
-            <button :disabled="!ready" @click="toggle">
+            <button v-if="ready && !still" :disabled="!ready" @click="toggle">
               {{ paused ? "播放" : "暂停" }}
             </button>
-            <button :disabled="!ready" @click="stop"><Square />停止</button>
+            <button v-if="active" @click="stop"><Square />停止</button>
             <button v-if="ready" @click="clear">关闭来源</button>
           </div>
           <p role="status">
             {{
               message ||
               (!ip
-                ? "请先在「网络与系统」无线连接 ppnet-3.1 设备。"
+                ? "当前仅本地预览。连接 Wi-Fi 设备后即可投屏。"
                 : "音频在电脑播放，离开本页将停止投屏。")
             }}
           </p>
         </section>
         <section>
-          <template v-if="localHost">
-            <h3>后台串流</h3>
-            <div class="row">
-              <button
-                class="primary"
-                :disabled="!ip || active || pending"
-                @click="background('start')"
-              >
-                <Film />选择视频并后台播放
-              </button>
-            </div>
-            <p>
-              关闭浏览器仍可播放。使用下方画面设置，建议选择 H.264 MP4。请保持
-              WebUI 服务窗口开启。
-            </p>
-            <p v-if="job?.status" role="status">{{ job.status }}</p></template
-          >
-          <h3>浏览器投屏</h3>
-          <input
-            hidden
-            type="file"
-            ref="picker"
-            accept="video/*,image/gif"
-            @change="
-              open('file', picker!.files?.[0]);
-              picker!.value = '';
-            "
-          />
-          <div class="row">
-            <button @click="picker?.click()"><Film />视频 / GIF</button>
-            <button @click="open('screen')"><Monitor />共享屏幕</button>
-            <button @click="open('camera')"><Camera />摄像头</button>
-          </div>
-          <p>
-            共享屏幕前，请隐藏敏感内容。放大后调整水平和垂直位置，选取投屏区域。
-          </p>
           <div class="bar">
             <h3><Settings2 />画面调整</h3>
-            <button @click="reset">重置</button>
+            <button class="outline" @click="reset">重置画面</button>
           </div>
-          <div class="row">
+          <div class="castRow">
             <label><input type="checkbox" v-model="fill" />填满屏幕</label
             ><label><input type="checkbox" v-model="loop" />循环播放</label>
           </div>
-          <label
+          <label class="slider"
             >缩放 · {{ Math.round(zoom * 100) }}%<input
               type="range"
               min="1"
@@ -531,7 +558,7 @@ onBeforeUnmount(() => {
               step=".05"
               v-model.number="zoom"
           /></label>
-          <label
+          <label class="slider"
             >水平位置<input
               type="range"
               min="0"
@@ -539,7 +566,7 @@ onBeforeUnmount(() => {
               step=".001"
               v-model.number="x"
           /></label>
-          <label
+          <label class="slider"
             >垂直位置<input
               type="range"
               min="0"
@@ -547,14 +574,14 @@ onBeforeUnmount(() => {
               step=".001"
               v-model.number="y"
           /></label>
-          <label
+          <label class="slider"
             >目标帧率 · {{ fps }} fps<input
               type="range"
               min="5"
               max="25"
               v-model.number="fps"
           /></label>
-          <label
+          <label class="slider"
             >JPEG 画质 · {{ Math.round(quality * 100) }}%<input
               type="range"
               min=".3"
@@ -562,19 +589,47 @@ onBeforeUnmount(() => {
               step=".01"
               v-model.number="quality"
           /></label>
+          <div v-if="localHost" class="background">
+            <h3><Film />后台视频</h3>
+            <p>{{ leaving ? "正在结束旧任务，请关闭旧选择框。" : !ip ? "先连接无线设备。离线预览请用顶部「选择视频」。" : active ? "请先停止浏览器投屏。" : "从 Windows 选择视频。关闭浏览器后仍可播放，请保留服务窗口。" }}</p>
+            <button class="outline" :disabled="!ip || active || pending || switching || leaving" @click="background('start')">选择视频并后台播放</button>
+            <p v-if="job?.status && !leaving" role="status">{{ job.status }}</p>
+          </div>
         </section>
       </div>
     </div>
   </div>
 </template>
 <style scoped>
+.cast header {height:auto;background:transparent;border:0;padding:0}
+.cast header p {margin:6px 0 0;color:var(--quiet)}
+.cast .sources :is(.selected,[aria-pressed=true]) {color:var(--accent);background:var(--wash);border-color:var(--accent)}
+.cast .slider {display:grid;grid-template-columns:145px minmax(0,1fr);margin:0;min-height:44px}
+.cast .slider input {margin:0}
+.cast .background {border-top:1px solid var(--line);padding-top:18px;margin-top:18px}
+.cast .background p {color:var(--quiet)}
+.cast .background button {width:100%}
+.cast input {accent-color:var(--primary-fill)}
+.cast .screen p {max-width:240px;padding:0 10px}
+.cast .castRow .primary {flex:1;min-height:40px}
+.sources {display:grid; grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px;margin:16px 0}
+.sources :is(button,.choose) {min-height:42px;justify-content:center;background:var(--pane);border:1px solid var(--line);border-radius:8px;margin:0;color:inherit;font-size:14px}
+.sources .choose {position:relative;overflow:hidden}
+.sources .choose input[type=file] {position:absolute;inset:0;width:100%;height:100%;padding:0;margin:0;opacity:0;cursor:pointer}
+.choose input::file-selector-button {cursor:pointer}
+.sources :is(.choose,button):is(:hover,:focus-within) {border-color:var(--accent);color:var(--accent)}
+.sources .choose:has(:disabled) {opacity:.4}
+.cast input[type=checkbox] {width:auto}
+.cast .bar strong {min-width:0}
+.cast .grid {align-items:start}
+
 .wrap {
   max-width: 1100px;
   margin: auto;
 }
 header,
 .bar,
-.row,
+.castRow,
 h3 {
   display: flex;
   align-items: center;
@@ -592,7 +647,7 @@ h3 {
 }
 .grid {
   display: grid;
-  grid-template-columns: 1.3fr 1fr;
+  grid-template-columns: minmax(0,1.3fr) minmax(0,1fr);
   gap: 18px;
 }
 section {
@@ -605,10 +660,10 @@ section {
 .screen {
   display: grid;
   place-items: center;
-  background: #080b10;
+  background: #0b0b0b;
   color: #aab6c6;
   text-align: center;
-  width: min(100%, 440px);
+  width: min(100%, clamp(240px, 45vh, 440px));
   aspect-ratio: 1;
   margin: 0 auto 20px;
   border-radius: 12px;
@@ -619,7 +674,7 @@ canvas,
   width: 100%;
   height: 100%;
 }
-.row {
+.castRow {
   margin: 16px 0;
 }
 small,

@@ -75,6 +75,33 @@ sealed class BackgroundCast {
         dispatcher.BeginInvoke(new Action(Play));
         Dispatcher.Run();
     }
+    [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr owner);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd,uint message,IntPtr w,IntPtr l);
+    bool ChooseVideo(Microsoft.Win32.OpenFileDialog picker) {
+        // Give the STA picker its own taskbar entry and keep it above the browser.
+        var owner=new Window {
+            Title=picker.Title, Width=1, Height=1, WindowStyle=WindowStyle.None,
+            WindowStartupLocation=WindowStartupLocation.CenterScreen,
+            ShowInTaskbar=true, Topmost=true, Opacity=0
+        };
+        var timer=new DispatcherTimer { Interval=TimeSpan.FromMilliseconds(150) };
+        try {
+            owner.Show();
+            owner.Activate();
+            var handle=new System.Windows.Interop.WindowInteropHelper(owner).Handle;
+            timer.Tick+=(s,e)=>{
+                if(!quit.IsCancellationRequested)return;
+                var dialog=GetLastActivePopup(handle);
+                if(dialog!=IntPtr.Zero && dialog!=handle)
+                    PostMessage(dialog,0x0010,IntPtr.Zero,IntPtr.Zero); // WM_CLOSE on our picker
+            };
+            timer.Start();
+            return picker.ShowDialog(owner)==true;
+        } finally {
+            timer.Stop();
+            owner.Close();
+        }
+    }
     async void Play() {
         MediaPlayer player=null;
         Video video=null;
@@ -82,7 +109,7 @@ sealed class BackgroundCast {
             var picker=new Microsoft.Win32.OpenFileDialog {
                 Title="PlugPet · 选择后台播放的视频",Filter="视频|*.mp4;*.m4v;*.wmv;*.avi;*.mov;*.webm"
             };
-            if(picker.ShowDialog()!=true) {status="已取消";return;}
+            if(!ChooseVideo(picker)) {status="已取消";return;}
             quit.Token.ThrowIfCancellationRequested();
             name=Path.GetFileName(picker.FileName);
             status="正在打开视频";

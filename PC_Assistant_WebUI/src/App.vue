@@ -1736,7 +1736,7 @@ async function connect(com = "", ip = "") {
       </button>
       </template>
       <div class="grow"></div>
-      <div class="boardMark"><Cpu /><span>WebUI · {{ webVersion }}</span></div>
+      <button class="boardMark" title="检查 WebUI 更新" :disabled="transfer" @click="navigate('网络与系统'); nextTick(() => network?.jump('web'))"><Cpu /><span>WebUI · {{ webVersion }}</span></button>
     </div>
     <main v-show="!toolPage">
       <aside>
@@ -2370,7 +2370,7 @@ async function connect(com = "", ip = "") {
         <p>本机连接支持 M/R 连线、参数编辑和托盘控制。</p>
       </div>
     </div>
-    <Cast v-if="panel === '无线投屏'" :ip="shared.startsWith('Wi-Fi ') ? shared.slice(6) : ''" @network="navigate('网络与系统')" />
+    <Cast v-if="panel === '无线投屏'" :ip="shared.startsWith('Wi-Fi ') ? shared.slice(6) : ''" @network="navigate('网络与系统'); nextTick(() => network?.jump('connect'))" />
     <Network :wireless="shared.startsWith('Wi-Fi ')" :busy="busy" @wireless="connect('', $event)" @disconnect="connect()" ref="network" v-show="panel === '网络与系统'" :visible="panel === '网络与系统'"
       :connected="connected" :send="send" @connect="requestConnection" />
     <div v-if="panel === '设备串口'" class="modal toolPage serialPage">
