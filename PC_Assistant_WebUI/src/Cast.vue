@@ -8,6 +8,7 @@ import {
   Square,
   Settings2,
 } from "lucide-vue-next";
+import { bridge, localHost } from "./bridge";
 import { viewport, castSession } from "./cast";
 const props = defineProps<{ ip: string }>();
 defineEmits(["network"]);
@@ -282,6 +283,73 @@ async function start() {
     if (controller === ctrl) cancel();
   }
 }
+type Task = {
+  running: boolean;
+  paused: boolean;
+  loop: boolean;
+  status?: string;
+  ip: string;
+  name: string;
+  position: number;
+  duration: number;
+  preview?: string;
+};
+const job = ref<Task>(),
+  problem = ref(""),
+  pending = ref(false);
+let polling = false,
+  serial = 0;
+function clock(ms: number) {
+  const s = Math.floor(ms / 1000);
+  return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+}
+async function background(action = "status", value?: number | boolean) {
+  if (!localHost || (action === "status" && (pending.value || polling))) return;
+  const id = ++serial;
+  if (action === "status") polling = true;
+  else {
+    pending.value = true;
+    problem.value = "";
+  }
+  try {
+    const settings =
+      action === "start"
+        ? {
+            ip: props.ip,
+            key: localStorage.getItem("plugpet.ota.key"),
+            quality: Math.round(quality.value * 100),
+            fps: fps.value,
+            zoom: zoom.value,
+            x: x.value,
+            y: y.value,
+            loop: loop.value,
+            fill: fill.value,
+          }
+        : {};
+    const result = await bridge<Task>("backgroundCast", {
+      action,
+      value,
+      ...settings,
+    });
+    if (id !== serial) return;
+    if (result.running && !job.value?.running) clear();
+    job.value = result;
+    problem.value = "";
+  } catch (e) {
+    if (id === serial) problem.value = String(e);
+  } finally {
+    if (action === "status") polling = false;
+    else pending.value = false;
+  }
+}
+void background();
+const timer = window.setInterval(() => {
+  if (!document.hidden && !active.value) void background();
+}, 900);
+onBeforeUnmount(() => {
+  serial++;
+  clearInterval(timer);
+});
 </script>
 <template>
   <div class="modal toolPage cast">
@@ -295,7 +363,72 @@ async function start() {
           {{ ip ? "Wi-Fi · " + ip : "连接无线设备" }}
         </button>
       </header>
-      <div class="grid">
+      <p v-if="problem" role="status">{{ problem }}</p>
+      <div v-if="job?.running" class="grid">
+        <section>
+          <div class="screen">
+            <img
+              v-if="job.preview"
+              :src="'data:image/jpeg;base64,' + job.preview"
+              alt="后台画面"
+            />
+            <p v-else>{{ job.status }}</p>
+          </div>
+          <div class="bar">
+            <strong>{{ job.name || "选择视频" }}</strong
+            ><small>{{ job.ip }}</small>
+          </div>
+          <template v-if="job.duration">
+            <input
+              aria-label="后台播放进度"
+              type="range"
+              min="0"
+              :max="job.duration"
+              :value="job.position"
+              @change="
+                background(
+                  'seek',
+                  Number(($event.target as HTMLInputElement).value),
+                )
+              "
+            />
+            <div class="bar">
+              <small
+                >{{ clock(job.position) }} / {{ clock(job.duration) }}</small
+              ><span>{{ job.status }}</span>
+            </div>
+          </template>
+        </section>
+        <section>
+          <h3><Film />后台串流</h3>
+          <p>
+            可以关闭浏览器。保留 PlugPetWeb
+            服务窗口，重新打开「无线投屏」即可继续控制。
+          </p>
+          <div v-if="job.name" class="row">
+            <button
+              class="primary"
+              :disabled="pending"
+              @click="background('pause', !job.paused)"
+            >
+              {{ job.paused ? "继续" : "暂停" }}
+            </button>
+            <button :disabled="pending" @click="background('stop')">
+              <Square />结束串流
+            </button>
+            <label
+              ><input
+                type="checkbox"
+                :checked="job.loop"
+                @change="background('loop', !job.loop)"
+              />循环播放</label
+            >
+          </div>
+          <p v-else>请在 Windows 文件选择框中选择视频或点击取消。</p>
+          <p>预览为低频采样。重新选择视频前请结束当前串流。</p>
+        </section>
+      </div>
+      <div v-else class="grid">
         <section>
           <div class="screen">
             <canvas ref="canvas" width="240" height="240" v-show="ready" />
@@ -346,7 +479,24 @@ async function start() {
           </p>
         </section>
         <section>
-          <h3>播放来源</h3>
+          <template v-if="localHost">
+            <h3>后台串流</h3>
+            <div class="row">
+              <button
+                class="primary"
+                :disabled="!ip || active || pending"
+                @click="background('start')"
+              >
+                <Film />选择视频并后台播放
+              </button>
+            </div>
+            <p>
+              关闭浏览器仍可播放。使用下方画面设置，建议选择 H.264 MP4。请保持
+              WebUI 服务窗口开启。
+            </p>
+            <p v-if="job?.status" role="status">{{ job.status }}</p></template
+          >
+          <h3>浏览器投屏</h3>
           <input
             hidden
             type="file"
@@ -464,7 +614,8 @@ section {
   border-radius: 12px;
   overflow: hidden;
 }
-canvas {
+canvas,
+.screen img {
   width: 100%;
   height: 100%;
 }

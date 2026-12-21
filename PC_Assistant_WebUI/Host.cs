@@ -178,6 +178,7 @@ class Host {
     }
     static object Api(Map b) {
         string op=(string)b["op"];
+        if(op=="backgroundCast")return BackgroundCast.Api(b);
         if(op=="wifiProfile") {
             string path=Path.Combine(dir,"wireless.dat");
             if(b.ContainsKey("enable")) {
@@ -282,7 +283,7 @@ class Host {
             }
             }
         } catch(Exception e) {Console.Error.WriteLine(e.Message);return 1;}
-        finally {Close();}
+        finally {BackgroundCast.Stop();Close();}
     }
     static int RunLocal(byte[] page,System.Threading.EventWaitHandle stop) {
         using(var server=new HttpListener()) {

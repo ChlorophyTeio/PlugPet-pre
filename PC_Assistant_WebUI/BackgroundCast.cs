@@ -1,0 +1,361 @@
+using System;
+using System.IO;
+using System.Net;
+using System.Net.WebSockets;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Media;
+
+using System.Windows.Threading;
+using Map=System.Collections.Generic.Dictionary<string,object>;
+
+// One local playback session. No remote file paths, no media copies on disk.
+sealed class BackgroundCast {
+    static BackgroundCast current;
+    readonly CancellationTokenSource quit=new CancellationTokenSource();
+    readonly byte[] secret;
+    readonly string ip;
+    readonly int fps,quality;
+    readonly bool fill;
+    readonly double zoom,x,y;
+    volatile bool paused,loop,running=true;
+    volatile string name="",status="请选择本地视频";
+    volatile int position,duration;
+    int seek=-1;
+    volatile string preview;
+    BackgroundCast(Map b) {
+        IPAddress addr;
+        if(!IPAddress.TryParse((string)b["ip"],out addr) || addr.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork)
+            throw new ArgumentException("设备 IP 无效");
+        ip=addr.ToString();
+        var hex=(string)b["key"];
+        if(hex==null || hex.Length!=64)throw new ArgumentException("请先 USB 配对");
+        secret=new byte[32];
+        for(int i=0;i<32;i++)secret[i]=Convert.ToByte(hex.Substring(i*2,2),16);
+        fps=(int)Number(b,"fps",5,25);
+        quality=(int)Number(b,"quality",30,90);
+        zoom=Number(b,"zoom",1,12);
+        x=Number(b,"x",0,1);
+        y=Number(b,"y",0,1);
+        fill=(bool)b["fill"];
+        loop=(bool)b["loop"];
+    }
+    static double Number(Map b,string key,double min,double max) {
+        return Math.Max(min,Math.Min(max,Convert.ToDouble(b[key])));
+    }
+    public static void Stop() {
+        if(current!=null && current.running)current.quit.Cancel();
+    }
+    public static object Api(Map b) {
+        string action=(string)b["action"];
+        if(action=="start") {
+            if(current!=null && current.running)throw new InvalidOperationException("已有后台播放任务");
+            var job=new BackgroundCast(b);
+            var thread=new Thread(job.Run){IsBackground=true};
+            thread.SetApartmentState(ApartmentState.STA);
+            current=job;
+            thread.Start();
+        }
+        var c=current;
+        if(c==null)return new {running=false};
+        if(action=="stop")Stop();
+        if(action=="pause")c.paused=(bool)b["value"];
+        if(action=="loop")c.loop=(bool)b["value"];
+        if(action=="seek")c.seek=(int)Number(b,"value",0,c.duration);
+        return new {c.running,c.status,c.ip,c.name,c.paused,c.loop,c.duration,c.position,c.preview};
+    }
+
+    void Run() {
+        var dispatcher=Dispatcher.CurrentDispatcher;
+        SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(dispatcher));
+        dispatcher.BeginInvoke(new Action(Play));
+        Dispatcher.Run();
+    }
+    async void Play() {
+        MediaPlayer player=null;
+        Video video=null;
+        try {
+            var picker=new Microsoft.Win32.OpenFileDialog {
+                Title="PlugPet · 选择后台播放的视频",Filter="视频|*.mp4;*.m4v;*.wmv;*.avi;*.mov;*.webm"
+            };
+            if(picker.ShowDialog()!=true) {status="已取消";return;}
+            quit.Token.ThrowIfCancellationRequested();
+            name=Path.GetFileName(picker.FileName);
+            status="正在打开视频";
+            video=new Video(picker.FileName);
+            duration=video.duration;
+            bool audio=true;
+            try {
+                player=new MediaPlayer();
+                player.MediaFailed+=(s,e)=>audio=false;
+                player.Open(new Uri(picker.FileName));
+            } catch {audio=false;}
+            status="正在连接设备";
+            using(var ws=new ClientWebSocket())
+            using(var aes=new Gcm(secret)) {
+                ws.Options.Proxy=null;
+                using(var limit=CancellationTokenSource.CreateLinkedTokenSource(quit.Token)) {
+                    limit.CancelAfter(5000);
+                    await ws.ConnectAsync(new Uri("ws://"+ip+"/cast"),limit.Token);
+                }
+                var token=await Exchange(ws,new byte[]{1},16);
+                if(audio)player.Play();
+                var clock=System.Diagnostics.Stopwatch.StartNew();int offset=0;
+                bool held=false,first=true;
+                var watch=System.Diagnostics.Stopwatch.StartNew();
+                long lastPreview=-1000;
+                while(!quit.IsCancellationRequested) {
+                    long start=watch.ElapsedMilliseconds;
+                    if(held!=paused) {
+                        held=paused;
+                        if(held){clock.Stop();if(audio)player.Pause();}
+                        else {clock.Start();if(audio)player.Play();}
+                    }
+                    int target=Interlocked.Exchange(ref seek,-1);
+                    if(target>=0){
+                        offset=target;clock.Reset();if(!held)clock.Start();
+                        video.Seek(target);
+                        if(audio)player.Position=TimeSpan.FromMilliseconds(target);
+                        first=true;
+                    }
+                    position=offset+(int)clock.ElapsedMilliseconds;
+                    // A low-fps source must not advance faster than its timestamps.
+                    if(!first&&!held&&video.stamp>position+15){
+                        await Task.Delay(Math.Min(60,video.stamp-position),quit.Token);
+                        continue;
+                    }
+                    bool hold=held&&!first;
+                    byte[] data=hold?new byte[]{1}:video.Next(position,this);
+                    if(data==null){
+                        if(!loop)break;
+                        seek=0;if(audio&&!held)player.Play();continue;
+                    }
+                    if(!hold && start-lastPreview>=500) {
+                        preview=Convert.ToBase64String(data);lastPreview=start;
+                    }
+                    var packet=aes.Seal(data,token);
+                    var ack=aes.Open(await Exchange(ws,packet,45),packet);
+                    Buffer.BlockCopy(ack,0,token,0,16);
+                    if(ack[16]==1)throw new Exception("设备无法解码画面");
+                    first=ack[16]==2;
+                    status=held?"已暂停":audio?"后台播放中":"后台播放中 · 无声";
+                    await Task.Delay(Math.Max(1,(held?350:1000/fps)-(int)(watch.ElapsedMilliseconds-start)));
+                }
+                await Exchange(ws,aes.Seal(new byte[]{0},token),45,true);
+                status=quit.IsCancellationRequested?"已停止":"播放已结束";
+            }
+        } catch(OperationCanceledException) {status=quit.IsCancellationRequested?"已停止":"连接超时，请检查设备";}
+        catch(Exception e){status=quit.IsCancellationRequested?"已停止":"后台播放失败 · "+e.Message;}
+        finally {
+            if(video!=null)video.Dispose();
+            if(player!=null)player.Close();
+            Array.Clear(secret,0,secret.Length);
+            preview=null;running=false;
+            Dispatcher.CurrentDispatcher.BeginInvokeShutdown(DispatcherPriority.Background);
+        }
+    }
+    Rect Area(double w,double h) {
+        double scale=(fill?Math.Max(240/w,240/h):Math.Min(240/w,240/h))*zoom;
+        w*=scale;h*=scale;
+        return new Rect((240-w)*(w>240?x:.5),(240-h)*(h>240?y:.5),w,h);
+    }
+    // Windows Media Foundation source reader. x64 COM slots follow
+    // IMFAttributes, IMFSourceReader, IMFSample and IMFMediaBuffer.
+    sealed class Video:IDisposable {
+        const int Stream=-4;
+        IntPtr reader;
+        int width,height,stride;
+        public int duration,stamp=-1;
+        [StructLayout(LayoutKind.Explicit,Size=24)]
+        struct Variant {
+            [FieldOffset(0)]public ushort type;
+            [FieldOffset(8)]public long ticks;
+        }
+        [DllImport("mfplat")] static extern int MFStartup(int version,int flags);
+        [DllImport("mfplat")] static extern int MFShutdown();
+        [DllImport("mfplat")] static extern int MFCreateAttributes(out IntPtr ptr,int count);
+        [DllImport("mfplat")] static extern int MFCreateMediaType(out IntPtr ptr);
+        [DllImport("mfreadwrite",CharSet=CharSet.Unicode,ExactSpelling=true)]
+        static extern int MFCreateSourceReaderFromURL(string path,IntPtr attrs,out IntPtr reader);
+        delegate int SetInt(IntPtr p,ref Guid g,int v);
+        delegate int SetGuid(IntPtr p,ref Guid g,ref Guid v);
+        delegate int GetSize(IntPtr p,ref Guid g,out ulong v);
+        delegate int GetStride(IntPtr p,ref Guid g,out int v);
+        delegate int Select(IntPtr p,int stream,int enable);
+        delegate int SetType(IntPtr p,int stream,IntPtr reserved,IntPtr type);
+        delegate int GetTypeInfo(IntPtr p,int stream,out IntPtr type);
+        delegate int GetDuration(IntPtr p,int stream,ref Guid key,out Variant value);
+        delegate int Move(IntPtr p,ref Guid format,ref Variant time);
+        delegate int Read(IntPtr p,int stream,int flags,out int actual,out int state,out long ts,out IntPtr sample);
+        delegate int Buffer(IntPtr p,out IntPtr buf);
+        delegate int Lock(IntPtr p,out IntPtr data,out int cap,out int size);
+        delegate int Unlock(IntPtr p);
+        static T Method<T>(IntPtr obj,int index) where T:class {
+            var fn=Marshal.ReadIntPtr(Marshal.ReadIntPtr(obj),index*IntPtr.Size);
+            return (T)(object)Marshal.GetDelegateForFunctionPointer(fn,typeof(T));
+        }
+        static void Check(int hr){Marshal.ThrowExceptionForHR(hr);}
+        public Video(string path) {
+            Check(MFStartup(0x20070,0));
+            IntPtr attrs=IntPtr.Zero,type=IntPtr.Zero,actual=IntPtr.Zero;
+            try {
+                Check(MFCreateAttributes(out attrs,1));
+                Guid processor=new Guid("fb394f3d-ccf1-42ee-bbb3-f9b845d5681d");
+                Check(Method<SetInt>(attrs,21)(attrs,ref processor,1));
+                Check(MFCreateSourceReaderFromURL(path,attrs,out reader));
+                Check(Method<Select>(reader,4)(reader,-2,0));
+                Check(Method<Select>(reader,4)(reader,Stream,1));
+                Check(MFCreateMediaType(out type));
+                Guid major=new Guid("48eba18e-f8c9-4687-bf11-0a74c9f96a8f"),video=new Guid("73646976-0000-0010-8000-00aa00389b71");
+                Guid sub=new Guid("f7e34c9a-42e8-4714-b74b-cb29d72c35e5"),rgb=new Guid("00000016-0000-0010-8000-00aa00389b71");
+                Check(Method<SetGuid>(type,24)(type,ref major,ref video));
+                Check(Method<SetGuid>(type,24)(type,ref sub,ref rgb));
+                Check(Method<SetType>(reader,7)(reader,Stream,IntPtr.Zero,type));
+                Check(Method<GetTypeInfo>(reader,6)(reader,Stream,out actual));
+                SetFormat(actual);
+                Guid length=new Guid("6c990d33-bb8e-477a-8598-0d5d96fcd88a");
+                Variant value;
+                Check(Method<GetDuration>(reader,12)(reader,-1,ref length,out value));
+                duration=checked((int)(value.ticks/10000));
+            } catch {Dispose();throw;}
+            finally {
+                if(actual!=IntPtr.Zero)Marshal.Release(actual);
+                if(type!=IntPtr.Zero)Marshal.Release(type);
+                if(attrs!=IntPtr.Zero)Marshal.Release(attrs);
+            }
+        }
+        void SetFormat(IntPtr actual) {
+                Guid frame=new Guid("1652c33d-d6b2-4012-b834-72030849a37d"),pitch=new Guid("644b4e48-1e02-4516-b0eb-c01ca9d49ac6");
+                ulong size;
+                Check(Method<GetSize>(actual,8)(actual,ref frame,out size));
+                width=(int)(size>>32);height=(int)size;
+                if(width<1||height<1||width>8192||height>8192)throw new Exception("视频尺寸不支持");
+                if(Method<GetStride>(actual,7)(actual,ref pitch,out stride)<0)stride=width*4;
+
+        }
+        public void Seek(int ms){
+            var time=new Variant{type=20,ticks=10000L*ms};Guid format=Guid.Empty;
+            Check(Method<Move>(reader,8)(reader,ref format,ref time));stamp=-1;
+        }
+        public byte[] Next(int target,BackgroundCast owner) {
+            while(true) {
+                owner.quit.Token.ThrowIfCancellationRequested();
+                int index,state;long ts;IntPtr sample;
+                Check(Method<Read>(reader,9)(reader,Stream,0,out index,out state,out ts,out sample));
+                IntPtr buf=IntPtr.Zero;
+                try {
+                    if((state&2)!=0)return null;
+                    if((state&1)!=0)throw new Exception("视频解码失败");
+                    if((state&32)!=0){
+                        IntPtr actual;
+                        Check(Method<GetTypeInfo>(reader,6)(reader,Stream,out actual));
+                        try{SetFormat(actual);}finally{Marshal.Release(actual);}
+                    }
+                    if(sample==IntPtr.Zero||ts/10000<target-20)continue;
+                    stamp=(int)(ts/10000);
+                    Check(Method<Buffer>(sample,41)(sample,out buf));
+                    IntPtr data;int capacity,bytes;
+                    Check(Method<Lock>(buf,3)(buf,out data,out capacity,out bytes));
+                    try {
+                        if(Math.Abs((long)stride)<width*4||Math.Abs((long)stride)*height>bytes)throw new Exception("视频帧长度异常");
+                        if(stride<0)data+=(-stride)*(height-1);
+                        using(var src=new System.Drawing.Bitmap(width,height,stride,System.Drawing.Imaging.PixelFormat.Format32bppRgb,data))
+                        using(var dst=new System.Drawing.Bitmap(240,240))
+                        using(var graphics=System.Drawing.Graphics.FromImage(dst))
+                        using(var ms=new MemoryStream())
+                        using(var options=new System.Drawing.Imaging.EncoderParameters(1)){
+                            var r=owner.Area(width,height);
+                            graphics.DrawImage(src,(float)r.X,(float)r.Y,(float)r.Width,(float)r.Height);
+                            options.Param[0]=new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)owner.quality);
+                            dst.Save(ms,Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(),c=>c.MimeType=="image/jpeg"),options);
+                            return ms.ToArray();
+                        }
+                    }finally{Method<Unlock>(buf,4)(buf);}
+                }finally{
+                    if(buf!=IntPtr.Zero)Marshal.Release(buf);
+                    if(sample!=IntPtr.Zero)Marshal.Release(sample);
+                }
+            }
+        }
+        public void Dispose(){if(reader!=IntPtr.Zero)Marshal.Release(reader);MFShutdown();}
+    }
+    async Task<byte[]> Exchange(ClientWebSocket ws,byte[] data,int size,bool stopping=false) {
+        using(var limit=stopping?new CancellationTokenSource():CancellationTokenSource.CreateLinkedTokenSource(quit.Token)) {
+            limit.CancelAfter(stopping?700:4000);
+            await ws.SendAsync(new ArraySegment<byte>(data),WebSocketMessageType.Binary,true,limit.Token);
+            byte[] reply=new byte[size];
+            int pos=0;
+            while(pos<size) {
+                var r=await ws.ReceiveAsync(new ArraySegment<byte>(reply,pos,size-pos),limit.Token);
+                if(r.MessageType!=WebSocketMessageType.Binary||r.Count==0||r.EndOfMessage!=(r.Count+pos==size))
+                    throw new Exception("设备回包异常，请检查配对和固件版本");
+                pos+=r.Count;
+            }
+            return reply;
+        }
+    }
+
+    // .NET Framework 4.x uses Windows CNG for AES-GCM.
+    sealed class Gcm:IDisposable {
+        IntPtr alg,key;
+        readonly RandomNumberGenerator rng=RandomNumberGenerator.Create();
+        [StructLayout(LayoutKind.Sequential)]
+        struct Info {
+            public int size,version;
+            public IntPtr nonce; public int nonceLen;
+            public IntPtr aad; public int aadLen;
+            public IntPtr tag; public int tagLen;
+            public IntPtr mac; public int macLen,auth;
+            public long count; public int flags;
+        }
+        [DllImport("bcrypt",CharSet=CharSet.Unicode)]static extern int BCryptOpenAlgorithmProvider(out IntPtr alg,string id,string impl,int flags);
+        [DllImport("bcrypt",CharSet=CharSet.Unicode)]static extern int BCryptSetProperty(IntPtr alg,string name,byte[] data,int len,int flags);
+        [DllImport("bcrypt")]static extern int BCryptGenerateSymmetricKey(IntPtr alg,out IntPtr key,IntPtr obj,int size,byte[] data,int len,int flags);
+        [DllImport("bcrypt")]static extern int BCryptDestroyKey(IntPtr key);
+        [DllImport("bcrypt")]static extern int BCryptCloseAlgorithmProvider(IntPtr alg,int flags);
+        [DllImport("bcrypt")]static extern int BCryptEncrypt(IntPtr k,byte[] src,int len,ref Info info,IntPtr iv,int ivlen,[Out]byte[] dst,int cap,out int written,int flags);
+        [DllImport("bcrypt")]static extern int BCryptDecrypt(IntPtr k,byte[] src,int len,ref Info info,IntPtr iv,int ivlen,[Out]byte[] dst,int cap,out int written,int flags);
+        public Gcm(byte[] secret){
+            var mode=System.Text.Encoding.Unicode.GetBytes("ChainingModeGCM\0");
+            if(BCryptOpenAlgorithmProvider(out alg,"AES",null,0)!=0 ||
+               BCryptSetProperty(alg,"ChainingMode",mode,mode.Length,0)!=0 ||
+               BCryptGenerateSymmetricKey(alg,out key,IntPtr.Zero,0,secret,32,0)!=0) {
+                Dispose();throw new CryptographicException();
+            }
+        }
+        public void Dispose(){
+            if(key!=IntPtr.Zero)BCryptDestroyKey(key);
+            if(alg!=IntPtr.Zero)BCryptCloseAlgorithmProvider(alg,0);
+            rng.Dispose();
+        }
+        byte[] Crypt(bool seal,byte[] src,byte[] packet,byte[] aad) {
+            var p=GCHandle.Alloc(packet,GCHandleType.Pinned);
+            var a=GCHandle.Alloc(aad,GCHandleType.Pinned);
+            try {
+                var info=new Info{size=Marshal.SizeOf(typeof(Info)),version=1,
+                    nonce=p.AddrOfPinnedObject(),nonceLen=12,aad=a.AddrOfPinnedObject(),
+                    aadLen=seal?16:12,tag=p.AddrOfPinnedObject()+12+src.Length,tagLen=16};
+                int n;
+                var dst=new byte[src.Length];
+                int rc=seal?BCryptEncrypt(key,src,src.Length,ref info,IntPtr.Zero,0,dst,dst.Length,out n,0):
+                    BCryptDecrypt(key,src,src.Length,ref info,IntPtr.Zero,0,dst,dst.Length,out n,0);
+                if(rc!=0||n!=src.Length)throw new CryptographicException("投屏帧校验失败");
+                return dst;
+            } finally {a.Free();p.Free();}
+        }
+        public byte[] Seal(byte[] data,byte[] challenge){
+            var packet=new byte[data.Length+28];
+            var nonce=new byte[12];rng.GetBytes(nonce);
+            nonce.CopyTo(packet,0);
+            Crypt(true,data,packet,challenge).CopyTo(packet,12);
+            return packet;
+        }
+        public byte[] Open(byte[] reply,byte[] request) {
+            var body=new byte[17];Buffer.BlockCopy(reply,12,body,0,17);
+            return Crypt(false,body,reply,request);
+        }
+    }
+}
