@@ -279,6 +279,50 @@ async function upload() {
     uploading.value = false;
   }
 }
+
+const usbPort = ref(""), usbPorts = ref<string[]>([]), usbFile = ref<File>();
+const flashing = ref(false), flashNote = ref("");
+let poll: number | undefined;
+async function flashStatus() {
+  try {
+    const {state} = await bridge<{state:string}>("flashStatus");
+    flashing.value = state === "running";
+    flashNote.value = flashing.value ? "烧录中，请保持供电，勿关闭服务窗口…" :
+      state === "ok" ? "烧录完成，请等待设备重启后重新连接。" : state;
+    if (flashing.value && props.visible) poll = window.setTimeout(flashStatus, 1000);
+  } catch(e) {
+    flashNote.value = "无法确认烧录状态，请检查服务窗口。"+String(e);
+  }
+}
+async function refreshUsb() {
+  try {
+    const { ports } = await bridge<{ports:{name:string}[]}>("ports");
+    usbPorts.value = ports.map(p=>p.name);
+    if (!usbPorts.value.includes(usbPort.value)) usbPort.value = "";
+  } catch(e) { flashNote.value = String(e); }
+}
+watch(()=>props.visible, visible=>{
+  clearTimeout(poll);
+  if (visible && localHost) { void refreshUsb(); void flashStatus(); }
+}, {immediate:true});
+onUnmounted(()=>clearTimeout(poll));
+async function flashUsb() {
+  const bin = usbFile.value;
+  if (!bin || !usbPort.value || flashing.value) return;
+  if (bin.size<256 || bin.size>0x1f0000) {
+    flashNote.value="应用大小无效，上限为 1984 KiB"; return;
+  }
+  if (!confirm("确认向 "+usbPort.value+" 烧录 "+bin.name+"？将覆盖引导程序、分区表及应用，并重置 OTA 启动槽。请勿断电。")) return;
+  flashing.value=true;
+  flashNote.value="正在校验固件…";
+  try {
+    const r=await fetch("/flash?port="+encodeURIComponent(usbPort.value),{
+      method:"POST",headers:{"X-PlugPet":"1"},body:bin
+    });
+    if (!r.ok) throw Error((await r.json()).error);
+    await flashStatus();
+  } catch(e) { flashing.value=false; flashNote.value=String(e); }
+}
 </script>
 <template>
   <div class="modal toolPage net">
@@ -460,6 +504,32 @@ async function upload() {
             </fieldset>
           </section>
           <section>
+            <h3><Usb />有线烧录</h3>
+            <p v-if="!localHost">请用 Start_WebUI.bat 打开本机 127.0.0.1 页面。</p>
+            <template v-else>
+              <p>USB 连接 ESP32-S3，断开串口并退出占用端口的监视器。无需配网。</p>
+              <fieldset :disabled="flashing || uploading || busy">
+                <div class="netRow">
+                  <select aria-label="烧录串口" v-model="usbPort" style="width:auto">
+                    <option value="">选择串口</option>
+                    <option v-for="p in usbPorts" :key="p">{{ p }}</option>
+                  </select>
+                  <button @click="refreshUsb">刷新串口</button>
+                </div>
+                <label>PlugPet 应用固件（ppnet）
+                  <input type="file" accept=".bin" @change="usbFile=($event.target as HTMLInputElement).files?.[0]" />
+                </label>
+                <button v-if="connected" @click="$emit('disconnect')">断开设备连接</button>
+                <button v-else class="primary" :disabled="!usbFile || !usbPort" @click="flashUsb">
+                  {{ flashing ? "正在烧录…" : "开始有线烧录" }}
+                </button>
+              </fieldset>
+              <progress v-if="flashing" />
+              <p role="status">{{flashNote}}</p>
+              <small>若停在 Connecting，按住 BOOT，点按 RESET 后松开 BOOT。</small>
+            </template>
+          </section>
+          <section>
             <h3><UploadCloud />无线升级</h3>
             <p>
               {{ state[10] || "未读取版本" }}　{{ state[11] }} ·
@@ -486,7 +556,7 @@ async function upload() {
             <progress v-if="uploading" :value="progress" max="100" />
             <button
               class="primary"
-              :disabled="!paired || !ip || !file || uploading"
+              :disabled="!paired || !ip || !file || uploading || flashing"
               @click="upload"
             >
               {{ uploading ? progress + "%" : "上传应用固件" }}

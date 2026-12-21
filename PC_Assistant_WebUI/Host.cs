@@ -176,6 +176,51 @@ class Host {
         }
         return devices.Select(d=>new {ip=d.Key,id=d.Value}).ToArray();
     }
+
+    static volatile string flashState = "";
+    static void ValidateFirmware(byte[] data) {
+        Require(data.Length>=256 &&
+                data[0]==0xe9 && data[12]==9 && data[13]==0 && data[23]==1 &&
+                Encoding.ASCII.GetString(data,48,6)=="ppnet-" &&
+                Encoding.ASCII.GetString(data,80,13)=="esp_desk_sys\0",
+                "请选择 PlugPet ESP32-S3 的 ppnet 应用 firmware.bin");
+        using(var sha=SHA256.Create())
+            Require(sha.ComputeHash(data,0,data.Length-32).SequenceEqual(data.Skip(data.Length-32)),
+                    "固件校验失败，请重新获取 BIN");
+    }
+    static object Flash(HttpListenerRequest req) {
+        string port=req.QueryString["port"];
+        Require(flashState!="running" && lease==null,"请先断开串口或等待烧录结束");
+        byte[] data;
+        using(var reader=new BinaryReader(req.InputStream)) {
+            data=reader.ReadBytes((int)req.ContentLength64);
+        }
+        Require(data.Length==req.ContentLength64,"文件传输不完整");
+        ValidateFirmware(data);
+        Require(native && port!=null && System.Text.RegularExpressions.Regex.IsMatch(port,@"^COM[1-9][0-9]{0,4}$")
+            && SerialPort.GetPortNames().Contains(port),"未找到所选串口");
+        Require(active(port)==0,"请退出 PC_Monitor 并释放串口");
+        string tool=Path.Combine(root,"PlugPetFlash.exe");
+        Require(File.Exists(tool),"缺少 PlugPetFlash.exe，请完整解压发布包");
+        flashState="running";
+        new System.Threading.Thread(()=>{
+            string work=Path.Combine(Path.GetTempPath(),"PlugPet-"+Guid.NewGuid().ToString("N"));
+            try {
+                string fw=Directory.CreateDirectory(Path.Combine(work,"ESP_Firmware")).FullName;
+                string bin=Path.Combine(work,"PlugPetFlash.exe");
+                File.Copy(tool,bin);
+                File.WriteAllBytes(Path.Combine(fw,"firmware.bin"),data);
+                using(var child=Process.Start(new ProcessStartInfo(bin,port){WorkingDirectory=work,UseShellExecute=true})) {
+                    child.WaitForExit();
+                    flashState=child.ExitCode==0?"ok":"烧录失败，请释放串口并按 BOOT + RESET 后重试";
+                }
+            } catch(Exception e) { flashState="无法烧录："+e.Message; }
+            finally {
+                try { Directory.Delete(work,true); } catch(Exception e) { Console.WriteLine(e.Message); }
+            }
+        }).Start();
+        return new {state=flashState};
+    }
     static object Api(Map b) {
         string op=(string)b["op"];
         if(op=="backgroundCast")return BackgroundCast.Api(b);
@@ -202,7 +247,9 @@ class Host {
         Require(native,"共享串口组件不可用");
         var names=(op=="ports"||op=="open")?SerialPort.GetPortNames().Where(n=>System.Text.RegularExpressions.Regex.IsMatch(n,@"^COM[0-9]{1,5}$")).ToArray():null;
         if(op=="ports") return new {ports=names.Select(n=>new {name=n,shared=active(n)!=0})};
+        if(op=="flashStatus") return new {state=flashState};
         if(op=="open") {
+            Require(flashState!="running","有线烧录中，请稍后连接");
             Require(lease==null,"另一个页面正在使用串口");
             string port=(string)b["port"];
             Require(names.Contains(port) && attach(port)!=0,"无法打开串口，请关闭旧版上位机");
@@ -228,14 +275,16 @@ class Host {
             res.Headers["X-Frame-Options"]="DENY";
             res.Headers["X-Content-Type-Options"]="nosniff";
             byte[] payload=page;
-            if(req.Url.AbsolutePath=="/bridge") {
+            bool flash=req.Url.AbsolutePath=="/flash";
+            if(flash || req.Url.AbsolutePath=="/bridge") {
                 if(!IPAddress.IsLoopback(req.RemoteEndPoint.Address) ||
                    "http://"+req.UserHostName!=origin || req.Headers["Origin"]!=origin ||
                    req.HttpMethod!="POST" || req.Headers["X-PlugPet"]!="1" ||
-                   req.ContentLength64<1 || req.ContentLength64>65536) {res.StatusCode=403;return;}
+                   req.ContentLength64<1 || req.ContentLength64>(flash?0x1f0000:65536)) {res.StatusCode=403;return;}
                 res.ContentType="application/json; charset=utf-8";
                 try {
-                    using(var r=new StreamReader(req.InputStream,utf))
+                    if(flash) payload=utf.GetBytes(json.Serialize(Flash(req)));
+                    else using(var r=new StreamReader(req.InputStream,utf))
                         payload=utf.GetBytes(json.Serialize(Api((Map)json.DeserializeObject(r.ReadToEnd()))));
                 } catch(Exception e) {res.StatusCode=400;payload=utf.GetBytes(json.Serialize(new {error=e.Message}));}
             } else {

@@ -75,3 +75,7 @@ utils\UI_scan.bat COM7 0 6 -IntervalMs 1000 -NoPause
 ```
 
 > 工具的“重置配置”会删除本目录的 `sdcard\` 并重建基础模板，请确认无重要文件。
+
+## WebUI 有线烧录
+
+运行 Start_WebUI.bat，在本机 127.0.0.1 打开「网络与系统 → 有线烧录」。退出占用串口的 PC_Monitor，断开 WebUI 连接，选择 COM 口和 ESP_Firmware/firmware.bin，确认后保持供电。仅支持 ESP32-S3 的 PlugPet ppnet 应用镜像。工具使用内置引导与分区表，重置 OTA 启动槽，不替换发布目录中的文件。若卡在 Connecting，按住 BOOT，点按 RESET，松开 BOOT。
