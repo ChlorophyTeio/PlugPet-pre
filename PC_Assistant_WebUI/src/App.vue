@@ -2,7 +2,7 @@
 import appIcon from "../../PC_Assistant/app/plugpet.ico?inline";
 import Network from "./Network.vue";
 import Cast from "./Cast.vue";
-import { MonitorPlay, Wifi } from "lucide-vue-next";
+import { PanelLeft, MonitorPlay, Wifi } from "lucide-vue-next";
 import { ref, computed, watch, nextTick, onUnmounted } from "vue";
 import {
   Grid2X2,
@@ -670,6 +670,12 @@ function menuKey(e: KeyboardEvent) {
 const manager = ref<InstanceType<typeof PluginManager>>();
 const network = ref<InstanceType<typeof Network>>();
 const ntpActive = ref(false);
+const collapsed = ref(false);
+try { collapsed.value = localStorage.getItem("plugpet.compact") === "1"; } catch {}
+watch(collapsed, value => {
+  try { localStorage.setItem("plugpet.compact",value ? "1" : "0"); } catch {}
+  nextTick(boundPan);
+});
 const destinations = [
   { key: "", label: "画布设计", icon: PanelsTopLeft },
   { key: "工作区", label: "工作区", icon: Layers },
@@ -716,7 +722,7 @@ const keys = ref(restore()),
   hand = ref(false),
   panning = ref(false);
 try {
-  dark.value = localStorage.getItem("plugpet.theme") === "dark";
+  dark.value = localStorage.getItem("plugpet.theme") !== "light";
 } catch {}
 watch(
   dark,
@@ -1614,7 +1620,8 @@ async function connect(com = "", ip = "") {
 }
 </script>
 <template>
-  <header>
+  <header class="topbar">
+    <button class="fold" :aria-expanded="!collapsed" :title="collapsed ? '展开导航' : '收起导航'" @click="collapsed = !collapsed"><PanelLeft /></button>
     <b class="brand"
       ><img :src="appIcon" width="34" height="34" alt="" /> PlugPet</b
     >
@@ -1704,24 +1711,29 @@ async function connect(com = "", ip = "") {
       </button>
     </template>
   </header>
-  <div class="studioFrame">
+  <div class="studioFrame" :class="{collapsed}">
     <div class="destinations" role="navigation" aria-label="主导航">
-      <button
-        v-for="d in destinations"
-        :key="d.key"
+      <button class="deviceTile" :disabled="transfer" :title="connected ? '当前连接 · ' + (shared || 'Web Serial') : '连接设备'" @click="navigate('设备串口')">
+        <span class="miniDisplay"><span></span></span>
+        <span class="deviceText">ESP32-S3<small :class="{online:connected}">{{connected ? shared || 'Web Serial' : '未连接'}}</small></span>
+      </button>
+      <template v-for="(d, index) in destinations" :key="d.key">
+      <span v-if="index===0 || index===3" class="groupName">{{index===0?'设计与配置':'设备与连接'}}</span>
+      <button class="route" :title="d.label"
         :aria-label="d.label"
         :aria-current="(toolPage?.key ?? '') === d.key ? 'page' : undefined"
         :disabled="transfer"
         @click="navigate(d.key)"
       >
-        <component :is="d.icon" />{{ d.label }}
+        <component :is="d.icon" /><span>{{ d.label }}</span>
         <i
           v-if="d.key === '插件管理' && manager?.unsaved"
           title="有未保存的插件设置"
         ></i>
       </button>
+      </template>
       <div class="grow"></div>
-      <div class="boardMark"><Cpu /><span>ESP32-S3</span></div>
+      <div class="boardMark"><Cpu /><span>ST7789 · 240 × 240</span></div>
     </div>
     <main v-show="!toolPage">
       <aside>

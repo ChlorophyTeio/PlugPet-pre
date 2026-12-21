@@ -351,7 +351,6 @@ async function transfer(write: boolean) {
 <template>
   <fieldset :disabled="pending" class="work">
     <div class="rail">
-      <div class="captionTitle">设备工具</div>
       <div class="sections">
         <button
           :class="{ chosen: !media && !tuning }"
@@ -382,7 +381,6 @@ async function transfer(write: boolean) {
         </button>
       </div>
 
-      <div class="captionTitle">配置文件</div>
       <div class="files">
         <input hidden ref="input" type="file" accept=".txt" @change="open" />
         <input
@@ -402,17 +400,10 @@ async function transfer(write: boolean) {
           <FileOutput />用于界面导出
         </button>
       </div>
-      <div class="device">
-        <i :class="{ online: connected }" />{{
-          connected ? "串口已连接" : "设备未连接"
-        }}
-      </div>
     </div>
     <div class="desk">
       <div class="bar">
-        <strong>{{
-          media ? "素材制作" : tuning ? "触摸阈值" : "触摸事件"
-        }}</strong><span class="grow" />
+        <div class="device"><i :class="{online:connected}" />{{connected ? "设备已连接" : "设备未连接"}}</div><span class="grow" />
         <button @click="emit('connect')">
           <Usb />{{ connected ? "断开" : "连接设备" }}
         </button>
@@ -836,8 +827,8 @@ h4 {
 .studio .work {
   height: 100%;
   display: grid;
-  grid-template-columns: clamp(176px, 16vw, 232px) minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
+  grid-template-columns:minmax(0,1fr);
+  grid-template-rows:auto minmax(0,1fr);
   --surface: #fff;
   --bg: #f2f7f9;
   --sub: #536873;
@@ -857,52 +848,26 @@ h4 {
 .sensors > div {
   background: var(--surface);
 }
-.rail {
-  display: flex;
-  flex-direction: column;
-  padding: 22px 10px 14px;
-  border-right: 1px solid var(--line);
-  overflow: auto;
+.rail,.device,.bar,.summaryLine,.sections,.files{
+ display:flex;
+ align-items:center;
+ gap:6px;
 }
-.device,
-.bar,
-.summaryLine {
-  display: flex;
-  align-items: center;
-  gap: 10px;
+.rail{
+ justify-content:space-between;
+ flex-wrap:wrap;
+ padding:12px clamp(14px,2vw,32px);
+ border-bottom:1px solid var(--line);
 }
-.rail .captionTitle:first-child {
-  padding-top: 0;
+.sections{
+ background:var(--bg);
+ border-radius:10px;
+ padding:4px;
 }
-.captionTitle {
-  padding: 26px 14px 10px;
-  font-size: 12px;
-  color: var(--sub);
-  letter-spacing: 1px;
-}
-.sections,
-.files {
-  display: grid;
-  gap: 4px;
-}
-.rail button {
-  width: 100%;
-  justify-content: flex-start;
-  height: 42px;
-  padding: 0 14px;
-  gap: 12px;
-}
-.rail .chosen {
-  color: var(--accent);
-  background: var(--soft);
-  font-weight: 700;
-}
-.device {
-  margin-top: auto;
-  padding: 20px 12px 6px;
-  color: var(--sub);
-  font-size: 13px;
-}
+.rail button{padding:9px 12px;font-size:13px}
+.sections .chosen{background:var(--surface);color:var(--accent);box-shadow:0 1px 5px #0002;font-weight:650}
+.device{color:var(--sub);font-size:13px}
+@media(max-width:1100px){.rail button{padding:8px}.files,.sections{gap:2px}}
 .device i {
   height: 8px;
   width: 8px;
@@ -918,8 +883,8 @@ h4 {
   min-width: 0;
 }
 .bar {
-  padding: 16px 22px;
-  border-bottom: 1px solid var(--line);
+  background: none;
+  padding:16px clamp(16px,2vw,32px) 0;
   gap: 6px;
 }
 .bar strong {
@@ -934,7 +899,7 @@ h4 {
 }
 .work .summaryLine {
   margin: 0;
-  padding: 16px clamp(16px, 2vw, 32px);
+  padding: 12px clamp(16px, 2vw, 32px) 18px;
   font-size: 13px;
   max-height: 90px;
   overflow: auto;

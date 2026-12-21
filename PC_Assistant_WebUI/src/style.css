@@ -726,7 +726,8 @@ form {
 }
 .dark .primary {
   background: var(--primary-fill);
-  color: white;
+  color: #ffffff;
+  font-weight: 650;
 }
 .dark .primary:hover {
   background: var(--primary-hover);
@@ -791,7 +792,7 @@ footer {
 }
 /* Persistent device navigation and full-size tool pages */
 .studioFrame {
-  --rail-width: 88px;
+  --rail-width: 202px;
   --pane: #fff;
   --surface: #f3f7f9;
   --quiet: #58717e;
@@ -841,55 +842,104 @@ footer {
 .deviceBadge.linked i {
   background: #16bd89;
 }
+/* Studio navigation */
 .destinations {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  padding: 16px 8px;
-  gap: 8px;
-  border-right: 1px solid var(--line);
-  background: var(--pane);
+  display:flex;
+  flex-direction:column;
+  gap:5px;
+  padding:18px 12px 12px;
+  background:var(--pane);
+  border-right:1px solid var(--line);
+  overflow:auto;
+  scrollbar-width:thin;
 }
-.destinations button,
+.destinations button {
+  position:relative;
+  flex:none;
+  justify-content:flex-start;
+  gap:13px;
+  color:var(--quiet);
+  padding:0 15px;
+  height:46px;
+  border-radius:9px;
+}
+.destinations button svg {width:19px;height:19px}
+.destinations .route[aria-current] {
+  color:var(--accent);
+  background:var(--wash);
+  font-weight:650;
+}
+.destinations .route[aria-current]::before {
+  content:"";
+  background:var(--accent);
+  width:3px;height:18px;
+  position:absolute;left:0;border-radius:2px;
+}
+.groupName {
+  margin:19px 0 5px 14px;
+  color:var(--quiet);
+  font-size:11px;
+  font-weight:600;
+  letter-spacing:1.2px;
+}
+.destinations i {position:absolute;top:10px;right:10px;background:#ed9032}
+.destinations .deviceTile {
+  height:70px;
+  padding:10px;
+  border:1px solid var(--line);
+  background:var(--surface);
+  color:inherit;
+  text-align:left;
+  gap:10px;
+}
+.deviceText {font-weight:650;min-width:0}
+.deviceText small {
+  display:block;overflow:hidden;text-overflow:ellipsis;
+  font:12px "Segoe UI","Microsoft YaHei",sans-serif;
+  color:var(--quiet);margin-top:4px;padding:0;background:none;
+}
+.deviceText small::before {
+  content:"";display:inline-block;width:6px;height:6px;
+  background:currentColor;border-radius:50%;margin:0 6px 2px 0;
+}
+.deviceText small.online{color:#19af81}
+.miniDisplay {
+  flex:none;display:grid;place-items:center;width:38px;height:38px;
+  border:3px solid #45606b;border-radius:10px;background:#101619;
+  box-shadow:0 2px 0 #10171b;
+}
+.miniDisplay span {
+  width:4px;height:11px;background:#68d6ff;border-radius:3px;
+  box-shadow:12px 0 #68d6ff;transform:translateX(-6px);
+}
 .boardMark {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  font-size: 12px;
-  gap: 8px;
-  color: var(--quiet);
-  padding: 14px 0;
-  border-radius: 12px;
+  color:var(--quiet);display:flex;align-items:center;justify-content:center;
+  border-top:1px solid var(--line);padding:16px 0 5px;gap:7px;
+  font-size:12px;letter-spacing:.25px;
 }
-.destinations button svg {
-  width: 22px;
-  height: 22px;
+.topbar .brand {padding-right:22px;margin-right:6px;border-right:1px solid var(--line)}
+.topbar .pageName {padding-left:6px;border:0}
+.topbar .projectTools {gap:3px}
+.topbar .deviceBadge {border-radius:20px}
+.topbar .deviceBadge.linked {background:#17bb8612;border-color:#17bb8644}
+.studioFrame.collapsed {--rail-width:76px}
+.collapsed .destinations button {justify-content:center;padding:0}
+.collapsed .deviceTile {border:none;height:46px;background:none}
+.collapsed :is(.route span,.deviceText,.boardMark span) {display:none}
+.collapsed .groupName {font-size:0;margin:8px 5px;border-bottom:1px solid var(--line)}
+@media(max-width:1250px){
+  .studioFrame {--rail-width:76px}
+  .destinations {padding-inline:7px}
+  .destinations button {justify-content:center;flex-direction:column;padding:5px 0;height:58px;font-size:11px;gap:5px}
+  .destinations .deviceTile {height:50px;border:none;background:none}
+  .deviceText,.boardMark span,.topbar .fold {display:none}
+  .groupName {font-size:0;margin:4px 8px;border-bottom:1px solid var(--line)}
+  .collapsed .route span {display:inline}
 }
-.destinations button[aria-current] {
-  background: var(--wash);
-  color: var(--accent);
-  font-weight: 700;
-}
-.destinations button[aria-current]::before {
-  content: "";
-  width: 3px;
-  height: 29px;
-  border-radius: 0 3px 3px 0;
-  position: absolute;
-  left: -8px;
-  background: var(--accent);
-}
-.destinations i {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  background: #ed9032;
-}
-.boardMark {
-  font-size: 10px;
-  letter-spacing: 0.3px;
-  padding-bottom: 2px;
+@media(max-height:720px){
+  .destinations{padding-block:8px;gap:3px}
+  .destinations .route{height:48px}
+  .groupName{margin-block:6px 4px}
 }
 .studioFrame main > aside > h3 {
   white-space: nowrap;
@@ -1168,4 +1218,19 @@ footer {
   max-width: 70vw;
   max-height: 38px;
   overflow: auto;
+}
+
+.studioFrame main>aside { background:var(--pane) }
+.studioFrame main>aside>h3 {font-size:15px;letter-spacing:.3px}
+.studioFrame :is(.row,.tile){border-radius:8px}
+.studioFrame .row.active {background:var(--wash);color:var(--accent);box-shadow:none}
+.studioFrame article>.workspace:not(.preview) .canvas {box-shadow:0 0 0 1px var(--line),0 12px 36px #0002}
+.dark .studioFrame .deviceText small:not(.online){color:var(--quiet)}
+.dark .studioFrame .deviceText small {background:transparent}
+.dark .studioFrame button.primary {color:#ffffff;background:var(--primary-fill)}
+.dark .studioFrame button.primary:enabled:hover {background:var(--primary-hover)}
+button:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
+button:active:not(:disabled) {filter:brightness(.93)}
+@media (prefers-reduced-motion:no-preference){
+ button {transition:background-color .13s,color .13s,border-color .13s}
 }

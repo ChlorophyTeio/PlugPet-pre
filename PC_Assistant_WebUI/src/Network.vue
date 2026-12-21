@@ -316,7 +316,7 @@ async function upload() {
             <RefreshCw />{{ searching ? "正在查找…" : "查找设备" }}
           </button>
         </h3>
-        <div v-if="connected" class="row">
+        <div v-if="connected" class="netRow">
           <strong>{{ wireless ? "无线 · " + ip : "USB 已连接" }}</strong>
           <span>{{
             wireless
@@ -328,7 +328,7 @@ async function upload() {
           </button>
         </div>
         <template v-else>
-          <div class="row" v-if="devices.length">
+          <div class="netRow" v-if="devices.length">
             <button
               v-for="item in devices"
               :key="item.ip"
@@ -338,7 +338,7 @@ async function upload() {
               PlugPet · {{ item.id }}　{{ item.ip }}
             </button>
           </div>
-          <form class="row" @submit.prevent="$emit('wireless', ip)">
+          <form class="netRow" @submit.prevent="$emit('wireless', ip)">
             <input
               aria-label="无线设备 IPv4"
               placeholder="输入设备 IP"
@@ -359,7 +359,7 @@ async function upload() {
         <h3>
           PC_Monitor <small>{{ monitorWifi ? "已选无线" : "已选 USB" }}</small>
         </h3>
-        <div class="row">
+        <div class="netRow">
           <button
             :disabled="
               !wireless || !state[10]?.startsWith('ppnet-3.') || profileBusy
@@ -501,21 +501,21 @@ async function upload() {
 .lan {
   margin-top: 16px;
 }
-.row {
+.netRow {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
   margin-top: 10px;
 }
-.row input {
+.netRow input {
   max-width: 220px;
 }
-.row span {
+.netRow span {
   font-size: 13px;
   opacity: 0.8;
 }
-.row strong + span {
+.netRow strong + span {
   flex: 1;
 }
 .wrap {
@@ -555,9 +555,10 @@ header span,
 p[role] {
   color: var(--accent);
 }
+header { height: auto; flex-wrap: wrap; }
 .columns {
   display: grid;
-  grid-template-columns: 1.1fr 1fr;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
   gap: 16px;
   align-items: start;
 }
@@ -582,7 +583,10 @@ input:not([type="checkbox"]) {
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+input[type="checkbox"] { width: auto; vertical-align: middle; }
 .list {
+  min-height: 0;
+  padding: 0;
   max-height: 250px;
   overflow: auto;
 }
