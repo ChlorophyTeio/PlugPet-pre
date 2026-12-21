@@ -4,7 +4,7 @@
 
 ## 从旧版迁移
 
-1. 先备份个人资源，关闭串口工具和占用端口的监视器。运行 `DL_FW.bat COM3`，按实际端口修改 COM3。默认使用发布包，只有 `--stage` 会从构建目录更新文件。
+1. 先备份个人资源，关闭串口工具和占用端口的监视器。运行 `PlugPetFlash.exe COM3`，按实际端口修改 COM3。默认使用发布包，只有 `--stage` 会从构建目录更新文件。
 2. 首次刷写更新 bootloader、分区表、ota_0 和 otadata，保留原 0x400000 开始的 petdata、NVS 和 TF 资源。不要擦除整片 Flash。
 3. 在 115200 串口检查 `net:status`，ppnet-3.0 的启动日志应有 `LCD frame: PSRAM 115200 bytes, DMA 7680 bytes` 和 `LCD ready`。用 `sd:info` 确认存储。
 

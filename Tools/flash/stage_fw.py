@@ -5,7 +5,7 @@ Usage: stage_fw.py <build-dir> <out-dir>
 
 ESP-IDF builds are described by flasher_args.json; PlatformIO builds use
 well-known file names. Output names are bootloader.bin, partition-table.bin
-and firmware.bin so DL_FW.bat always flashes the same paths.
+and firmware.bin so PlugPetFlash.exe always flashes the same paths.
 """
 
 import json

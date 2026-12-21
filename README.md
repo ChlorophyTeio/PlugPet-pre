@@ -93,15 +93,15 @@ CMD 和 DAT0–DAT3 各用约 10 kΩ 上拉到 3V3。卡座已经带上拉时可
 
 #### 免安装烧录（使用发布包）
 
-Windows 10/11 x64 解压发布包后双击 `release/PlugPetFlash.exe`，选择正式固件、串口并确认。已内置 Python、esptool 和固件，无需另装开发环境。命令行仍可使用以下脚本。
+Windows 10/11 x64 解压发布包后双击 `release/PlugPetFlash.exe`，选择正式固件、串口并确认。已内置 Python、esptool 和固件，无需另装开发环境。也可以在命令行直接指定串口。
 
 ```bat
-release\DL_FW.bat COM7
-release\DL_FW.bat COM7 115200
-release\DL_FW.bat --stage    :: 只从 ESP_drive 构建目录刷新 ESP_Firmware
+release\PlugPetFlash.exe COM7
+release\PlugPetFlash.exe COM7 115200
+release\PlugPetFlash.exe --stage    :: 只从 ESP_drive 构建目录刷新 ESP_Firmware
 ```
 
-默认烧录随包镜像。需要使用本地编译结果时先运行 `release\DL_FW.bat --stage`。
+默认烧录随包镜像。需要使用本地编译结果时先运行 `release\PlugPetFlash.exe --stage`。
 
 [网络与系统](release/NETWORK.md) 支持 2.4 GHz Wi-Fi 配网、自动重连、网络校时和 OTA。旧单分区设备须先通过 USB 刷入完整发布包，后续无线升级只选 `release/ESP_Firmware/firmware.bin`。
 

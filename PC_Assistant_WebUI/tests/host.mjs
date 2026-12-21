@@ -25,6 +25,7 @@ test(
     mkdirSync(join(root, "PC_Monitor/M_patch/activity"), { recursive: true });
     for (const file of [
       "PlugPetWeb.exe",
+      "Start_WebUI.bat",
       "PlugPetBus.dll",
       "PC_Assistant.html",
       "PC_Monitor/config.json",
@@ -137,7 +138,8 @@ test(
       assert.equal(duplicate.status, 0);
       assert.match(duplicate.stdout, /already running/);
       const stopped = once(proc, "exit");
-      const stop = spawnSync(join(root, "PlugPetWeb.exe"), ["--stop"], {
+      const stop = spawnSync("cmd.exe", ["/d", "/c", "Start_WebUI.bat", "--stop"], {
+        cwd: root,
         windowsHide: true, timeout: 4000,
       });
       assert.equal(stop.status, 0);

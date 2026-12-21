@@ -77,12 +77,15 @@ call :seed "%ROOT%\release\README.md" "%OUT%\README.md"
 if not "%ERRORLEVEL%"=="0" goto fail
 if /I "%OUT%"=="%ROOT%\release" goto done
 set "STEP=Package firmware and OTA resources"
-for %%F in (PlugPetFlash.exe DL_FW.bat TF_DIAG.bat TF_GPIO.bat TF_GPIO.md NETWORK.md Stop_WebUI.bat) do (
+for %%F in (PlugPetFlash.exe NETWORK.md) do (
     call :copy_file "%ROOT%\release\%%F" "%OUT%\%%F"
     if errorlevel 1 goto fail
 )
-xcopy "%ROOT%\release\ESP_Firmware\*" "%OUT%\ESP_Firmware" /E /I /Y /Q >nul
-if errorlevel 1 goto fail
+if not exist "%OUT%\ESP_Firmware\." mkdir "%OUT%\ESP_Firmware"
+for %%F in (firmware.bin TF_GPIO.md) do (
+    call :copy_file "%ROOT%\release\ESP_Firmware\%%F" "%OUT%\ESP_Firmware\%%F"
+    if errorlevel 1 goto fail
+)
 if exist "%OUT%\sdcard\." goto done
 xcopy "%ROOT%\release\sdcard\*" "%OUT%\sdcard" /E /I /Y /Q >nul
 if not "%ERRORLEVEL%"=="0" goto fail

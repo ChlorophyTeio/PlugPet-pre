@@ -5,6 +5,9 @@ import re
 import sys
 from pathlib import Path
 
+if not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(Path(__file__).with_name("vendor")))
+
 import esptool
 from esptool.loader import StubFlasher
 from serial.tools import list_ports
@@ -17,13 +20,18 @@ LABEL = {"normal": "正式固件", "diag": "TF 卡只读诊断", "gpio": "空卡
 
 
 def images(mode):
-    folder = FW if FW.exists() else Path(sys._MEIPASS) / "images"
+    bundled = Path(getattr(sys, "_MEIPASS", Path(__file__).parent)) / "images"
+    support = ("bootloader.bin", "partition-table.bin", "ota_data_initial.bin")
+    staged = any((FW / name).exists() for name in support)
+    if staged and not all((FW / name).is_file() for name in support):
+        raise ValueError("本地引导镜像不完整，请重新 --stage 或使用全新发布包")
     files = {0x10000: APPS[mode], 0x3F0000: "ota_data_initial.bin"}
     if mode == "normal":
         files.update({0: "bootloader.bin", 0x8000: "partition-table.bin"})
     args = []
     for offset, name in sorted(files.items()):
-        path = folder / name
+        external = (name == "firmware.bin" and FW.exists()) or (staged and name in support)
+        path = (FW if external else bundled) / name
         data = path.read_bytes()
         if offset == 0x3F0000:
             valid = data == bytes([255]) * 8192

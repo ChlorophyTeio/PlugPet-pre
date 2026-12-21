@@ -264,7 +264,7 @@ class Host {
                 return 0;
             }
             if(!created) {
-                Console.WriteLine("WebUI already running from this folder. Use Stop_WebUI.bat before changing ports.");
+                Console.WriteLine("WebUI already running from this folder. Close the original server window before changing ports.");
                 if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBUI_NO_BROWSER"))) Process.Start(origin+"/");
                 return 0;
             }
@@ -292,7 +292,9 @@ class Host {
         }
     }
     static int Listen(HttpListener server,System.Threading.EventWaitHandle stop,byte[] page,string host,int port) {
-        Console.WriteLine("PlugPet WebUI: "+origin+"/ (keep this window open; closing the browser does not stop the server. Use Stop_WebUI.bat to quit.)");
+        Console.WriteLine("PlugPet WebUI: "+origin+"/");
+        Console.WriteLine("Keep this window open. Press Enter here or close this window to stop WebUI.");
+        bool interactive=Environment.UserInteractive && !Console.IsInputRedirected;
         if(host=="0.0.0.0") foreach(var ip in Dns.GetHostAddresses(Dns.GetHostName()))
             if(ip.AddressFamily==AddressFamily.InterNetwork)Console.WriteLine("LAN editor: http://"+ip+":"+port+"/");
         if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBUI_NO_BROWSER")))
@@ -300,6 +302,7 @@ class Host {
         while(server.IsListening) {
             var task=server.GetContextAsync();
             while(!task.Wait(500)) {
+                if(interactive && Console.KeyAvailable && Console.ReadKey(true).Key==ConsoleKey.Enter) return 0;
                 if(stop.WaitOne(0)) return 0;
                 if(lease!=null && (DateTime.UtcNow-last).TotalSeconds>90) Close();
             }

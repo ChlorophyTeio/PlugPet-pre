@@ -2,11 +2,11 @@
 
 ## 启动和退出
 
-解压整个 release 目录后双击 `Start_WebUI.bat`，无需安装 Node.js、Python 或编译工具。宿主使用 Windows x64 的 .NET Framework 4.x。局域网监听权限不足时尝试仅本机访问。关闭浏览器标签页后服务仍运行，双击同目录 `Stop_WebUI.bat` 可释放串口和监听端口。更新旧版前请先关闭旧服务窗口。
+解压整个 release 目录后双击 `Start_WebUI.bat`，无需安装 Node.js、Python 或编译工具。宿主使用 Windows x64 的 .NET Framework 4.x。局域网监听权限不足时尝试仅本机访问。关闭浏览器标签页后服务仍运行，在启动窗口按回车或关闭该窗口即可退出服务。找不到窗口时，在本目录运行 `Start_WebUI.bat --stop`。更新旧版前请先关闭旧服务窗口。
 
 Windows 10/11 x64 双击 **PlugPetFlash.exe**，选择正式固件、TF 卡诊断或空卡座测试，选择串口并输入 Y 确认。程序自带运行环境，电脑需要能识别 USB 串口。源码编译仍需开发工具。
 
-板子已有固件时，双击 [Start_WebUI.bat](Start_WebUI.bat)。全新开发板先完成「烧录 ESP32-S3 固件」。更新发布包时同时替换WebUI 文件和启停脚本，保留自己的端口设置、TF 卡内容与插件配置。
+板子已有固件时，双击 [Start_WebUI.bat](Start_WebUI.bat)。全新开发板先完成「烧录 ESP32-S3 固件」。更新发布包时同时替换WebUI 文件和启动脚本，保留自己的端口设置、TF 卡内容与插件配置。
 
 ```
 release/
@@ -15,13 +15,9 @@ release/
   PlugPetBus.dll        与 PC_Monitor 共享串口
   PC_Assistant.html     可离线打开的编辑器
   PlugPetFlash.exe      独立 USB 烧录与诊断工具
-  DL_FW.bat             免 ESP-IDF 烧录 ESP32-S3 固件
-  ESP_Firmware/         预编译固件与独立烧录工具
-    bootloader.bin      0x0
-    partition-table.bin 0x8000
-    firmware.bin        0x10000
-    ota_data_initial.bin 0x3F0000
-    tools/              esptool / pyserial / intelhex 与镜像整理脚本
+  ESP_Firmware/
+    firmware.bin        正式应用，供 OTA 和 USB 烧录使用
+    TF_GPIO.md          空卡座测试说明
   PC_Assistant.exe      由 PC_Assistant\build.bat 生成并复制
   PC_Monitor/           插件宿主（托盘常驻）、配置和五个 DLL
   pcassistant.ini       上次文件选择目录（自动生成，可删除）
@@ -35,14 +31,14 @@ release/
 
 ## 烧录 ESP32-S3 固件
 
-单独复制 EXE 时使用内置镜像。旁边存在 ESP_Firmware 目录时只使用该目录中的镜像，文件缺失或校验失败会停止。请先退出占用串口的程序。完整刷写会重置 OTA 槽位，保留 TF 卡和 petdata。诊断结束后请刷回正式固件。
+双击 `PlugPetFlash.exe`，选择 1 正式固件、2 TF 卡诊断或 3 [空卡座测试](ESP_Firmware/TF_GPIO.md)。单独复制 EXE 时使用内置镜像。发布目录中的正式应用读取自 `ESP_Firmware/firmware.bin`，引导程序、分区表和诊断镜像已内置。请使用全新目录解压，避免混用旧版镜像。请先退出占用串口的程序。完整刷写会重置 OTA 槽位，保留 TF 卡和 petdata。诊断结束后请刷回正式固件。
 
 ```bat
-DL_FW.bat                 :: 交互选择串口，默认 460800
+PlugPetFlash.exe                 :: 选择模式和串口，默认 460800
 PlugPetFlash.exe --check  :: 离线自检，不写入设备
-DL_FW.bat COM7            :: 指定串口，直接烧录
-DL_FW.bat COM7 115200     :: 指定串口和波特率（连接不稳时降低）
-DL_FW.bat --stage         :: 只刷新 ESP_Firmware，不烧录
+PlugPetFlash.exe COM7            :: 指定串口，直接烧录
+PlugPetFlash.exe COM7 115200     :: 指定串口和波特率（连接不稳时降低）
+PlugPetFlash.exe --stage  :: 开发者从本地构建更新应用、引导和分区镜像，不烧录
 ```
 
 - 默认使用随包镜像。仅 `--stage` 从构建目录刷新镜像。详见 [Wi-Fi 配网与 OTA](NETWORK.md)。

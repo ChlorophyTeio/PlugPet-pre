@@ -200,9 +200,7 @@ sa:1,0,0,,2,0,b    播放 2 次后返回 "sa:1 over"，继续播放
 
 ## 编译 / 烧录 / 监视
 
-只想烧录现成镜像时，可直接运行发布包的 `release\DL_FW.bat [COM口]`。它使用
-`release\ESP_Firmware\` 中的 bootloader、分区表和应用镜像，随包附带 esptool，
-无需安装 ESP-IDF 或 PlatformIO，也无需另装 Python（由 PlugPetFlash.exe 提供）。默认使用随包镜像；需要更新发布文件时先执行 `DL_FW.bat --stage`。
+只想烧录现成镜像时，可直接运行发布包的 `release\PlugPetFlash.exe [COM口]`。烧录器内置引导程序、分区表、诊断镜像、Python 和 esptool。正式应用优先读取 `release/ESP_Firmware/firmware.bin`，单独复制 EXE 时使用内置应用。默认使用随包镜像；需要更新发布文件时先执行 `PlugPetFlash.exe --stage`。
 
 网络、自动校时与 OTA 已集成在默认环境中。参见 [网络版使用说明](../release/NETWORK.md)。
 
