@@ -23,3 +23,11 @@ GitHub 自动生成的 Source code 是源码。更新前备份自定义配置和
 2. 验证后合并到 main，从合并提交创建 firmware-main-261201，设为正式版和 Latest。将同一提交的 release 目录压缩为 PlugPet-Windows-x64-261201.zip，并在同一条 Release 上传 ZIP 和 firmware.bin。
 3. BIN 附件保留固定文件名，内容必须与标签下 release/ESP_Firmware/firmware.bin 完全一致。记录两份附件的 SHA-256。
 4. 在 WebUI 的「网络与系统 → 无线升级」分别选择正式版和预览版，点击「获取最新固件」，检查编号和校验结果。详见[网络说明](NETWORK.md)。
+
+## WebUI 热更新（261202 起）
+
+首次请完整解压新版并重启 Start_WebUI.bat。旧版宿主不支持页面替换。在本机 127.0.0.1 打开「网络与系统 → WebUI 更新」，选择通道，检查版本。保存项目并断开设备，停止后台投屏后再更新。仅替换 PC_Assistant.html，不改动设备固件、用户配置、工程或插件。服务程序有不兼容变化时需下载完整包。
+
+服务将旧页面备份为 PC_Assistant.html.bak。新页面 45 秒内没有确认启动时，正在运行的服务会恢复备份，刷新浏览器即可。正常启动后也可在更新卡片中恢复上一版。服务意外退出时，可关闭服务后手动将备份复制回 PC_Assistant.html。
+
+发布前更新 index.html 中的六位编号。先构建宿主和固件，再构建 WebUI 并运行 node publish.mjs。将 release/manifest.json 与 HTML 一同提交，确保标签下的 HTML 和清单采用 LF 换行。把 manifest.json 原样作为 Release 附件与完整包、firmware.bin 同时上传。服务会比对 GitHub 附件摘要与标签下的清单，再按清单校验页面。破坏兼容性的服务变化必须递增 hostApi。预览通道选择最新可用版本，正式版同号优先。

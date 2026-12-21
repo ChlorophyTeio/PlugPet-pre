@@ -221,8 +221,99 @@ class Host {
         }).Start();
         return new {state=flashState};
     }
+    static readonly string htmlPath=Path.Combine(root,"PC_Assistant.html");
+    static System.Threading.Tasks.Task<byte[]> download;
+    static string requested;
+    static DateTime deadline;
+    static byte[] Fetch(string url,int limit) {
+        var req=(HttpWebRequest)WebRequest.Create(url);
+        req.UserAgent="PlugPet-WebUI";
+        req.Timeout=15000;
+        req.ReadWriteTimeout=15000;
+        using(var res=req.GetResponse())
+        using(var stream=res.GetResponseStream())
+        using(var buf=new MemoryStream()) {
+            byte[] block=new byte[16384];
+            int n;
+            while((n=stream.Read(block,0,block.Length))>0) {
+                Require(buf.Length+n<=limit,"文件超出大小限制");
+                buf.Write(block,0,n);
+            }
+            return buf.ToArray();
+        }
+    }
+    static string Digest(byte[] data) {
+        using(var sha=SHA256.Create()) return BitConverter.ToString(sha.ComputeHash(data)).Replace("-","").ToLowerInvariant();
+    }
+    static byte[] PublishedPage(string tag) {
+        const string repo="yukModule/PlugPet";
+        var parser=new JavaScriptSerializer();
+        var release=(Map)parser.DeserializeObject(utf.GetString(Fetch("https://api.github.com/repos/"+repo+"/releases/tags/"+tag,1048576)));
+        Require(!(bool)release["draft"] && (string)release["tag_name"]==tag &&
+            (bool)release["prerelease"]==tag.StartsWith("firmware-pre-"),"发布通道不匹配");
+        string url="https://raw.githubusercontent.com/"+repo+"/"+tag+"/release/";
+        byte[] manifest=Fetch(url+"manifest.json",16384);
+        bool verified=false;
+        foreach(Map asset in (object[])release["assets"])
+            if((string)asset["name"]=="manifest.json" && (string)asset["digest"]=="sha256:"+Digest(manifest)) verified=true;
+        Require(verified,"发布清单校验失败");
+        var info=(Map)parser.DeserializeObject(utf.GetString(manifest));
+        Require((string)info["version"]==tag.Substring(tag.Length-6) && (int)info["hostApi"]==1,"请下载完整包升级服务");
+        byte[] html=Fetch(url+"PC_Assistant.html",8388608);
+        Require(Digest(html)==(string)info["htmlSha256"] && utf.GetString(html).Contains("name=\"plugpet-version\" content=\""+info["version"]+"\""),"页面校验失败");
+        return html;
+    }
+    static void RestorePage() {
+        File.Replace(htmlPath+".bak",htmlPath,null);
+        requested=null;
+    }
+    static void CheckPage() {
+        if(requested==null || DateTime.UtcNow<=deadline) return;
+        try { RestorePage(); }
+        catch(IOException e) { Console.Error.WriteLine(e.Message); deadline=DateTime.UtcNow.AddSeconds(30); }
+        catch(UnauthorizedAccessException e) { Console.Error.WriteLine(e.Message); deadline=DateTime.UtcNow.AddSeconds(30); }
+    }
+    static object UpdatePage(Map b) {
+        string action=(string)b["action"];
+        if(action=="ready") {
+            if(requested==(string)b["version"]) requested=null;
+            return new {backup=File.Exists(htmlPath+".bak")};
+        }
+        Require(lease==null && flashState!="running" && !BackgroundCast.Running,"请先断开串口，停止投屏并等待烧录完成");
+        if(action=="rollback") {
+            Require((download==null || download.IsCompleted) && File.Exists(htmlPath+".bak"),"没有可恢复的备份");
+            download=null;
+            RestorePage();
+            return new {done=true};
+        }
+        if(action=="start") {
+            Require(requested==null && (download==null || download.IsCompleted),"正在更新");
+            string tag=(string)b["tag"];
+            Require(System.Text.RegularExpressions.Regex.IsMatch(tag,@"^firmware-(main|pre)-[0-9]{6}\z"),"无效发布编号");
+            ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+            download=System.Threading.Tasks.Task.Factory.StartNew(()=>PublishedPage(tag));
+            return new {done=false};
+        }
+        Require(action=="poll" && download!=null,"更新任务已结束");
+        if(!download.IsCompleted) return new {done=false};
+        var job=download;
+        download=null;
+        if(job.IsFaulted) throw job.Exception.GetBaseException();
+        var page=job.Result;
+        string version=System.Text.RegularExpressions.Regex.Match(utf.GetString(page),"name=\"plugpet-version\" content=\"([0-9]{6})\"").Groups[1].Value;
+        Require(version==(string)b["version"],"更新版本已变化");
+        string temp=htmlPath+"."+Guid.NewGuid().ToString("N");
+        try {
+            File.WriteAllBytes(temp,page);
+            File.Replace(temp,htmlPath,htmlPath+".bak");
+        } finally {File.Delete(temp);}
+        requested=version;
+        deadline=DateTime.UtcNow.AddSeconds(45);
+        return new {done=true};
+    }
     static object Api(Map b) {
         string op=(string)b["op"];
+        if(op=="webUpdate") return UpdatePage(b);
         if(op=="backgroundCast")return BackgroundCast.Api(b);
         if(op=="wifiProfile") {
             string path=Path.Combine(dir,"wireless.dat");
@@ -290,6 +381,7 @@ class Host {
             } else {
                 if((req.Url.AbsolutePath!="/" && req.Url.AbsolutePath!="/index.html") ||
                     (req.HttpMethod!="GET" && req.HttpMethod!="HEAD")) {res.StatusCode=404;return;}
+                payload=File.ReadAllBytes(htmlPath);
                 res.ContentType="text/html; charset=utf-8";
             }
             res.ContentLength64=payload.Length;
@@ -350,8 +442,10 @@ class Host {
         if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBUI_NO_BROWSER")))
             try {Process.Start(origin+"/");}catch(Exception e){Console.WriteLine(e.Message);}
         while(server.IsListening) {
+            CheckPage();
             var task=server.GetContextAsync();
             while(!task.Wait(500)) {
+                CheckPage();
                 if(interactive && Console.KeyAvailable && Console.ReadKey(true).Key==ConsoleKey.Enter) return 0;
                 if(stop.WaitOne(0)) return 0;
                 if(lease!=null && (DateTime.UtcNow-last).TotalSeconds>90) Close();

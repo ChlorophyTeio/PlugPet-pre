@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import {version as webVersion, available, channel as webChannel, working, note as updateNote, install, checkUpdate, hasBackup, releases} from "./webUpdate";
 import Files from "./Files.vue";
 import { bridge, localHost } from "./bridge";
 import { ref, computed, watch, onUnmounted } from "vue";
@@ -643,6 +644,26 @@ async function flashUsb() {
               <p role="status">{{flashNote}}</p>
               <small>若停在 Connecting，按住 BOOT，点按 RESET 后松开 BOOT。</small>
             </template>
+          </section>
+          <section class="ota">
+            <h3><RefreshCw />WebUI 更新 · {{ webVersion }}</h3>
+            <template v-if="localHost">
+              <div class="sourceRow">
+                <label>更新通道
+                  <select v-model="webChannel" :disabled="working" @change="checkUpdate">
+                    <option value="main">正式版 · main</option>
+                    <option value="pre">预览版 · pre</option>
+                  </select>
+                </label>
+                <button class="outline" :disabled="working" @click="checkUpdate">检查更新</button>
+              </div>
+              <div role="status">{{ updateNote }}</div>
+              <small v-if="connected || uploading || flashing">更新前请断开设备，等待升级结束。</small>
+              <button class="primary" v-if="available" :disabled="working || connected || busy || uploading || flashing" @click="install()">更新并刷新页面</button>
+              <button v-if="hasBackup" :disabled="working || connected || busy || uploading || flashing" @click="install(true)">恢复上一版页面</button>
+            </template>
+            <small v-else>请在服务所在电脑通过 127.0.0.1 打开更新功能。</small>
+            <a :href="releases" target="_blank" rel="noopener" style="color:var(--accent)">下载完整包（含服务程序） ↗</a>
           </section>
           <section class="ota">
             <h3><UploadCloud />无线升级</h3>

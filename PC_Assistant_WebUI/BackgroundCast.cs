@@ -46,6 +46,7 @@ sealed class BackgroundCast {
     static double Number(Map b,string key,double min,double max) {
         return Math.Max(min,Math.Min(max,Convert.ToDouble(b[key])));
     }
+    public static bool Running { get {return current!=null && current.running;} }
     public static void Stop() {
         if(current!=null && current.running)current.quit.Cancel();
     }

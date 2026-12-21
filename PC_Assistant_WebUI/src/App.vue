@@ -1,5 +1,8 @@
 <script setup lang="ts">
 import appIcon from "../../PC_Assistant/app/plugpet.ico?inline";
+import { onMounted } from "vue";
+import { initUpdate, available, version as webVersion } from "./webUpdate";
+onMounted(initUpdate);
 import Network from "./Network.vue";
 import Cast from "./Cast.vue";
 import { PanelLeft, MonitorPlay, Wifi } from "lucide-vue-next";
@@ -1727,13 +1730,13 @@ async function connect(com = "", ip = "") {
       >
         <component :is="d.icon" /><span>{{ d.label }}</span>
         <i
-          v-if="d.key === '插件管理' && manager?.unsaved"
-          title="有未保存的插件设置"
+          v-if="(d.key === '插件管理' && manager?.unsaved) || (d.key === '网络与系统' && available)"
+          :title="d.key === '插件管理' ? '有未保存的插件设置' : 'WebUI 有更新'"
         ></i>
       </button>
       </template>
       <div class="grow"></div>
-      <div class="boardMark"><Cpu /><span>ST7789 · 240 × 240</span></div>
+      <div class="boardMark"><Cpu /><span>WebUI · {{ webVersion }}</span></div>
     </div>
     <main v-show="!toolPage">
       <aside>
