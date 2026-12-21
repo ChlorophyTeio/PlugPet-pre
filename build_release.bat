@@ -19,11 +19,6 @@ if not "%~2"=="" goto bad_args
 set "OUT=%~f1"
 if not defined OUT for %%I in ("%~dp0release") do set "OUT=%%~fI"
 set "MON=%OUT%\PC_Monitor"
-where /q cmake.exe
-if errorlevel 1 (
-    >&2 echo [FAIL] cmake.exe was not found. Add CMake and MinGW-w64 to PATH.
-    exit /b 1
-)
 set "MAKE_EXE=mingw32-make.exe"
 where /q "%MAKE_EXE%"
 if errorlevel 1 (
@@ -44,9 +39,6 @@ if not "%ERRORLEVEL%"=="0" goto fail
 set "STEP=Build PC_Monitor"
 call :build "%ROOT%\PC_Monitor"
 if not "%ERRORLEVEL%"=="0" goto fail
-set "STEP=Build PC_Assistant"
-call "%ROOT%\PC_Assistant\build.bat" "%ROOT%\PC_Assistant\release"
-if not "%ERRORLEVEL%"=="0" goto fail
 
 set "STEP=Prepare release directory"
 if not exist "%MON%\." (
@@ -61,9 +53,6 @@ set "STEP=Publish PC_Monitor"
 call :copy_file "%ROOT%\PC_Monitor\PC_Monitor.exe" "%MON%\PC_Monitor.exe"
 if not "%ERRORLEVEL%"=="0" goto fail
 call :seed "%ROOT%\release\PC_Monitor\config.json" "%MON%\config.json"
-if not "%ERRORLEVEL%"=="0" goto fail
-set "STEP=Publish PC_Assistant"
-call :copy_file "%ROOT%\PC_Assistant\release\PC_Assistant.exe" "%OUT%\PC_Assistant.exe"
 if not "%ERRORLEVEL%"=="0" goto fail
 set "STEP=Publish WebUI"
 call "%ROOT%\PC_Assistant_WebUI\build_host.bat" "%OUT%"
