@@ -107,7 +107,10 @@ function streamPort(
   };
 }
 
-export async function wirelessPort(ip: string) {
+export async function channel(
+  ip: string,
+  endpoint: "rpc" | "files" | "monitor",
+) {
   if (
     !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip) ||
     ip.split(".").some((x) => String(Number(x)) !== x || Number(x) > 255)
@@ -123,14 +126,9 @@ export async function wirelessPort(ip: string) {
     false,
     ["encrypt", "decrypt"],
   );
-  const url = "http://" + ip + "/rpc";
-  async function exchange(line: string) {
-    const data = new TextEncoder().encode(line);
-    if (data.length > 511 || /[\r\n\0]/.test(line))
-      throw Error("无线指令限单行 511 字节");
-    if (/^net:/.test(line) && !/^net:(status$|scan$|clock,)/.test(line))
-      throw Error("配网和配对请使用 USB");
-    const signal = AbortSignal.timeout(4500);
+  const url = "http://" + ip + "/" + endpoint;
+  return async function request(data: Uint8Array<ArrayBuffer>) {
+    const signal = AbortSignal.timeout(endpoint === "files" ? 20000 : 4500);
     const options = {
       signal,
       cache: "no-store",
@@ -139,7 +137,7 @@ export async function wirelessPort(ip: string) {
     } as const;
     const challenge = await fetch(url, options);
     if (!challenge.ok)
-      throw Error("请确认设备已通过 USB 配对并升级到 ppnet-2.0");
+      throw Error("请确认设备已通过 USB 配对并升级到 相应版本固件");
     const aad = await challenge.arrayBuffer();
     if (aad.byteLength !== 16) throw Error("设备响应异常");
     const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -166,6 +164,17 @@ export async function wirelessPort(ip: string) {
         packet.slice(12),
       ),
     );
+  };
+}
+export async function wirelessPort(ip: string) {
+  const request = await channel(ip, "rpc");
+  async function exchange(line: string) {
+    const data = new TextEncoder().encode(line);
+    if (data.length > 511 || /[\r\n\0]/.test(line))
+      throw Error("无线指令限单行 511 字节");
+    if (/^net:/.test(line) && !/^net:(status$|scan$|clock,)/.test(line))
+      throw Error("配网和配对请使用 USB");
+    return request(data);
   }
   await exchange("");
   localStorage.setItem("plugpet.ota.ip", ip);

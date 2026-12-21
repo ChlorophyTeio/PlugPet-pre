@@ -14,7 +14,16 @@
 #define PP_ROLE 1
 #include "../../shared/serial_bus.h"
 
+namespace wireless {
+int open();
+void close();
+bool send(const std::string &,std::string &);
+}
+
 namespace {
+bool wifi=false;
+std::atomic<ULONGLONG> next_wifi_poll{0};
+std::atomic<bool> poll_requested{false};
 
 constexpr int kHandshakeTimeoutMs = 1500;
 constexpr int kHandshakeResendMs = 250;
@@ -175,6 +184,19 @@ void clear_queue_locked()
     g_dropped = 0;
 }
 
+bool wireless_io(const std::string &line)
+{
+    std::string response;
+    if (!wireless::send(line,response)) return false;
+    if (!response.empty()) {
+        EnterCriticalSection(&g_rx_lock);
+        g_rx+=response;
+        if (g_rx.size()>16384) g_rx.erase(0,g_rx.size()-16384);
+        LeaveCriticalSection(&g_rx_lock);
+    }
+    return true;
+}
+
 DWORD WINAPI writer_thread(LPVOID param)
 {
     HANDLE port = static_cast<HANDLE>(param);
@@ -187,7 +209,7 @@ DWORD WINAPI writer_thread(LPVOID param)
     while (true) {
         DWORD wr = WaitForMultipleObjects(2, waits, FALSE,
             GetTickCount64() < drain_until ? 40 : INFINITE);
-        if (wr == WAIT_TIMEOUT || wr == WAIT_OBJECT_0 + 1) {
+        if (!wifi && (wr == WAIT_TIMEOUT || wr == WAIT_OBJECT_0 + 1)) {
             DWORD acquired = WaitForSingleObject(pp_bus.lock, 0);
             if (acquired == WAIT_OBJECT_0 || acquired == WAIT_ABANDONED) {
                 pp_capture(port);
@@ -221,10 +243,25 @@ DWORD WINAPI writer_thread(LPVOID param)
         if (more) {
             SetEvent(g_data_event); /* 这一批放不下，继续唤醒自己 */
         }
+        if (wifi && poll_requested.exchange(false)) wireless_io("");
         if (len == 0) {
             continue;
         }
 
+        if (wifi) {
+            for (int i=0; i<len && WaitForSingleObject(g_stop_event,0)!=WAIT_OBJECT_0; ) {
+                int j=i;
+                while (j<len && batch[j]!='\n') ++j;
+                if (j>i && !wireless_io(std::string(batch+i,j-i))) {
+                    if (!g_write_error_reported.exchange(true))
+                        std::fputs("[Wi-Fi] command failed; check device and pairing\n",stderr);
+                    break;
+                }
+                g_write_error_reported.store(false);
+                i=j+1;
+            }
+            continue;
+        }
         drain_until = GetTickCount64() + 1200;
         if (!write_all(port, batch, len)) {
             g_connected.store(false);
@@ -270,6 +307,22 @@ bool esp32_serial_connect()
         return false;
     }
 
+    int mode=wireless::open();
+    if (mode<0) {
+        std::fputs("[Wi-Fi] cannot open profile; reconfigure in WebUI\n",stderr);
+        return false;
+    }
+    if (mode==1) {
+        wifi=true;
+        next_wifi_poll.store(0);
+        poll_requested.store(false);
+        g_writer=CreateThread(nullptr,0,writer_thread,nullptr,0,nullptr);
+        if (!g_writer) { wireless::close(); wifi=false; return false; }
+        g_connected.store(true);
+        std::puts("[Wi-Fi] wireless transport ready");
+        esp32_serial_send_line("cn:esp");
+        return true;
+    }
     std::vector<std::wstring> ports = list_serial_ports();
     if (ports.empty()) {
         std::puts("[serial] no COM ports found");
@@ -361,7 +414,7 @@ bool esp32_serial_is_connected()
 bool esp32_serial_read_line(char *buf, int cap, int timeout_ms)
 {
     if (!g_connected.load() || !g_rx_lock_ready || buf == nullptr || cap <= 0 ||
-        g_port == INVALID_HANDLE_VALUE) {
+        (!wifi && g_port == INVALID_HANDLE_VALUE)) {
         return false;
     }
     const uint64_t start = GetTickCount64();
@@ -386,6 +439,18 @@ bool esp32_serial_read_line(char *buf, int cap, int timeout_ms)
         }
         LeaveCriticalSection(&g_rx_lock);
 
+        if (wifi) {
+            // Only poll while a plugin is actively waiting for a reply.
+            // Network calls stay on the writer, including for zero-timeout reads.
+            ULONGLONG now=GetTickCount64(), due=next_wifi_poll.load();
+            if (now>=due && next_wifi_poll.compare_exchange_strong(due,now+120)) {
+                poll_requested.store(true);
+                SetEvent(g_data_event);
+            }
+            if (!timeout_ms || (timeout_ms>0 && now-start>=uint64_t(timeout_ms))) return false;
+            Sleep(10);
+            continue;
+        }
         DWORD got = 0;
         if (!pp_read(g_port, tmp, sizeof(tmp), &got)) {
             return false;
@@ -425,6 +490,7 @@ void esp32_serial_disconnect()
         CloseHandle(g_writer);
         g_writer = nullptr;
     }
+    if (wifi) { wireless::close(); wifi=false; }
     if (g_port != INVALID_HANDLE_VALUE) {
         pp_close(g_port);
         g_port = INVALID_HANDLE_VALUE;

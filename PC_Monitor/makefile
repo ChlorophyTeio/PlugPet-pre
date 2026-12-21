@@ -21,7 +21,7 @@ CFLAGS  := -O2 -Wall -g
 INCS    := -I$(INCDIR) -I../PC_Patch/include
 # GUI 子系统：双击时不显示控制台；托盘菜单双击图标后再显示隐藏的控制台。
 LDFLAGS := -mwindows
-LIBS    := -luser32 -lshell32 -ladvapi32 -static-libgcc -static-libstdc++
+LIBS    := -luser32 -lshell32 -ladvapi32 -lgdi32 -lwinhttp -lbcrypt -lcrypt32 -static-libgcc -static-libstdc++
 
 #================  默认目标  =================
 all: $(TARGET)

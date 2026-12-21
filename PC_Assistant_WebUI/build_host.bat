@@ -23,5 +23,5 @@ if not exist "%CSC%" (
 )
 gcc -Os -Wall -shared -s "%~dp0bridge.c" -o "%OUT%\PlugPetBus.dll" -luser32
 if errorlevel 1 exit /b 1
-"%CSC%" /nologo /codepage:65001 /platform:x64 /optimize+ /r:System.Web.Extensions.dll /out:"%OUT%\PlugPetWeb.exe" "%~dp0Host.cs"
+"%CSC%" /nologo /codepage:65001 /platform:x64 /optimize+ /r:System.Security.dll /r:System.Web.Extensions.dll /out:"%OUT%\PlugPetWeb.exe" "%~dp0Host.cs"
 exit /b %errorlevel%

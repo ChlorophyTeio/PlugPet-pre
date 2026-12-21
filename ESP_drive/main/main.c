@@ -5188,6 +5188,112 @@ static void cfg_read_chunk(unsigned offset, int ui)
     sd_reply(reply);
 }
 
+static atomic_bool s_testing;
+// Called only by the render task, like cfg_command. Binary blocks never
+// enter the UART parser. The journal is shared with cfg only at commit.
+#define LAN_TMP SD_MOUNT_POINT "/ppfile.tmp"
+#define LAN_LIMIT (16u*1024u*1024u)
+static bool asset_path(const char *rel) {
+    const char *ext=strrchr(rel,'.');
+    if (!ext || strchr(rel,'~') || strstr(rel,"//")) return false;
+    if (!strncmp(rel,"ui/",3)) return ascii_ieq(ext,".txt");
+    if (!strncmp(rel,"fonts/",6)) return ascii_ieq(ext,".bin") || ascii_ieq(ext,".txt");
+    return (!strncmp(rel,"anim/",5) || !strncmp(rel,"images/",7) ||
+            !strncmp(rel,"img/",4)) && ascii_ieq(ext,".espimg");
+}
+
+static size_t file_request(char *req, size_t len, char *out, size_t cap) {
+    static char current[SYS_PATH_MAX];
+    static unsigned cursor,total,expected,rolling;
+    if (!s_sd_card || !s_sd_mounted) return snprintf(out,cap,"ERR TF");
+    if (cfg_text || atomic_load(&s_testing)) return snprintf(out,cap,"ERR busy");
+    char *body=memchr(req,'\n',len);
+    if (!body || body==req || memchr(req,0,body-req)) return snprintf(out,cap,"ERR header");
+    *body++=0;
+    size_t count=len-(body-req);
+    unsigned off,size,crc;
+    int pos=0;
+    if (sscanf(req+1," %u %u %x %n",&off,&size,&crc,&pos)!=3 || !pos)
+        return snprintf(out,cap,"ERR fields");
+    char *rel=req+1+pos;
+    if (ascii_ieq(rel,"ppfile.tmp") || (*rel && !sd_update_rel_valid(rel)) || strpbrk(rel,"*?\"<>|") ||
+        (*req!='L' && !*rel)) return snprintf(out,cap,"ERR path");
+    char path[SYS_PATH_MAX+16];
+    snprintf(path,sizeof(path),SD_MOUNT_POINT "/%s",rel);
+    if (*req=='L') {
+        DIR *dir=opendir(*rel ? path : SD_MOUNT_POINT);
+        if (!dir) return snprintf(out,cap,"ERR directory");
+        size_t n=0;
+        unsigned i=0;
+        struct dirent *e;
+        while ((e=readdir(dir))) {
+            if (!sd_update_rel_valid(e->d_name) || ascii_ieq(e->d_name,"ppfile.tmp")) continue;
+            if (i++<off) continue;
+            if (n+strlen(e->d_name)+8>=cap) {
+                n+=snprintf(out+n,cap-n,"+\n");
+                break;
+            }
+            n+=snprintf(out+n,cap-n,"%c%s\n",e->d_type==DT_DIR?'D':'F',e->d_name);
+        }
+        closedir(dir);
+        return n;
+    }
+    if (*req=='G' || *req=='C') {
+        FILE *fp=fopen(path,"rb");
+        if (!fp) return snprintf(out,cap,errno==ENOENT?"MISS":"ERR open");
+        bool ok=!fseek(fp,0,SEEK_END);
+        long end=ftell(fp);
+        ok=ok && end>=0 && end<=LAN_LIMIT && off<=end && !fseek(fp,off,SEEK_SET);
+        size_t n=0;
+        unsigned sum=~0u;
+        while (ok && off+n<end) {
+            size_t part=fread(out+32,1,cap-32,fp);
+            if (!part) { ok=false; break; }
+            n+=part;
+            if (*req=='G') break;
+            sum=img_crc32_update(sum,(uint8_t *)out+32,part);
+            if (n%(16*(cap-32))==0) vTaskDelay(1);
+        }
+        ok=ok && !ferror(fp);
+        fclose(fp);
+        if (!ok) return snprintf(out,cap,"ERR read");
+        if (*req=='C') return snprintf(out,cap,"%ld %08x",end,~sum);
+        memset(out,0,32);
+        snprintf(out,32,"OK %ld",end);
+        return n+32;
+    }
+    if (*req!='P' || !asset_path(rel) || !count || size>LAN_LIMIT || off>size || count>size-off)
+        return snprintf(out,cap,"ERR resource");
+    if (!off) {
+        for (char *p=path+strlen(SD_MOUNT_POINT)+1; *p; p++) {
+            if (*p!='/') continue;
+            *p=0;
+            if (mkdir(path,0755) && errno!=EEXIST) return snprintf(out,cap,"ERR mkdir");
+            *p='/';
+        }
+        strcpy(current,rel);
+        total=size; expected=crc; cursor=0; rolling=~0u;
+    }
+    if (off!=cursor || total!=size || crc!=expected || strcmp(current,rel))
+        return snprintf(out,cap,"ERR offset");
+    FILE *fp=fopen(LAN_TMP,off?"ab":"wb");
+    if (!fp) return snprintf(out,cap,"ERR create");
+    bool ok=!fseek(fp,0,SEEK_END) && ftell(fp)==off && fwrite(body,1,count,fp)==count;
+    if (!sd_update_close(fp) || !ok) return snprintf(out,cap,"ERR write");
+    rolling=img_crc32_update(rolling,(const uint8_t *)body,count);
+    cursor+=count;
+    if (cursor==total) {
+        current[0]=0;
+        if (~rolling!=expected) return snprintf(out,cap,"ERR CRC");
+        if (!sd_update_recover() || rename(LAN_TMP,SYNC_NEW) || !sd_update_commit(path,rel)) {
+            sd_update_recover();
+            return snprintf(out,cap,"ERR commit");
+        }
+        if (!sd_update_recover()) return snprintf(out,cap,"ERR cleanup");
+    }
+    return snprintf(out,cap,"OK %u",cursor);
+}
+
 static void cfg_command(const char *line)
 {
     unsigned size, crc;
@@ -5267,7 +5373,7 @@ typedef struct {
     bool deep;
 } sd_test_t;
 
-static atomic_bool s_testing;
+
 
 static void diag_line(const char *format, ...)
 {
@@ -5598,6 +5704,7 @@ static void render_task(void *arg)
 
         if (cfg_text && xTaskGetTickCount() - cfg_activity > pdMS_TO_TICKS(10000))
             cfg_finish(NULL);
+        network_files(file_request);
         ram_preview_tick();
         if (ram_preview_busy()) {
             ui_refresh();

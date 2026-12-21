@@ -136,28 +136,29 @@ static esp_err_t update(httpd_req_t *r) {
 #include "lwip/sockets.h"
 #include "esp_heap_caps.h"
 
-// One WebUI reader. USB remains independent. Only mirror protocol output
+// One WebUI and one Monitor reader. USB remains independent. Only mirror protocol output
 // during an authenticated session, never raw UART input or ESP debug logs.
 #define CAPACITY 16384
 static QueueHandle_t inbox;
 static SemaphoreHandle_t output_lock;
 static char *output;
 static uint8_t *reply_frame;
-static size_t used;
-static int64_t active_until;
-static uint8_t token[16];
-static int64_t deadline;
+static size_t used[2];
+static int64_t active_until[2];
 
 void network_output(const char *data, size_t len) {
     if (!output_lock || !xSemaphoreTake(output_lock, pdMS_TO_TICKS(5))) return;
-    if (output && active_until > esp_timer_get_time()) {
-        if (used + len > CAPACITY) {
-            strcpy(output, "\nnet:error,overflow\n");
-            used = strlen(output);
+    for (int i=0; output && i<2; i++) {
+        if (i==1 && len>=4 && !memcmp(data,"cfg:",4)) continue;
+        if (active_until[i]<=esp_timer_get_time()) continue;
+        char *dst=output+i*CAPACITY;
+        if (used[i]+len>CAPACITY) {
+            strcpy(dst,"\nnet:error,overflow\n");
+            used[i]=strlen(dst);
         }
-        if (len <= CAPACITY-used) {
-            memcpy(output+used, data, len);
-            used += len;
+        if (len<=CAPACITY-used[i]) {
+            memcpy(dst+used[i],data,len);
+            used[i]+=len;
         }
     }
     xSemaphoreGive(output_lock);
@@ -191,21 +192,37 @@ static void discover(void) {
     }
 }
 
-// GET returns a single-use challenge. POST = IV | ciphertext | tag.
-// Request AAD is the challenge; response AAD is the client's random IV.
+// Independent challenges and reply cursors allow Monitor and the editor
+// to share one device. Only httpd owns the frame buffers.
+enum { WEB, MONITOR, FILES };
+static struct { uint8_t token[16]; int64_t deadline; } sessions[3];
+static uint8_t *frame;
+static char *payload;
+enum { FILE_IDLE, FILE_WAIT, FILE_RUNNING };
+static atomic_int file_state;
+static size_t file_len;
+
+void network_files(size_t (*process)(char *,size_t,char *,size_t)) {
+    int waiting=FILE_WAIT;
+    if (!atomic_compare_exchange_strong(&file_state,&waiting,FILE_RUNNING)) return;
+    file_len=process(payload,file_len,(char *)reply_frame+12,CAPACITY);
+    file_state=FILE_IDLE;
+}
+
 static esp_err_t rpc(httpd_req_t *r) {
+    int id=(int)(intptr_t)r->user_ctx;
     httpd_resp_set_hdr(r,"Access-Control-Allow-Origin","*");
     httpd_resp_set_hdr(r,"Cache-Control","no-store");
     httpd_resp_set_type(r,"application/octet-stream");
+    uint8_t *token=sessions[id].token;
     if (r->method == HTTP_GET) {
-        esp_fill_random(token,sizeof(token));
-        deadline = esp_timer_get_time()+5000000;
-        return httpd_resp_send(r,(char *)token,sizeof(token));
+        esp_fill_random(token,16);
+        sessions[id].deadline = esp_timer_get_time()+5000000;
+        return httpd_resp_send(r,(char *)token,16);
     }
     size_t size = r->content_len;
-    if (size<28 || size>539) return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"length");
-    uint8_t frame[539];
-    char line[512] = {0};
+    if (size<28 || size>28+(id==FILES?CAPACITY:511))
+        return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"length");
     for (int pos=0; pos<(int)size;) {
         int got=httpd_req_recv(r,(char *)frame+pos,size-pos);
         if (got<=0) return ESP_FAIL;
@@ -214,39 +231,59 @@ static esp_err_t rpc(httpd_req_t *r) {
     mbedtls_gcm_context ctx;
     mbedtls_gcm_init(&ctx);
     xSemaphoreTake(key_lock,portMAX_DELAY);
-    bool ok = paired() && deadline>esp_timer_get_time() &&
+    bool ok = paired() && sessions[id].deadline>esp_timer_get_time() &&
         !mbedtls_gcm_setkey(&ctx,MBEDTLS_CIPHER_ID_AES,cfg.key,256) &&
-        !mbedtls_gcm_auth_decrypt(&ctx,size-28,frame,12,token,16,frame+size-16,16,frame+12,(uint8_t *)line);
-    if (ok) deadline=0;
+        !mbedtls_gcm_auth_decrypt(&ctx,size-28,frame,12,token,16,frame+size-16,16,frame+12,(uint8_t *)payload);
+    if (ok) sessions[id].deadline=0;
     xSemaphoreGive(key_lock);
     esp_err_t result = ESP_FAIL;
+    uint8_t *reply=reply_frame;
+    size_t n=0;
     if (!ok) {
         result=httpd_resp_send_err(r,HTTPD_403_FORBIDDEN,"pair");
-    } else if (strlen(line)!=size-28 || strpbrk(line,"\r\n") ||
-        (!strncmp(line,"net:",4) && strcmp(line,"net:status") && strcmp(line,"net:scan") &&
-         strncmp(line,"net:clock,",10))) {
-        result=httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"USB only");
+        goto done;
+    }
+    payload[size-28]=0;
+    if (id==FILES) {
+        file_len=size-28;
+        file_state=FILE_WAIT;
+        int64_t limit=esp_timer_get_time()+3000000;
+        while (file_state!=FILE_IDLE) {
+            int waiting=FILE_WAIT;
+            if (esp_timer_get_time()>limit && atomic_compare_exchange_strong(&file_state,&waiting,FILE_IDLE)) {
+                result=httpd_resp_send_err(r,HTTPD_500_INTERNAL_SERVER_ERROR,"render unavailable");
+                goto done;
+            }
+            vTaskDelay(1);
+        }
+        n=file_len;
     } else {
-        uint8_t *reply=reply_frame; // httpd dispatches requests sequentially
+        char *line=payload;
+        if (strlen(line)!=size-28 || strpbrk(line,"\r\n") ||
+            (!strncmp(line,"net:",4) && strcmp(line,"net:status") && strcmp(line,"net:scan") &&
+             strncmp(line,"net:clock,",10))) {
+            result=httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"USB only");
+            goto done;
+        }
         xSemaphoreTake(output_lock,portMAX_DELAY);
         if (*line && !xQueueSend(inbox,line,0)) {
             xSemaphoreGive(output_lock);
             httpd_resp_set_status(r,"503 Busy");
             result=httpd_resp_sendstr(r,"busy");
-        } else {
-            if (active_until<=esp_timer_get_time()) used=0;
-            active_until=esp_timer_get_time()+10000000;
-            size_t n=used;
-            memcpy(reply+12,output,n);
-            used=0;
-            xSemaphoreGive(output_lock);
-            esp_fill_random(reply,12);
-            if (!mbedtls_gcm_crypt_and_tag(&ctx,MBEDTLS_GCM_ENCRYPT,n,reply,12,frame,12,
-                    reply+12,reply+12,16,reply+12+n))
-                result=httpd_resp_send(r,(char *)reply,n+28);
+            goto done;
         }
-
+        if (active_until[id]<=esp_timer_get_time()) used[id]=0;
+        active_until[id]=esp_timer_get_time()+10000000;
+        n=used[id];
+        memcpy(reply+12,output+id*CAPACITY,n);
+        used[id]=0;
+        xSemaphoreGive(output_lock);
     }
+    esp_fill_random(reply,12);
+    if (!mbedtls_gcm_crypt_and_tag(&ctx,MBEDTLS_GCM_ENCRYPT,n,reply,12,frame,12,
+            reply+12,reply+12,16,reply+12+n))
+        result=httpd_resp_send(r,(char *)reply,n+28);
+done:
     mbedtls_gcm_free(&ctx);
     return result;
 }
@@ -268,15 +305,19 @@ static void serve(void) {
     if (server || !paired()) return;
 
     httpd_config_t opt = HTTPD_DEFAULT_CONFIG();
+    opt.max_uri_handlers=10;
     opt.stack_size = 8192;
     opt.recv_wait_timeout = 5;
     opt.lru_purge_enable = true;
     if (httpd_start(&server, &opt) != ESP_OK) { network_printf("net:error,http\n"); return; }
-    if (output_lock && inbox && output && reply_frame) {
-        httpd_uri_t api={.uri="/rpc", .method=HTTP_GET, .handler=rpc};
-        httpd_register_uri_handler(server,&api);
-        api.method=HTTP_POST;
-        httpd_register_uri_handler(server,&api);
+    if (output_lock && inbox && output && reply_frame && frame && payload) {
+        const char *paths[]={"/rpc","/monitor","/files"};
+        for (int i=0;i<3;i++) {
+            httpd_uri_t api={.uri=paths[i], .method=HTTP_GET, .handler=rpc, .user_ctx=(void *)(intptr_t)i};
+            httpd_register_uri_handler(server,&api);
+            api.method=HTTP_POST;
+            httpd_register_uri_handler(server,&api);
+        }
     }
     httpd_uri_t route = {.uri="/ota", .method=HTTP_GET, .handler=update};
     httpd_register_uri_handler(server, &route);
@@ -394,8 +435,8 @@ static void command(char *s) {
         xSemaphoreGive(key_lock);
         if (output_lock) {
             xSemaphoreTake(output_lock,portMAX_DELAY);
-            active_until=0;
-            used=0;
+            memset(active_until,0,sizeof(active_until));
+            memset(used,0,sizeof(used));
             xSemaphoreGive(output_lock);
         }
         if (save()) puts("net:paired");
@@ -475,7 +516,9 @@ void network_start(void) {
         esp_wifi_set_mode(WIFI_MODE_STA) ||
         esp_event_handler_register(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,event,NULL) ||
         esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,event,NULL)) goto failed;
-    output=heap_caps_malloc(CAPACITY,MALLOC_CAP_SPIRAM);
+    frame=heap_caps_malloc(CAPACITY+28,MALLOC_CAP_SPIRAM);
+    payload=heap_caps_malloc(CAPACITY+1,MALLOC_CAP_SPIRAM);
+    output=heap_caps_malloc(2*CAPACITY,MALLOC_CAP_SPIRAM);
     reply_frame=heap_caps_malloc(CAPACITY+28,MALLOC_CAP_SPIRAM);
     inbox=xQueueCreate(3,512);
     output_lock=xSemaphoreCreateMutex();

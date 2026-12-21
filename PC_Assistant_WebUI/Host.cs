@@ -178,6 +178,23 @@ class Host {
     }
     static object Api(Map b) {
         string op=(string)b["op"];
+        if(op=="wifiProfile") {
+            string path=Path.Combine(dir,"wireless.dat");
+            if(b.ContainsKey("enable")) {
+                if((bool)b["enable"]) {
+                    IPAddress ip;
+                    Require(IPAddress.TryParse((string)b["ip"],out ip) && ip.AddressFamily==AddressFamily.InterNetwork,"请输入 IPv4 地址");
+                    string hex=(string)b["key"];
+                    Require(System.Text.RegularExpressions.Regex.IsMatch(hex,@"^[a-f0-9]{64}$"),"请重新 USB 配对");
+                    byte[] raw=ip.GetAddressBytes().Concat(Enumerable.Range(0,32).Select(i=>Convert.ToByte(hex.Substring(i*2,2),16))).ToArray();
+                    byte[] protectedBytes=ProtectedData.Protect(raw,null,DataProtectionScope.CurrentUser);
+                    string temp=path+"."+Guid.NewGuid().ToString("N");
+                    File.WriteAllBytes(temp,protectedBytes);
+                    if(File.Exists(path)) File.Replace(temp,path,null); else File.Move(temp,path);
+                } else File.Delete(path);
+            }
+            return new {enabled=File.Exists(path)};
+        }
         if(op=="discover") return Discover();
         if(op=="parameters" || op=="update") return Parameters(b,op=="update");
         if(new[]{"monitor","start","stop","save","reload"}.Contains(op)) return MonitorApi(b,op);

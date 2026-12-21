@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import Files from "./Files.vue";
 import { bridge, localHost } from "./bridge";
 import { ref, computed, watch, onUnmounted } from "vue";
 import { Wifi, Clock3, UploadCloud, RefreshCw, Usb } from "lucide-vue-next";
@@ -100,6 +101,40 @@ function receive(s: string) {
         : "设备错误 · " + v[1];
   }
 }
+const monitorWifi = ref(false),
+  profileBusy = ref(false);
+async function profile(enable?: boolean) {
+  if (!localHost) return;
+  profileBusy.value = true;
+  try {
+    const result = await bridge<{ enabled: boolean }>(
+      "wifiProfile",
+      enable === undefined
+        ? {}
+        : enable
+          ? {
+              enable,
+              ip: ip.value,
+              key: localStorage.getItem("plugpet.ota.key"),
+            }
+          : { enable },
+    );
+    monitorWifi.value = result.enabled;
+    if (enable !== undefined)
+      message.value = "传输方式已保存。请在插件管理中退出并重新启动 Monitor。";
+  } catch (e) {
+    message.value = String(e);
+  } finally {
+    profileBusy.value = false;
+  }
+}
+watch(
+  () => props.visible,
+  (v) => {
+    if (v) void profile();
+  },
+  { immediate: true },
+);
 defineExpose({ receive });
 ip.value = localStorage.getItem("plugpet.ota.ip") || "";
 watch(
@@ -272,7 +307,7 @@ async function upload() {
       </header>
       <section class="lan">
         <h3>
-          <Wifi />局域网连接 <small>ppnet-2.0</small>
+          <Wifi />局域网连接 <small>ppnet-3.0</small>
           <button
             v-if="localHost && !connected"
             :disabled="searching || busy"
@@ -320,6 +355,33 @@ async function upload() {
           </form>
         </template>
       </section>
+      <section class="lan" v-if="localHost">
+        <h3>
+          PC_Monitor <small>{{ monitorWifi ? "已选无线" : "已选 USB" }}</small>
+        </h3>
+        <div class="row">
+          <button
+            :disabled="
+              !wireless || !state[10]?.startsWith('ppnet-3.') || profileBusy
+            "
+            @click="profile(true)"
+          >
+            使用当前无线设备
+          </button>
+          <button
+            :disabled="!monitorWifi || profileBusy"
+            @click="profile(false)"
+          >
+            恢复 USB
+          </button>
+          <span
+            >保存到当前 Windows 用户，重启 Monitor 后生效，关闭 WebUI
+            后仍可运行。</span
+          >
+        </div>
+      </section>
+      <Files v-if="wireless && state[10]?.startsWith('ppnet-3.')" :ip="ip" />
+      <p v-else-if="wireless">无线 TF 卡和 Monitor 需要 ppnet-3.0 固件。</p>
       <p role="status">{{ message }}</p>
       <div class="columns">
         <section>

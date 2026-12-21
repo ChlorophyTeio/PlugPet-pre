@@ -9,6 +9,6 @@ if(PLUGPET_PLATFORMIO)
 endif()
 
 if(NOT PLUGPET_TF_DIAG AND NOT PLUGPET_TF_GPIO)
-    set(PROJECT_VER "ppnet-2.0")
+    set(PROJECT_VER "ppnet-3.0")
 endif()
 project(esp_desk_sys)
