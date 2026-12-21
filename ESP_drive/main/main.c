@@ -157,6 +157,12 @@ static const char *TAG = "sys";
 #define SYS_NAME_MAX          32
 #define SYS_DIR_MAX           96
 #define SYS_PATH_MAX          160
+static void protocol_write(const char *data, size_t len)
+{
+    network_output(data,len);
+    uart_write_bytes(UART_INPUT_PORT,data,len);
+}
+
 #define SYS_LINE_MAX          256
 #define IMG_HEADER_SIZE       32
 #define SYS_CMD_QUEUE_LEN     16
@@ -3391,7 +3397,7 @@ static bool sys_config_load(void)
 
 static void print_config_list(void)
 {
-    printf("\n----- animations: sa:<idx>[,x,y,m,times,stop,clean[,back]] -----\n");
+    network_printf("\n----- animations: sa:<idx>[,x,y,m,times,stop,clean[,back]] -----\n");
     int shown = 0;
     for (int i = 0; i < SYS_MAX_ANIMS; i++) {
         anim_cfg_t *a = &s_cfg.anims[i];
@@ -3399,7 +3405,7 @@ static void print_config_list(void)
             continue;
         }
         anim_cache_t *c = &s_anim_cache[i];
-        printf("[%2d] %-16s frames=%d start=%d t=%dms x=%d y=%d w=%d h=%d "
+        network_printf("[%2d] %-16s frames=%d start=%d t=%dms x=%d y=%d w=%d h=%d "
                "cache=%s%uKB\n",
                i, a->name, a->frames, a->start, a->interval_ms,
                a->x == INT_MIN ? -1 : a->x,
@@ -3410,15 +3416,15 @@ static void print_config_list(void)
         shown++;
     }
     if (shown == 0) {
-        printf("(none)\n");
+        network_printf("(none)\n");
     }
     const event_cfg_t *boot = &s_cfg.events[EVT_UPSD];
-    printf("boot: storage=%s upSD=%d\n", s_sd_card ? "TF" : (s_sd_mounted ? "Flash" : "none"), boot->count);
-    for (int i = 0; i < boot->count; ++i) printf("upSD[%d]=%s\n", i, boot->actions[i]);
-    printf("images=%d ui=%d always=%d anim-cache=%uKB\n",
+    network_printf("boot: storage=%s upSD=%d\n", s_sd_card ? "TF" : (s_sd_mounted ? "Flash" : "none"), boot->count);
+    for (int i = 0; i < boot->count; ++i) network_printf("upSD[%d]=%s\n", i, boot->actions[i]);
+    network_printf("images=%d ui=%d always=%d anim-cache=%uKB\n",
            s_cfg.image_count, s_cfg.ui_count, s_cfg.always_count,
            (unsigned)(s_anim_cache_bytes / 1024));
-    printf("-----------------------------------------------------------\n\n");
+    network_printf("-----------------------------------------------------------\n\n");
 }
 
 /* ============================ 动画播放 ============================ */
@@ -4231,7 +4237,7 @@ static void send_over(int index)
     char msg[32];
     int n = snprintf(msg, sizeof(msg), "sa:%d over\n", index);
     if (s_uart_ready && n > 0) {
-        uart_write_bytes(UART_INPUT_PORT, msg, n);
+        protocol_write(msg, n);
     }
     ESP_LOGI(TAG, "serial: %.*s", n > 0 ? n - 1 : 0, msg);
     event_on_back(index);
@@ -4525,7 +4531,7 @@ static void report_ram(bool reply)
         char msg[32];
         int n = snprintf(msg, sizeof(msg), "bk:ram,%d\n", pct);
         if (n > 0) {
-            uart_write_bytes(UART_INPUT_PORT, msg, n);
+            protocol_write(msg, n);
             ESP_LOGI(TAG, "serial: %.*s", n - 1, msg);
         }
     }
@@ -4781,7 +4787,7 @@ static void cmd_unload(const sys_cmd_t *cmd)
 static void sd_reply(const char *msg)
 {
     if (s_uart_ready) {
-        uart_write_bytes(UART_INPUT_PORT, msg, strlen(msg));
+        protocol_write(msg, strlen(msg));
     }
     if (!strncmp(msg, "cfg:", 4)) return;  /* Never echo configuration bytes into logs. */
     size_t n = strlen(msg);
@@ -5272,7 +5278,7 @@ static void diag_line(const char *format, ...)
     va_end(args);
     if (len > 0 && len < sizeof(line) - 1) {
         line[len++] = '\n';
-        uart_write_bytes(UART_INPUT_PORT, line, len);
+        protocol_write(line, len);
     }
 }
 
@@ -5738,7 +5744,7 @@ static void touch_report(bool include_thresholds)
         }
     }
     reply[used++] = '\n';
-    uart_write_bytes(UART_INPUT_PORT, reply, used);
+    protocol_write(reply, used);
 }
 
 static esp_err_t touch_read(touch_pad_t pad, uint32_t *value)
@@ -5879,23 +5885,23 @@ static int touch_input_init(void)
 
 static void print_help(void)
 {
-    printf("\n----- sys commands -----\n");
-    printf("sa:<idx>[,x,y,m,times,stop,clean[,back]]\n");
-    printf("   m=x|y|xy mirror, times=0 infinite,\n");
-    printf("   stop=N pause at frame N / clean=N clear at frame N after times,\n");
-    printf("   back=b -> reply \"sa:<idx> over\" after times\n");
-    printf("pl:anim,<n> | pl:img,<n> | pl:ui,<n>       preload resource\n");
-    printf("ul:anim,<n> | ul:img,<n> | ul:ui,<n> | ul:all   unload (incl. ml)\n");
-    printf("cn:ram -> bk:ram,<pct> | cn:esp -> bk:esp | cn:touch -> touch readings\n");
+    network_printf("\n----- sys commands -----\n");
+    network_printf("sa:<idx>[,x,y,m,times,stop,clean[,back]]\n");
+    network_printf("   m=x|y|xy mirror, times=0 infinite,\n");
+    network_printf("   stop=N pause at frame N / clean=N clear at frame N after times,\n");
+    network_printf("   back=b -> reply \"sa:<idx> over\" after times\n");
+    network_printf("pl:anim,<n> | pl:img,<n> | pl:ui,<n>       preload resource\n");
+    network_printf("ul:anim,<n> | ul:img,<n> | ul:ui,<n> | ul:all   unload (incl. ml)\n");
+    network_printf("cn:ram -> bk:ram,<pct> | cn:esp -> bk:esp | cn:touch -> touch readings\n");
     puts("sd:info | sd:bench | sd:bench,deep");
-    printf("cfg:read,<offset> | cfg:begin,<size>,<crc32> | cfg:data,<offset>,<hex> | cfg:end (TF text)\n");
-    printf("su:<idx>[,<lv>] show UI (lv 0=below anim / 1=above)\n");
-    printf("ef:1,rtc / ef:0,rtc RTC refresh\n");
-    printf("cn:rtc,<y>,<m>,<d>,<h>,<mi>[,<s>] set RTC time\n");
-    printf("ml:c,<num>,<kind>,(k=v,...),(mov),<lv>,<ak>  create/modify widget\n");
-    printf("ml:k,<num> | ml:k,all                       destroy widget(s)\n");
-    printf("sa:stop | sa:list | sr | cn:esp\n");
-    printf("------------------------\n\n");
+    network_printf("cfg:read,<offset> | cfg:begin,<size>,<crc32> | cfg:data,<offset>,<hex> | cfg:end (TF text)\n");
+    network_printf("su:<idx>[,<lv>] show UI (lv 0=below anim / 1=above)\n");
+    network_printf("ef:1,rtc / ef:0,rtc RTC refresh\n");
+    network_printf("cn:rtc,<y>,<m>,<d>,<h>,<mi>[,<s>] set RTC time\n");
+    network_printf("ml:c,<num>,<kind>,(k=v,...),(mov),<lv>,<ak>  create/modify widget\n");
+    network_printf("ml:k,<num> | ml:k,all                       destroy widget(s)\n");
+    network_printf("sa:stop | sa:list | sr | cn:esp\n");
+    network_printf("------------------------\n\n");
 }
 
 static void handle_sa_fields(char *arg, bool startup)
@@ -6140,7 +6146,7 @@ static void handle_line(char *line)
         const char *arg = trim_ws(s + 3);
         if (ascii_ieq(arg, "esp")) {
             if (s_uart_ready) {
-                uart_write_bytes(UART_INPUT_PORT, "bk:esp\n", 7);
+                protocol_write("bk:esp\n", 7);
                 ESP_LOGD(TAG, "serial: bk:esp");
             }
             return;
@@ -6794,6 +6800,11 @@ static void input_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(100));
             continue;
         }
+        static char wireless[512];
+        if (network_read(wireless)) {
+            if (!strncmp(wireless, "net:", 4)) network_command(wireless+4);
+            else handle_line(wireless);
+        }
         int n = uart_read_bytes(UART_INPUT_PORT, rx_buf, sizeof(rx_buf),
                                 pdMS_TO_TICKS(20));
         for (int i = 0; i < n; i++) {
@@ -6809,7 +6820,7 @@ static void input_task(void *arg)
             }
             if (tail_matches(tail, tail_len, hello, 6)) {
                 static const char reply[] = "bk esp\n";
-                uart_write_bytes(UART_INPUT_PORT, reply, sizeof(reply) - 1);
+                protocol_write(reply, sizeof(reply) - 1);
                 ESP_LOGI(TAG, "PC handshake: cn esp -> bk esp");
                 tail_len = 0;
             }
@@ -6849,16 +6860,16 @@ void app_main(void)
 
     bool uart_ok = uart_input_init();
 
-    printf("\n\n===== " CONFIG_IDF_TARGET " PlugPet =====\n");
-    printf("LCD  : ST7789 240x240 SCLK=%d MOSI=%d CS=%d DC=%d RST=%d BL=%d\n",
+    network_printf("\n\n===== " CONFIG_IDF_TARGET " PlugPet =====\n");
+    network_printf("LCD  : ST7789 240x240 SCLK=%d MOSI=%d CS=%d DC=%d RST=%d BL=%d\n",
            LCD_PIN_SCLK, LCD_PIN_MOSI, LCD_PIN_CS, LCD_PIN_DC, LCD_PIN_RST, LCD_PIN_BL);
-    printf("SD   : SDIO %d-bit CLK=%d CMD=%d D0=%d D1=%d D2=%d D3=%d @%d kHz\n",
+    network_printf("SD   : SDIO %d-bit CLK=%d CMD=%d D0=%d D1=%d D2=%d D3=%d @%d kHz\n",
            SD_SDIO_WIDTH, SD_PIN_CLK, SD_PIN_CMD, SD_PIN_D0, SD_PIN_D1,
            SD_PIN_D2, SD_PIN_D3, SD_SDIO_FREQ_KHZ);
-    printf("CFG  : " CFG_PATH " (read at boot; send sr to reload)\n");
-    printf("CMD  : sa | sa:stop | sa:list | pl | ul | su | ml | ef | cn:ram/rtc | sr\n");
-    printf("       cfg:begin/data/end | cfg:web/webread/image (TF card text only)\n");
-    printf("==================================================\n\n");
+    network_printf("CFG  : " CFG_PATH " (read at boot; send sr to reload)\n");
+    network_printf("CMD  : sa | sa:stop | sa:list | pl | ul | su | ml | ef | cn:ram/rtc | sr\n");
+    network_printf("       cfg:begin/data/end | cfg:web/webread/image (TF card text only)\n");
+    network_printf("==================================================\n\n");
 
     if (display_init() == ESP_OK) {
         ui_init();

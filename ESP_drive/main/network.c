@@ -132,13 +132,152 @@ static esp_err_t update(httpd_req_t *r) {
     esp_restart();
     return ESP_OK;
 }
+#include "mbedtls/gcm.h"
+#include "lwip/sockets.h"
+#include "esp_heap_caps.h"
+
+// One WebUI reader. USB remains independent. Only mirror protocol output
+// during an authenticated session, never raw UART input or ESP debug logs.
+#define CAPACITY 16384
+static QueueHandle_t inbox;
+static SemaphoreHandle_t output_lock;
+static char *output;
+static uint8_t *reply_frame;
+static size_t used;
+static int64_t active_until;
+static uint8_t token[16];
+static int64_t deadline;
+
+void network_output(const char *data, size_t len) {
+    if (!output_lock || !xSemaphoreTake(output_lock, pdMS_TO_TICKS(5))) return;
+    if (output && active_until > esp_timer_get_time()) {
+        if (used + len > CAPACITY) {
+            strcpy(output, "\nnet:error,overflow\n");
+            used = strlen(output);
+        }
+        if (len <= CAPACITY-used) {
+            memcpy(output+used, data, len);
+            used += len;
+        }
+    }
+    xSemaphoreGive(output_lock);
+}
+
+bool network_read(char *line) {
+    return inbox && xQueueReceive(inbox, line, 0);
+}
+
+static void discover(void) {
+    static int fd = -1;
+    if (fd < 0) {
+        fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+        if (fd < 0) return;
+        struct sockaddr_in addr = {.sin_family=AF_INET, .sin_port=htons(38765)};
+        if (bind(fd,(struct sockaddr *)&addr,sizeof(addr))) {
+            close(fd);
+            fd = -1;
+            return;
+        }
+    }
+    struct sockaddr_in peer;
+    socklen_t len = sizeof(peer);
+    char msg[32];
+    int n = recvfrom(fd,msg,sizeof(msg),MSG_DONTWAIT,(struct sockaddr *)&peer,&len);
+    if (n == 19 && !memcmp(msg,"PlugPet discover v2",19)) {
+        uint8_t mac[6];
+        if (esp_wifi_get_mac(WIFI_IF_STA,mac)) return;
+        n = snprintf(msg,sizeof(msg),"PlugPet v2 %02X%02X%02X",mac[3],mac[4],mac[5]);
+        sendto(fd,msg,n,0,(struct sockaddr *)&peer,len);
+    }
+}
+
+// GET returns a single-use challenge. POST = IV | ciphertext | tag.
+// Request AAD is the challenge; response AAD is the client's random IV.
+static esp_err_t rpc(httpd_req_t *r) {
+    httpd_resp_set_hdr(r,"Access-Control-Allow-Origin","*");
+    httpd_resp_set_hdr(r,"Cache-Control","no-store");
+    httpd_resp_set_type(r,"application/octet-stream");
+    if (r->method == HTTP_GET) {
+        esp_fill_random(token,sizeof(token));
+        deadline = esp_timer_get_time()+5000000;
+        return httpd_resp_send(r,(char *)token,sizeof(token));
+    }
+    size_t size = r->content_len;
+    if (size<28 || size>539) return httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"length");
+    uint8_t frame[539];
+    char line[512] = {0};
+    for (int pos=0; pos<(int)size;) {
+        int got=httpd_req_recv(r,(char *)frame+pos,size-pos);
+        if (got<=0) return ESP_FAIL;
+        pos+=got;
+    }
+    mbedtls_gcm_context ctx;
+    mbedtls_gcm_init(&ctx);
+    xSemaphoreTake(key_lock,portMAX_DELAY);
+    bool ok = paired() && deadline>esp_timer_get_time() &&
+        !mbedtls_gcm_setkey(&ctx,MBEDTLS_CIPHER_ID_AES,cfg.key,256) &&
+        !mbedtls_gcm_auth_decrypt(&ctx,size-28,frame,12,token,16,frame+size-16,16,frame+12,(uint8_t *)line);
+    if (ok) deadline=0;
+    xSemaphoreGive(key_lock);
+    esp_err_t result = ESP_FAIL;
+    if (!ok) {
+        result=httpd_resp_send_err(r,HTTPD_403_FORBIDDEN,"pair");
+    } else if (strlen(line)!=size-28 || strpbrk(line,"\r\n") ||
+        (!strncmp(line,"net:",4) && strcmp(line,"net:status") && strcmp(line,"net:scan") &&
+         strncmp(line,"net:clock,",10))) {
+        result=httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"USB only");
+    } else {
+        uint8_t *reply=reply_frame; // httpd dispatches requests sequentially
+        xSemaphoreTake(output_lock,portMAX_DELAY);
+        if (*line && !xQueueSend(inbox,line,0)) {
+            xSemaphoreGive(output_lock);
+            httpd_resp_set_status(r,"503 Busy");
+            result=httpd_resp_sendstr(r,"busy");
+        } else {
+            if (active_until<=esp_timer_get_time()) used=0;
+            active_until=esp_timer_get_time()+10000000;
+            size_t n=used;
+            memcpy(reply+12,output,n);
+            used=0;
+            xSemaphoreGive(output_lock);
+            esp_fill_random(reply,12);
+            if (!mbedtls_gcm_crypt_and_tag(&ctx,MBEDTLS_GCM_ENCRYPT,n,reply,12,frame,12,
+                    reply+12,reply+12,16,reply+12+n))
+                result=httpd_resp_send(r,(char *)reply,n+28);
+        }
+
+    }
+    mbedtls_gcm_free(&ctx);
+    return result;
+}
+
+int network_printf(const char *fmt, ...) {
+    va_list args;
+    va_start(args,fmt);
+    char text[512];
+    int n=vsnprintf(text,sizeof(text),fmt,args);
+    va_end(args);
+    if (n>0) {
+        fputs(text,stdout);
+        network_output(text,strlen(text));
+    }
+    return n;
+}
+
 static void serve(void) {
     if (server || !paired()) return;
+
     httpd_config_t opt = HTTPD_DEFAULT_CONFIG();
     opt.stack_size = 8192;
     opt.recv_wait_timeout = 5;
     opt.lru_purge_enable = true;
-    if (httpd_start(&server, &opt) != ESP_OK) { puts("net:error,http"); return; }
+    if (httpd_start(&server, &opt) != ESP_OK) { network_printf("net:error,http\n"); return; }
+    if (output_lock && inbox && output && reply_frame) {
+        httpd_uri_t api={.uri="/rpc", .method=HTTP_GET, .handler=rpc};
+        httpd_register_uri_handler(server,&api);
+        api.method=HTTP_POST;
+        httpd_register_uri_handler(server,&api);
+    }
     httpd_uri_t route = {.uri="/ota", .method=HTTP_GET, .handler=update};
     httpd_register_uri_handler(server, &route);
     route.method = HTTP_POST;
@@ -148,12 +287,12 @@ static void serve(void) {
 }
 static bool save(void) {
     if (nvs_set_blob(store, "settings", &cfg, sizeof(cfg)) || nvs_commit(store)) {
-        puts("net:error,nvs");
+        network_printf("net:error,nvs\n");
         return false;
     }
     return true;
 }
-static void on_time(struct timeval *tv) { synced = true; puts("net:time,sntp"); }
+static void on_time(struct timeval *tv) { synced = true; network_printf("net:time,sntp\n"); }
 bool network_time_valid(void) { return synced; }
 static void timezone_apply(void) {
     char tz[32];
@@ -178,7 +317,7 @@ static void status(void) {
     }
     const char *s = online ? (char *)ap.ssid : cfg.profiles[current].name;
     hex((const uint8_t*)s, strnlen(s,32), name);
-    printf("net:state,%s,%s," IPSTR ",%d,%d,%d,%d,%d,%d,%s,%s\n",
+    network_printf("net:state,%s,%s," IPSTR ",%d,%d,%d,%d,%d,%d,%s,%s\n",
         cfg.disabled ? "off" : online ? "online" : *s ? "retry" : "idle",
         name, IP2STR(&ip.ip), ap.rssi, reason, cfg.zone, !cfg.manual, synced, paired(),
         esp_app_get_description()->version, esp_ota_get_running_partition()->label);
@@ -192,28 +331,28 @@ static void reset_link(void) {
 static bool radio(void) {
     if (started) return true;
     started = esp_wifi_start() == ESP_OK;
-    if (!started) puts("net:error,start");
+    if (!started) network_printf("net:error,start\n");
     return started;
 }
 static void scan(void) {
     if (!radio()) return;
     if (!online) esp_wifi_disconnect();
-    if (esp_wifi_scan_start(NULL, true)) { puts("net:error,scan"); return; }
+    if (esp_wifi_scan_start(NULL, true)) { network_printf("net:error,scan\n"); return; }
     uint16_t n = 20;
     wifi_ap_record_t *list = calloc(n, sizeof(*list));
     if (!list || esp_wifi_scan_get_ap_records(&n, list)) {
         esp_wifi_clear_ap_list();
         free(list);
-        puts("net:error,scan");
+        network_printf("net:error,scan\n");
         return;
     }
     for (int i = 0; i < n; ++i) {
         char name[65];
         hex(list[i].ssid, strnlen((char*)list[i].ssid,32), name);
-        printf("net:ap,%s,%d,%d\n", name, list[i].rssi, list[i].authmode);
+        network_printf("net:ap,%s,%d,%d\n", name, list[i].rssi, list[i].authmode);
     }
     free(list);
-    puts("net:done");
+    network_printf("net:done\n");
 }
 static void command(char *s) {
     if (!strcmp(s,"scan")) scan();
@@ -253,12 +392,18 @@ static void command(char *s) {
         xSemaphoreTake(key_lock,portMAX_DELAY);
         memcpy(cfg.key,key,32);
         xSemaphoreGive(key_lock);
+        if (output_lock) {
+            xSemaphoreTake(output_lock,portMAX_DELAY);
+            active_until=0;
+            used=0;
+            xSemaphoreGive(output_lock);
+        }
         if (save()) puts("net:paired");
     } else if (strcmp(s,"status")) goto bad;
     status();
     return;
 bad:
-    puts("net:error,argument");
+    network_printf("net:error,argument\n");
 }
 static void network_task(void *arg) {
     char line[224];
@@ -292,6 +437,7 @@ static void network_task(void *arg) {
                 ntp = true;
             }
             serve();
+            discover();
         } else if (!cfg.disabled && cfg.profiles[0].name[0] && esp_timer_get_time() >= retry) {
             int count = 1;
             while (count < PROFILE_COUNT && cfg.profiles[count].name[0]) ++count;
@@ -305,14 +451,14 @@ static void network_task(void *arg) {
             ++attempts;
             if (!radio()) continue;
             esp_wifi_disconnect();
-            if (esp_wifi_set_config(WIFI_IF_STA,&wifi) || esp_wifi_connect()) puts("net:error,connect");
+            if (esp_wifi_set_config(WIFI_IF_STA,&wifi) || esp_wifi_connect()) network_printf("net:error,connect\n");
         }
     }
 }
 void network_command(const char *line) {
     char cmd[224] = {0};
     if (!commands || strlcpy(cmd,line,sizeof(cmd)) >= sizeof(cmd) || !xQueueSend(commands,cmd,0))
-        puts("net:error,busy");
+        network_printf("net:error,busy\n");
 }
 static bool ready;
 void network_start(void) {
@@ -329,6 +475,10 @@ void network_start(void) {
         esp_wifi_set_mode(WIFI_MODE_STA) ||
         esp_event_handler_register(WIFI_EVENT,WIFI_EVENT_STA_DISCONNECTED,event,NULL) ||
         esp_event_handler_register(IP_EVENT,IP_EVENT_STA_GOT_IP,event,NULL)) goto failed;
+    output=heap_caps_malloc(CAPACITY,MALLOC_CAP_SPIRAM);
+    reply_frame=heap_caps_malloc(CAPACITY+28,MALLOC_CAP_SPIRAM);
+    inbox=xQueueCreate(3,512);
+    output_lock=xSemaphoreCreateMutex();
     commands = xQueueCreate(4,224);
     if (commands && xTaskCreate(network_task,"network",6144,NULL,3,NULL)==pdPASS) {
         ready = true;
@@ -336,13 +486,13 @@ void network_start(void) {
         return;
     }
 failed:
-    puts("net:error,init");
+    network_printf("net:error,init\n");
 }
 void network_health(bool healthy) {
     esp_ota_img_states_t state;
     if (esp_ota_get_state_partition(esp_ota_get_running_partition(),&state) == ESP_OK &&
         state == ESP_OTA_IMG_PENDING_VERIFY) {
         if (!healthy || !ready) esp_ota_mark_app_invalid_rollback_and_reboot();
-        else if (esp_ota_mark_app_valid_cancel_rollback()==ESP_OK) puts("net:confirmed");
+        else if (esp_ota_mark_app_valid_cancel_rollback()==ESP_OK) network_printf("net:confirmed\n");
     }
 }

@@ -1,12 +1,31 @@
 <script setup lang="ts">
+import { bridge, localHost } from "./bridge";
 import { ref, computed, watch, onUnmounted } from "vue";
 import { Wifi, Clock3, UploadCloud, RefreshCw, Usb } from "lucide-vue-next";
 const props = defineProps<{
+  wireless: boolean;
+  busy: boolean;
   visible: boolean;
   connected: boolean;
   send: (s: string) => Promise<void>;
 }>();
-defineEmits(["connect"]);
+defineEmits(["connect", "wireless", "disconnect"]);
+const searching = ref(false),
+  devices = ref<{ ip: string; id: string }[]>([]);
+async function discover() {
+  searching.value = true;
+  devices.value = [];
+  message.value = "";
+  try {
+    devices.value = await bridge<{ ip: string; id: string }[]>("discover");
+    if (!devices.value.length)
+      message.value = "未发现设备，请检查同一局域网内的广播或手动输入 IP";
+  } catch (e) {
+    message.value = String(e);
+  } finally {
+    searching.value = false;
+  }
+}
 const state = ref<string[]>([]),
   aps = ref<{ name: string; rssi: number; secure: boolean }[]>([]);
 const ssid = ref(""),
@@ -160,6 +179,10 @@ async function upload() {
     )
   )
     return;
+  if (props.wireless) {
+    message.value = "升级前请先断开上方无线连接，再上传固件。";
+    return;
+  }
   uploading.value = true;
   progress.value = 0;
   message.value = "正在验证固件…";
@@ -247,16 +270,70 @@ async function upload() {
           <Usb />{{ connected ? "刷新状态" : "连接设备" }}
         </button>
       </header>
+      <section class="lan">
+        <h3>
+          <Wifi />局域网连接 <small>ppnet-2.0</small>
+          <button
+            v-if="localHost && !connected"
+            :disabled="searching || busy"
+            @click="discover"
+          >
+            <RefreshCw />{{ searching ? "正在查找…" : "查找设备" }}
+          </button>
+        </h3>
+        <div v-if="connected" class="row">
+          <strong>{{ wireless ? "无线 · " + ip : "USB 已连接" }}</strong>
+          <span>{{
+            wireless
+              ? "工作区和终端已切换至 Wi-Fi"
+              : "完成配网和 USB 配对后，断开 USB 连接即可使用无线控制。"
+          }}</span>
+          <button :disabled="busy || uploading" @click="$emit('disconnect')">
+            断开连接
+          </button>
+        </div>
+        <template v-else>
+          <div class="row" v-if="devices.length">
+            <button
+              v-for="item in devices"
+              :key="item.ip"
+              :class="{ primary: ip === item.ip }"
+              @click="ip = item.ip"
+            >
+              PlugPet · {{ item.id }}　{{ item.ip }}
+            </button>
+          </div>
+          <form class="row" @submit.prevent="$emit('wireless', ip)">
+            <input
+              aria-label="无线设备 IPv4"
+              placeholder="输入设备 IP"
+              v-model.trim="ip"
+            />
+            <button class="primary" :disabled="!paired || !ip || busy">
+              {{ busy ? "连接中…" : "无线连接" }}
+            </button>
+            <span>{{
+              paired
+                ? "使用本浏览器保存的 USB 配对密钥"
+                : "首次使用，请先连接 USB 并在下方配对"
+            }}</span>
+          </form>
+        </template>
+      </section>
       <p role="status">{{ message }}</p>
       <div class="columns">
         <section>
           <h3>
             <Wifi />Wi-Fi
-            <button :disabled="!connected || scanning" @click="scan">
+            <button
+              :disabled="!connected || wireless || scanning"
+              @click="scan"
+            >
               <RefreshCw />扫描
             </button>
           </h3>
-          <fieldset :disabled="!connected || uploading">
+          <p v-if="wireless">更换网络或重新配对请使用 USB。</p>
+          <fieldset :disabled="!connected || wireless || uploading">
             <div class="list">
               <button
                 v-for="ap in aps"
@@ -328,13 +405,16 @@ async function upload() {
             </p>
             <button
               class="outline"
-              :disabled="!connected || uploading"
+              :disabled="!connected || wireless || uploading"
               @click="pair"
             >
               USB 配对
             </button>
             <label
-              >设备 IP<input v-model="ip" placeholder="192.168.1.100"
+              >设备 IP<input
+                :readonly="wireless"
+                v-model="ip"
+                placeholder="192.168.1.100"
             /></label>
             <input
               type="file"
@@ -356,6 +436,26 @@ async function upload() {
   </div>
 </template>
 <style scoped>
+.lan {
+  margin-top: 16px;
+}
+.row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 10px;
+}
+.row input {
+  max-width: 220px;
+}
+.row span {
+  font-size: 13px;
+  opacity: 0.8;
+}
+.row strong + span {
+  flex: 1;
+}
 .wrap {
   max-width: 1120px;
   margin: auto;

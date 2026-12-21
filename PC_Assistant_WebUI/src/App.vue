@@ -66,7 +66,7 @@ import { Search, GripVertical, AlertCircle } from "lucide-vue-next";
 import JSZip from "jszip";
 import Workspace from "./Workspace.vue";
 import PluginManager from "./Monitor.vue";
-import { bridge, localHost, sharedPort, type Port } from "./bridge";
+import { bridge, localHost, wirelessPort, sharedPort, type Port } from "./bridge";
 import { assetPaths, convert, pack, toPreview, type Assets } from "./assets";
 import {
   bindings,
@@ -1555,22 +1555,22 @@ async function send(s: string) {
     writer.releaseLock();
   }
 }
-async function connect(com = "") {
+async function connect(com = "", ip = "") {
   if (busy.value) return;
   if (connected.value) {
     await reader.cancel();
     return;
   }
   const serial = (navigator as any).serial;
-  if (!com && !serial)
+  if (!ip && !com && !serial)
     return toast("请在支持 Web Serial 的 Chrome 或 Edge 中打开");
   busy.value = true;
   try {
-    port = com ? await sharedPort(com) : await serial.requestPort();
-    shared.value = com;
+    port = ip ? await wirelessPort(ip) : com ? await sharedPort(com) : await serial.requestPort();
+    shared.value = ip ? "Wi-Fi " + ip : com;
     identified.value = false;
     reportBoot.value = "";
-    if (!com) await port.open({ baudRate: 115200 });
+    if (!com && !ip) await port.open({ baudRate: 115200 });
     reader = port.readable.getReader();
     connected.value = true;
     clockStatus.value = "等待设备应答";
@@ -1592,8 +1592,9 @@ async function connect(com = "") {
       parts.forEach(log);
     }
   } catch (err) {
-    toast(err);
+    toast(ip && err instanceof TypeError ? "无法连接设备，请检查 IP、局域网访问权限和固件版本" : err);
   } finally {
+    busy.value = true;
     connected.value = false;
     ntpActive.value = false;
     clearInterval(clockTimer);
@@ -2352,7 +2353,7 @@ async function connect(com = "") {
         <p>本机连接支持 M/R 连线、参数编辑和托盘控制。</p>
       </div>
     </div>
-    <Network ref="network" v-show="panel === '网络与系统'" :visible="panel === '网络与系统'"
+    <Network :wireless="shared.startsWith('Wi-Fi ')" :busy="busy" @wireless="connect('', $event)" @disconnect="connect()" ref="network" v-show="panel === '网络与系统'" :visible="panel === '网络与系统'"
       :connected="connected" :send="send" @connect="requestConnection" />
     <div v-if="panel === '设备串口'" class="modal toolPage serialPage">
       <div class="portCard">
@@ -2382,7 +2383,7 @@ async function connect(com = "") {
           </p>
         </template>
         <p v-if="connected">
-          {{ shared ? "本机桥接 · " + shared : "Web Serial" }} ·
+          {{ shared.startsWith("Wi-Fi ") ? shared : shared ? "本机桥接 · " + shared : "Web Serial" }} ·
           {{ identified ? "ESP32 已应答" : "等待 bk:esp" }}
         </p>
         <button v-if="connected && !ntpActive" :disabled="syncing || transfer" @click="syncClock">
@@ -2390,7 +2391,7 @@ async function connect(com = "") {
         </button>
         <p v-if="connected">{{ clockStatus }} · 连接后自动校时，每 30 分钟同步</p>
         <button class="outline" :disabled="busy" @click="connect()">
-          {{ connected ? "断开串口" : "Web Serial 直连" }} · 115200
+          {{ shared.startsWith('Wi-Fi ') ? "断开无线" : connected ? "断开串口" : "Web Serial 直连 · 115200" }}
         </button>
         <p v-if="!connected">
           Web Serial 直连需要独占端口。仅直连时需退出 Monitor。

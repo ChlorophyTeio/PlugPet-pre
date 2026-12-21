@@ -17,6 +17,21 @@ export async function bridge<T>(op: string, args: object = {}): Promise<T> {
 export type Port = { name: string; shared: boolean };
 export async function sharedPort(name: string) {
   const { lease } = await bridge<{ lease: string }>("open", { port: name });
+  return streamPort(
+    async (line) => {
+      const { data } = await bridge<{ data: string }>("io", { lease, line });
+      return Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+    },
+    async () => {
+      await bridge("close", { lease }).catch(() => {});
+    },
+  );
+}
+function streamPort(
+  exchange: (line: string) => Promise<Uint8Array>,
+  shutdown: () => Promise<void>,
+  wireless = false,
+) {
   let closed = false,
     queue = Promise.resolve(),
     wake: (() => void) | undefined;
@@ -24,9 +39,8 @@ export async function sharedPort(name: string) {
   function io(line: string) {
     const job = queue.then(async () => {
       if (closed) return;
-      const { data } = await bridge<{ data: string }>("io", { lease, line });
-      if (data) {
-        const bytes = Uint8Array.from(atob(data), (c) => c.charCodeAt(0));
+      const bytes = await exchange(line);
+      if (bytes.length) {
         chunks.push(bytes);
         // Drain bursts before returning to the low-frequency idle poll.
         if (bytes.length >= 128) fast = Math.max(fast, Date.now() + 500);
@@ -40,7 +54,7 @@ export async function sharedPort(name: string) {
     closed = true;
     wake?.();
     window.removeEventListener("pagehide", leave);
-    await bridge("close", { lease }).catch(() => {});
+    await shutdown();
   }
   function leave() {
     void close();
@@ -54,7 +68,10 @@ export async function sharedPort(name: string) {
         await io("");
         if (!chunks.length && !closed)
           await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, Date.now() < fast ? 25 : 400);
+            const timer = setTimeout(
+              resolve,
+              Date.now() < fast ? (wireless ? 75 : 25) : wireless ? 900 : 400,
+            );
             wake = () => {
               clearTimeout(timer);
               resolve();
@@ -88,4 +105,69 @@ export async function sharedPort(name: string) {
       }),
     },
   };
+}
+
+export async function wirelessPort(ip: string) {
+  if (
+    !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip) ||
+    ip.split(".").some((x) => String(Number(x)) !== x || Number(x) > 255)
+  )
+    throw Error("请输入设备 IPv4 地址");
+  const secret = localStorage.getItem("plugpet.ota.key");
+  if (!secret || !/^[a-f0-9]{64}$/.test(secret)) throw Error("请先用 USB 配对");
+  if (!crypto.subtle) throw Error("请通过本机 127.0.0.1 打开 WebUI");
+  const key = await crypto.subtle.importKey(
+    "raw",
+    Uint8Array.from(secret.match(/../g)!, (s) => parseInt(s, 16)),
+    "AES-GCM",
+    false,
+    ["encrypt", "decrypt"],
+  );
+  const url = "http://" + ip + "/rpc";
+  async function exchange(line: string) {
+    const data = new TextEncoder().encode(line);
+    if (data.length > 511 || /[\r\n\0]/.test(line))
+      throw Error("无线指令限单行 511 字节");
+    if (/^net:/.test(line) && !/^net:(status$|scan$|clock,)/.test(line))
+      throw Error("配网和配对请使用 USB");
+    const signal = AbortSignal.timeout(4500);
+    const options = {
+      signal,
+      cache: "no-store",
+      credentials: "omit",
+      redirect: "error",
+    } as const;
+    const challenge = await fetch(url, options);
+    if (!challenge.ok)
+      throw Error("请确认设备已通过 USB 配对并升级到 ppnet-2.0");
+    const aad = await challenge.arrayBuffer();
+    if (aad.byteLength !== 16) throw Error("设备响应异常");
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const body = await crypto.subtle.encrypt(
+      { name: "AES-GCM", iv, additionalData: aad },
+      key,
+      data,
+    );
+    const response = await fetch(url, {
+      ...options,
+      method: "POST",
+      body: new Blob([iv, body], { type: "text/plain" }),
+    });
+    if (response.status === 403)
+      throw Error("配对失效或其他窗口正在连接，请关闭其他连接或重新 USB 配对");
+    if (!response.ok) throw Error("设备忙或不支持此命令");
+    const packet = await response.arrayBuffer();
+    if (packet.byteLength < 28 || packet.byteLength > 16412)
+      throw Error("无线回包长度异常");
+    return new Uint8Array(
+      await crypto.subtle.decrypt(
+        { name: "AES-GCM", iv: packet.slice(0, 12), additionalData: iv },
+        key,
+        packet.slice(12),
+      ),
+    );
+  }
+  await exchange("");
+  localStorage.setItem("plugpet.ota.ip", ip);
+  return streamPort(exchange, async () => {}, true);
 }

@@ -159,8 +159,26 @@ class Host {
         };
     }
     static void Close() { if(native) detach(); lease=null; }
+    static object Discover() {
+        var devices = new Dictionary<string,string>();
+        using(var udp=new UdpClient(0)) {
+            udp.EnableBroadcast=true;
+            byte[] query=Encoding.ASCII.GetBytes("PlugPet discover v2");
+            udp.Send(query,query.Length,new IPEndPoint(IPAddress.Broadcast,38765));
+            var clock=Stopwatch.StartNew();
+            while(clock.ElapsedMilliseconds<1600 && devices.Count<32) {
+                if(!udp.Client.Poll(50000,SelectMode.SelectRead)) continue;
+                IPEndPoint peer=new IPEndPoint(IPAddress.Any,0);
+                string reply=Encoding.ASCII.GetString(udp.Receive(ref peer));
+                if(peer.Port==38765 && System.Text.RegularExpressions.Regex.IsMatch(reply,@"^PlugPet v2 [0-9A-F]{6}$"))
+                    devices[peer.Address.ToString()]=reply.Substring(11);
+            }
+        }
+        return devices.Select(d=>new {ip=d.Key,id=d.Value}).ToArray();
+    }
     static object Api(Map b) {
         string op=(string)b["op"];
+        if(op=="discover") return Discover();
         if(op=="parameters" || op=="update") return Parameters(b,op=="update");
         if(new[]{"monitor","start","stop","save","reload"}.Contains(op)) return MonitorApi(b,op);
         Require(native,"共享串口组件不可用");
