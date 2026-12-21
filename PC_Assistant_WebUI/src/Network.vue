@@ -238,22 +238,39 @@ async function fetchFirmware() {
     releaseNote.value = String(e)+"。可切换到本地 BIN。";
   } finally { downloading.value=false; }
 }
+const otaNote = ref("");
+watch([file, channel, ip, paired, downloading, () => props.wireless], () => {
+  if (!uploading.value) otaNote.value = "";
+});
+const blocked = computed(() => {
+  if (flashing.value) return "请等待有线烧录完成";
+  if (props.wireless) return "升级前请先断开无线会话，设备会保持联网";
+  if (!paired.value) return props.connected ? "请先点击 USB 配对" : "首次升级请连接 USB 并配对";
+  if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip.value) || ip.value.split(".").some(n => Number(n)>255))
+    return "请输入有效的设备 IPv4 地址";
+  if (downloading.value) return "请等待固件校验完成";
+  if (!file.value) return channel.value === "local" ? "请选择本地应用 BIN" : "请先获取固件";
+  if (file.value.size < 256 || file.value.size > 0x1f0000) return "应用大小无效，上限为 1984 KiB";
+  return "";
+});
 async function upload() {
+  if (blocked.value || uploading.value) return;
+  const target = ip.value;
   const key = localStorage.getItem("plugpet.ota.key");
   if (!file.value || !key) return;
   if (!crypto.subtle) {
-    message.value = "请通过 127.0.0.1 打开 WebUI";
+    otaNote.value = "请通过 127.0.0.1 打开 WebUI";
     return;
   }
   if (
-    !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip.value) ||
-    ip.value.split(".").some((n) => Number(n) > 255)
+    !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(target) ||
+    target.split(".").some((n) => Number(n) > 255)
   )
-    return (message.value = "请输入有效 IPv4 地址");
+    return (otaNote.value = "请输入有效 IPv4 地址");
   if (
     !confirm(
       "向 " +
-        ip.value +
+        target +
         " 上传 " +
         file.value.name +
         " 并重启？升级期间请勿断电。",
@@ -261,12 +278,12 @@ async function upload() {
   )
     return;
   if (props.wireless) {
-    message.value = "升级前请先断开上方无线连接，再上传固件。";
+    otaNote.value = "升级前请先断开上方无线连接，再上传固件。";
     return;
   }
   uploading.value = true;
   progress.value = 0;
-  message.value = "正在验证固件…";
+  otaNote.value = "正在验证固件…";
   try {
     if (file.value.size > 0x1f0000) throw Error("固件超过分区大小");
     const image = new Uint8Array(await file.value.arrayBuffer());
@@ -278,7 +295,7 @@ async function upload() {
       text(80) !== "esp_desk_sys"
     )
       throw Error("请选择 PlugPet 网络版应用 firmware.bin");
-    const url = "http://" + ip.value + "/ota";
+    const url = "http://" + target + "/ota";
     const res = await fetch(url, {
       cache: "no-store",
       signal: AbortSignal.timeout(6000),
@@ -300,7 +317,7 @@ async function upload() {
         new Uint8Array([...bytes(challenge), ...digest]),
       ),
     );
-    message.value = "正在上传并校验…";
+    otaNote.value = "正在上传并校验…";
     await new Promise<void>((resolve, reject) => {
       const x = new XMLHttpRequest();
       x.open("POST", url);
@@ -318,9 +335,9 @@ async function upload() {
         reject(Error("请求失败，请检查网络及设备版本"));
       x.send(new Blob([hex(digest) + hex(mac), image], { type: "text/plain" }));
     });
-    message.value = "设备已接受固件，重启后请核对版本和启动槽";
+    otaNote.value = "设备已接受固件，重启后请核对版本和启动槽";
   } catch (e) {
-    message.value = String(e);
+    otaNote.value = String(e);
   } finally {
     uploading.value = false;
   }
@@ -575,48 +592,39 @@ async function flashUsb() {
               <small>若停在 Connecting，按住 BOOT，点按 RESET 后松开 BOOT。</small>
             </template>
           </section>
-          <section>
+          <section class="ota">
             <h3><UploadCloud />无线升级</h3>
-            <p>
-              {{ state[10] || "未读取版本" }}　{{ state[11] }} ·
-              {{ paired ? "本浏览器已保存密钥" : "请先 USB 配对" }}
-            </p>
-            <button
-              class="outline"
-              :disabled="!connected || wireless || uploading"
-              @click="pair"
-            >
-              USB 配对
-            </button>
-            <label
-              >设备 IP<input
-                :readonly="wireless"
-                v-model="ip"
-                placeholder="192.168.1.100"
-            /></label>
-            <label>固件来源
-              <select v-model="channel" @change="changeChannel" :disabled="uploading || downloading">
-                <option value="main">正式版 · main</option>
-                <option value="pre">预览版 · pre</option>
-                <option value="local">本地 BIN</option>
-              </select>
+            <div class="pairRow">
+              <div>
+                <strong>{{ paired ? "已保存配对密钥" : "尚未配对" }}</strong>
+                <small>{{ state[10] || "未读取设备版本" }} {{ state[11] }}</small>
+              </div>
+              <button v-if="wireless" class="outline" :disabled="busy || uploading" @click="$emit('disconnect')">断开无线</button>
+              <button v-else-if="connected" class="outline" :disabled="busy || uploading || flashing" @click="pair">{{ paired ? "重新配对" : "USB 配对" }}</button>
+              <button v-else-if="!paired" class="outline" :disabled="busy || flashing" @click="$emit('connect')">连接 USB</button>
+            </div>
+            <label>设备 IP
+              <input v-model.trim="ip" :readonly="wireless || uploading" placeholder="192.168.1.100" />
             </label>
-            <button v-if="channel !== 'local'" class="outline" :disabled="downloading || uploading" @click="fetchFirmware">
-              {{ downloading ? "正在获取…" : "获取最新固件" }}
-            </button>
-            <input v-else :disabled="uploading"
-              type="file"
-              accept=".bin"
-              @change="file = ($event.target as HTMLInputElement).files?.[0]"
-            />
-            <p role="status">{{ releaseNote }}</p>
+            <div class="sourceRow">
+              <label>固件来源
+                <select v-model="channel" @change="changeChannel" :disabled="uploading || downloading">
+                  <option value="main">正式版 · main</option>
+                  <option value="pre">预览版 · pre</option>
+                  <option value="local">本地 BIN</option>
+                </select>
+              </label>
+              <button v-if="channel !== 'local'" class="outline" :disabled="downloading || uploading" @click="fetchFirmware">
+                {{ downloading ? "获取中…" : file ? "重新获取" : "获取最新固件" }}
+              </button>
+              <input v-else aria-label="本地 BIN" :disabled="uploading" type="file" accept=".bin"
+                @change="file = ($event.target as HTMLInputElement).files?.[0]" />
+            </div>
+            <div v-if="releaseNote" role="status" class="result">{{ releaseNote }}</div>
             <progress v-if="uploading" :value="progress" max="100" />
-            <button
-              class="primary"
-              :disabled="!paired || !ip || !file || uploading || flashing"
-              @click="upload"
-            >
-              {{ uploading ? progress + "%" : "上传应用固件" }}
+            <div v-if="otaNote || blocked" role="status">{{ otaNote || blocked }}</div>
+            <button class="primary" :disabled="!!blocked || uploading" @click="upload">
+              {{ uploading ? "正在升级 · " + progress + "%" : "上传固件并重启" }}
             </button>
           </section>
         </div>
@@ -625,6 +633,20 @@ async function flashUsb() {
   </div>
 </template>
 <style scoped>
+.ota { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; container-type:inline-size; }
+.ota h3, .ota label, .ota button, .ota input:not([type="checkbox"]) { margin:0; }
+.ota label { display:grid; gap:8px; min-width:0; }
+.ota :is(select,input,button) { min-width:0; max-width:100%; min-height:40px; }
+.ota select {display:block; width:100%; background:var(--surface); color:inherit; border:1px solid var(--line); border-radius:8px;}
+.ota .pairRow, .ota .sourceRow { display:flex; align-items:center; gap:12px; justify-content:space-between; flex-wrap:wrap; }
+.ota .pairRow small { display:block; margin-top:5px; color:var(--quiet); }
+.ota .sourceRow {align-items:end}
+.sourceRow label { flex:1 1 160px; }
+.sourceRow input { flex:1 1 190px; }
+.ota [role=status] {overflow-wrap:anywhere; font-size:13px; line-height:1.6; color:var(--quiet)}
+.ota .result { padding:10px 12px; border-radius:8px; background:var(--surface);color:var(--accent) }
+@container (max-width:310px) { .sourceRow button {width:100%} }
+
 .lan {
   margin-top: 16px;
 }
