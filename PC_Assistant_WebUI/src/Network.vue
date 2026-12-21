@@ -2,7 +2,7 @@
 import Files from "./Files.vue";
 import { bridge, localHost } from "./bridge";
 import { ref, computed, watch, onUnmounted } from "vue";
-import { Wifi, Clock3, UploadCloud, RefreshCw, Usb } from "lucide-vue-next";
+import { Wifi, Monitor, ArrowUp, Clock3, UploadCloud, RefreshCw, Usb } from "lucide-vue-next";
 const props = defineProps<{
   wireless: boolean;
   busy: boolean;
@@ -70,7 +70,35 @@ async function send(s: string) {
     message.value = String(e);
   }
 }
+const mirror = computed(() => Number(state.value[13]));
+const mirrorMode = computed(() => Number(state.value[14]));
+const mirrorChoices = ["none","x","y","xy","auto"];
+function setMirror(mode: number) {
+  if (rotating.value !== undefined || mode === mirrorMode.value) return;
+  rotating.value = 1000 + mode;
+  rotationError.value = "";
+  rotationTimer = window.setTimeout(() => finishRotation("未收到确认，请检查连接"), 6500);
+  void send("mirror," + mirrorChoices[mode]);
+}
+const angles = [0, 90, 180, 270];
+const rotation = computed(() => angles.find(a => String(a) === state.value[12]));
+const rotating = ref<number>(), rotationError = ref("");
+let rotationTimer = 0;
+function finishRotation(error = "") {
+  clearTimeout(rotationTimer);
+  rotating.value = undefined;
+  rotationError.value = error;
+}
+function rotate(angle: number) {
+  if (rotation.value === angle || rotating.value !== undefined) return;
+  rotating.value = angle;
+  rotationError.value = "";
+  rotationTimer = window.setTimeout(() => finishRotation("未收到确认，请检查连接"), 6500);
+  void send("rotate," + angle);
+}
+onUnmounted(() => clearTimeout(rotationTimer));
 function receive(s: string) {
+  if (s === "net:error,rotation" || s === "net:error,mirror") finishRotation("设备保存失败，请重试");
   const v = s.split(",");
   if (v[0] === "net:state") {
     if (!state.value.length) {
@@ -78,6 +106,7 @@ function receive(s: string) {
       auto.value = v[7] === "1";
     }
     state.value = v;
+    if (rotating.value !== undefined && (rotation.value === rotating.value || 1000 + mirrorMode.value === rotating.value)) finishRotation();
     if (v[1] === "online") {
       if (message.value === "正在连接，请稍候") message.value = "已连接";
       ip.value = v[3];
@@ -142,6 +171,7 @@ watch(
   () => {
     clearInterval(timer);
     if (!props.connected) {
+      finishRotation();
       state.value = [];
       pending.value = "";
       password.value = "";
@@ -543,6 +573,28 @@ async function flashUsb() {
         </section>
         <div>
           <section>
+            <h3><Monitor />显示屏方向</h3>
+            <div class="angles" role="group" aria-label="顺时针旋转">
+              <button v-for="angle in angles" :key="angle"
+                :aria-pressed="rotation === angle"
+                :disabled="!connected || busy || uploading || flashing || rotation === undefined || rotating !== undefined"
+                @click="rotate(angle)">
+                <ArrowUp :style="{transform:'rotate('+angle+'deg)'}" />{{ angle }}°
+              </button>
+            </div>
+            <div class="angles mirrors" role="group" aria-label="旋转后镜像">
+              <button v-for="axis in [1,2]" :key="axis" :aria-pressed="!!(mirror & axis)"
+                :disabled="!connected || busy || uploading || flashing || !Number.isInteger(mirror) || rotating !== undefined"
+                @click="setMirror(mirror ^ axis)">{{ axis === 1 ? "X 左右镜像" : "Y 上下镜像" }}</button>
+              <button :disabled="!connected || busy || uploading || flashing || !Number.isInteger(mirror) || mirrorMode === 4 || rotating !== undefined"
+                @click="setMirror(4)">跟随配置</button>
+            </div>
+            <p role="status">{{ !connected ? "连接设备后可设置屏幕方向" :
+              rotationError || (rotating !== undefined ? "正在保存…" :
+              rotation !== undefined ? "顺时针 " + rotation + "° · " + (mirrorMode === 4 ? "镜像跟随配置" : "自定义镜像") + " · 重启保留" :
+              state.length ? "请升级至 ppnet-3.2 或更高版本" : "正在读取方向…") }}</p>
+          </section>
+          <section>
             <h3><Clock3 />日期与时间</h3>
             <fieldset :disabled="!connected">
               <label
@@ -633,6 +685,12 @@ async function flashUsb() {
   </div>
 </template>
 <style scoped>
+.angles {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.angles.mirrors {margin-top:10px; grid-template-columns:repeat(3,minmax(0,1fr))}
+.angles button {display:flex;flex-direction:column;align-items:center;gap:6px;margin:0;padding:10px 0;border:1px solid var(--line)}
+.net .angles button[aria-pressed=true] {color:var(--accent);border-color:var(--accent);background:var(--wash)}
+.angles + p {margin-bottom:0;font-size:13px}
+
 .ota { display:grid; grid-template-columns:minmax(0,1fr); gap:16px; container-type:inline-size; }
 .ota h3, .ota label, .ota button, .ota input:not([type="checkbox"]) { margin:0; }
 .ota label { display:grid; gap:8px; min-width:0; }

@@ -28,6 +28,14 @@ typedef struct {
 } settings_t;
 static settings_t cfg = {.zone = 480};
 static nvs_handle_t store;
+static int rotation, mirror_override = 4, mirror_default;
+void network_default_mirror(int mask) { __atomic_store_n(&mirror_default,mask,__ATOMIC_RELAXED); }
+static int mirror_setting(void) { return __atomic_load_n(&mirror_override,__ATOMIC_RELAXED); }
+int network_mirror(void) {
+    int mask = mirror_setting();
+    return mask == 4 ? __atomic_load_n(&mirror_default,__ATOMIC_RELAXED) : mask;
+}
+int network_rotation(void) { return __atomic_load_n(&rotation, __ATOMIC_RELAXED); }
 static QueueHandle_t commands;
 static esp_netif_t *iface;
 static atomic_bool online, synced;
@@ -262,7 +270,10 @@ bool network_cast(void (*draw)(const uint16_t *)) {
         cast=NULL;
         fresh=false;
     }
-    if (active && fresh) {
+    static int last_angle;
+    int angle = network_rotation() + network_mirror();
+    if (active && (fresh || angle != last_angle)) {
+        last_angle = angle;
         draw(cast->pixels[1-cast->back]);
         fresh=false;
     }
@@ -398,7 +409,7 @@ static esp_err_t rpc(httpd_req_t *r) {
         char *line=payload;
         if (strlen(line)!=size-28 || strpbrk(line,"\r\n") ||
             (!strncmp(line,"net:",4) && strcmp(line,"net:status") && strcmp(line,"net:scan") &&
-             strncmp(line,"net:clock,",10))) {
+             strncmp(line,"net:clock,",10) && strncmp(line,"net:rotate,",11) && strncmp(line,"net:mirror,",11))) {
             result=httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"USB only");
             goto done;
         }
@@ -499,10 +510,10 @@ static void status(void) {
     }
     const char *s = online ? (char *)ap.ssid : cfg.profiles[current].name;
     hex((const uint8_t*)s, strnlen(s,32), name);
-    network_printf("net:state,%s,%s," IPSTR ",%d,%d,%d,%d,%d,%d,%s,%s\n",
+    network_printf("net:state,%s,%s," IPSTR ",%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d\n",
         cfg.disabled ? "off" : online ? "online" : *s ? "retry" : "idle",
         name, IP2STR(&ip.ip), ap.rssi, reason, cfg.zone, !cfg.manual, synced, paired(),
-        esp_app_get_description()->version, esp_ota_get_running_partition()->label);
+        esp_app_get_description()->version, esp_ota_get_running_partition()->label, network_rotation(), network_mirror(), mirror_setting());
 }
 static void reset_link(void) {
     online = false;
@@ -558,6 +569,29 @@ static void command(char *s) {
         cfg.disabled = false;
         save();
         reset_link();
+    } else if (!strncmp(s,"mirror,",7)) {
+        const char *modes[] = {"none","x","y","xy","auto"};
+        int mode = 0;
+        while (mode < 5 && strcmp(s+7,modes[mode])) ++mode;
+        if (mode == 5) goto bad;
+        if (mode != mirror_setting()) {
+            if (nvs_set_u8(store,"mirror",mode) || nvs_commit(store)) {
+                network_printf("net:error,mirror\n");
+                return;
+            }
+            __atomic_store_n(&mirror_override,mode,__ATOMIC_RELAXED);
+        }
+    } else if (!strncmp(s,"rotate,",7)) {
+        const char *arg = s + 7;
+        if (strcmp(arg,"0") && strcmp(arg,"90") && strcmp(arg,"180") && strcmp(arg,"270")) goto bad;
+        int angle = atoi(arg);
+        if (angle != network_rotation()) {
+            if (nvs_set_u8(store,"rotation",angle / 90) || nvs_commit(store)) {
+                network_printf("net:error,rotation\n");
+                return;
+            }
+            __atomic_store_n(&rotation,angle,__ATOMIC_RELAXED);
+        }
     } else if (!strncmp(s,"clock,",6)) {
         int zone, enabled;
         if (sscanf(s+6,"%d,%d",&zone,&enabled)!=2 || zone < -720 || zone>840) goto bad;
@@ -647,6 +681,12 @@ void network_start(void) {
     size_t n = sizeof(cfg);
     key_lock = xSemaphoreCreateMutex();
     if (!key_lock || nvs_flash_init() || nvs_open("plugnet",NVS_READWRITE,&store)) goto failed;
+    uint8_t mode;
+    if (nvs_get_u8(store,"mirror",&mode)==ESP_OK && mode<=4)
+        __atomic_store_n(&mirror_override,mode,__ATOMIC_RELAXED);
+    uint8_t turns;
+    if (nvs_get_u8(store,"rotation",&turns)==ESP_OK && turns<4)
+        __atomic_store_n(&rotation,turns*90,__ATOMIC_RELAXED);
     if (nvs_get_blob(store,"settings",&cfg,&n) != ESP_OK || n != sizeof(cfg))
         cfg = (settings_t){.zone=480};
     timezone_apply();

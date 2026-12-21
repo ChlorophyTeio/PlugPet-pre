@@ -13,3 +13,7 @@ void network_files(size_t (*process)(char *,size_t,char *,size_t));
 
 #include <stdint.h>
 bool network_cast(void (*draw)(const uint16_t *));
+
+int network_rotation(void);
+int network_mirror(void);
+void network_default_mirror(int mask);

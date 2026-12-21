@@ -1234,13 +1234,36 @@ static void ui_tick_cb(void *arg)
     lv_tick_inc(5);
 }
 
+static int displayed_angle, displayed_mirror;
 static void display_pixels(const uint16_t *pixels)
 {
+    // Snapshot once per frame. Rotate the final image, including wireless video.
+    const int angle = network_rotation();
+    const int mirror = network_mirror();
+    const bool flip_x = (angle == 180 || angle == 90) ^ !!(mirror & 1);
+    const bool flip_y = (angle == 180 || angle == 270) ^ !!(mirror & 2);
+    const int n = LCD_H_RES;
     for (int y = 0; y < LCD_V_RES; y += LCD_DMA_ROWS) {
         int rows = LCD_V_RES - y < LCD_DMA_ROWS ? LCD_V_RES - y : LCD_DMA_ROWS;
-        memcpy(s_lcd_dma, pixels + y * LCD_H_RES, rows * LCD_H_RES * sizeof(uint16_t));
-        if (!lcd_draw(0, y, LCD_H_RES, y + rows, s_lcd_dma)) break;
+        if (angle == 0 || angle == 180) {
+            for (int r=0; r<rows; ++r) {
+                const uint16_t *src = pixels + (flip_y ? n-1-y-r : y+r)*n;
+                uint16_t *dest = s_lcd_dma + r*n;
+                if (!flip_x) memcpy(dest,src,n*sizeof(uint16_t));
+                else for (int x=0; x<n; ++x) dest[x]=src[n-1-x];
+            }
+        } else {
+            // Read contiguous strips from PSRAM, transpose in internal DMA RAM.
+            for (int x=0; x<n; ++x) {
+                const uint16_t *src = pixels + (flip_x ? n-1-x : x)*n + (flip_y ? n-1-y : y);
+                for (int r=0; r<rows; ++r)
+                    s_lcd_dma[r*n+x] = src[flip_y ? -r : r];
+            }
+        }
+        if (!lcd_draw(0, y, LCD_H_RES, y + rows, s_lcd_dma)) return;
     }
+    displayed_angle = angle;
+    displayed_mirror = mirror;
 }
 
 static void ui_flush_pending(void)
@@ -4926,9 +4949,7 @@ static bool system_reload(void)
         ESP_LOGE(TAG, "config not loaded; showing background only");
         memset(&s_cfg, 0, sizeof(s_cfg));
         s_cfg.loaded = false;
-        if (s_lcd_panel != NULL) {
-            esp_lcd_panel_mirror(s_lcd_panel, false, false);
-        }
+        network_default_mirror(0);
         if (s_lv_disp != NULL) {
             ui_set_screen_style();
             lv_obj_invalidate(lv_scr_act());
@@ -4938,17 +4959,7 @@ static bool system_reload(void)
         return false;
     }
 
-    /* 屏幕硬镜像（ST7789 MADCTL）；sr 后按新配置重新应用 */
-    if (s_lcd_panel != NULL) {
-        esp_err_t err = esp_lcd_panel_mirror(s_lcd_panel, s_cfg.mirror_x,
-                                             s_cfg.mirror_y);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "screen mirror apply failed: %s", esp_err_to_name(err));
-        }
-        ESP_LOGI(TAG, "screen mirror: %s",
-                 s_cfg.mirror_x && s_cfg.mirror_y ? "xy" :
-                 s_cfg.mirror_x ? "x" : s_cfg.mirror_y ? "y" : "none");
-    }
+    network_default_mirror((s_cfg.mirror_x ? 1 : 0) | (s_cfg.mirror_y ? 2 : 0));
 
     memset(s_btn_state, 0, sizeof(s_btn_state));
     ui_build_from_config();
@@ -5696,6 +5707,7 @@ static void render_task(void *arg)
             vTaskDelay(1);
             continue;
         }
+        if (!casting && (displayed_angle != network_rotation() || displayed_mirror != network_mirror())) display_pixels(s_lcd_fb);
         if (casting) {
             casting=false;
             s_ui_dirty=true;

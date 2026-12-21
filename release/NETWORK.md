@@ -69,3 +69,7 @@
 在「网络与系统 → 无线升级」选择正式版（main）或预览版（pre），点击「获取最新固件」。核对版本和 IP 后上传，等待设备重启。首次使用需 USB 配对。无法访问 GitHub 时可选本地 BIN。
 
 没有比正式版更新的独立预览版时，预览通道使用同一正式版固件。参见[发布编号与下载说明](RELEASES.md)。发布者从对应提交创建 firmware-main-YYMMNN 或 firmware-pre-YYMMNN 标签，预览版勾选 Pre-release。附件 firmware.bin 必须与标签下 release/ESP_Firmware/firmware.bin 一致。WebUI 在最近 100 条公开发布中按发布时间选择对应通道，校验附件摘要后允许上传。
+
+## 显示屏旋转（ppnet-3.2 起）
+
+连接设备，在「网络与系统 → 显示屏方向」点击 0°、90°、180° 或 270°。方向相对默认画面顺时针计算，选择 0° 可恢复。动画、UI 和投屏一起旋转，实体触摸键顺序不变。设置写入 NVS，不改 TF 卡。串口可发送 net:rotate,90，旋转后还可分别开启 X 左右镜像、Y 上下镜像。点击「跟随配置」恢复 config.txt 的 mirror 设置，角度不变。串口命令 net:mirror,none、net:mirror,x、net:mirror,y、net:mirror,xy、net:mirror,auto 分别对应关闭、左右、上下、双向和跟随配置。net:state 末三项为角度、实际镜像位掩码（X=1、Y=2）和保存模式（4 表示跟随配置）。
