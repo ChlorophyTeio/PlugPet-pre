@@ -107,10 +107,7 @@ function streamPort(
   };
 }
 
-export async function channel(
-  ip: string,
-  endpoint: "rpc" | "files" | "monitor",
-) {
+export async function deviceKey(ip: string) {
   if (
     !/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip) ||
     ip.split(".").some((x) => String(Number(x)) !== x || Number(x) > 255)
@@ -126,6 +123,13 @@ export async function channel(
     false,
     ["encrypt", "decrypt"],
   );
+  return key;
+}
+export async function channel(
+  ip: string,
+  endpoint: "rpc" | "files" | "monitor",
+) {
+  const key = await deviceKey(ip);
   const url = "http://" + ip + "/" + endpoint;
   return async function request(data: Uint8Array<ArrayBuffer>) {
     const signal = AbortSignal.timeout(endpoint === "files" ? 20000 : 4500);

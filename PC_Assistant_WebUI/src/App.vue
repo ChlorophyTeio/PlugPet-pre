@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import appIcon from "../../PC_Assistant/app/plugpet.ico?inline";
 import Network from "./Network.vue";
-import { Wifi } from "lucide-vue-next";
+import Cast from "./Cast.vue";
+import { MonitorPlay, Wifi } from "lucide-vue-next";
 import { ref, computed, watch, nextTick, onUnmounted } from "vue";
 import {
   Grid2X2,
@@ -674,6 +675,7 @@ const destinations = [
   { key: "工作区", label: "工作区", icon: Layers },
   { key: "插件管理", label: "插件管理", icon: Puzzle },
   { key: "网络与系统", label: "网络与系统", icon: Wifi },
+  { key: "无线投屏", label: "无线投屏", icon: MonitorPlay },
   { key: "设备串口", label: "串口终端", icon: Terminal },
 ];
 const toolPage = computed(() =>
@@ -2353,6 +2355,7 @@ async function connect(com = "", ip = "") {
         <p>本机连接支持 M/R 连线、参数编辑和托盘控制。</p>
       </div>
     </div>
+    <Cast v-if="panel === '无线投屏'" :ip="shared.startsWith('Wi-Fi ') ? shared.slice(6) : ''" @network="navigate('网络与系统')" />
     <Network :wireless="shared.startsWith('Wi-Fi ')" :busy="busy" @wireless="connect('', $event)" @disconnect="connect()" ref="network" v-show="panel === '网络与系统'" :visible="panel === '网络与系统'"
       :connected="connected" :send="send" @connect="requestConnection" />
     <div v-if="panel === '设备串口'" class="modal toolPage serialPage">

@@ -1234,16 +1234,21 @@ static void ui_tick_cb(void *arg)
     lv_tick_inc(5);
 }
 
+static void display_pixels(const uint16_t *pixels)
+{
+    for (int y = 0; y < LCD_V_RES; y += LCD_DMA_ROWS) {
+        int rows = LCD_V_RES - y < LCD_DMA_ROWS ? LCD_V_RES - y : LCD_DMA_ROWS;
+        memcpy(s_lcd_dma, pixels + y * LCD_H_RES, rows * LCD_H_RES * sizeof(uint16_t));
+        if (!lcd_draw(0, y, LCD_H_RES, y + rows, s_lcd_dma)) break;
+    }
+}
+
 static void ui_flush_pending(void)
 {
     if (s_ui_dirty) {
         int64_t before = esp_timer_get_time();
         // Keep LVGL's complete frame in PSRAM. lcd_draw waits for DMA completion.
-        for (int y = 0; y < LCD_V_RES; y += LCD_DMA_ROWS) {
-            int rows = LCD_V_RES - y < LCD_DMA_ROWS ? LCD_V_RES - y : LCD_DMA_ROWS;
-            memcpy(s_lcd_dma, s_lcd_fb + y * LCD_H_RES, rows * LCD_H_RES * sizeof(uint16_t));
-            if (!lcd_draw(0, y, LCD_H_RES, y + rows, s_lcd_dma)) break;
-        }
+        display_pixels(s_lcd_fb);
         if (s_anim_job.active) {
             s_anim_job.lcd_us += esp_timer_get_time() - before;
         }
@@ -5680,10 +5685,22 @@ static void render_task(void *arg)
     TickType_t last_retry = xTaskGetTickCount();
 
     splash_show();
+    bool casting=false;
     boot_reader_start();
     system_reload();
 
     while (true) {
+        if (network_cast(display_pixels)) {
+            casting=true;
+            render_alive=true;
+            vTaskDelay(1);
+            continue;
+        }
+        if (casting) {
+            casting=false;
+            s_ui_dirty=true;
+            ui_flush_pending();
+        }
         if (s_boot_anim_pending) {
             splash_refresh();
             if (!s_anim_job.active) {

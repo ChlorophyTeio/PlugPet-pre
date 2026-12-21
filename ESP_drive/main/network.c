@@ -209,6 +209,139 @@ void network_files(size_t (*process)(char *,size_t,char *,size_t)) {
     file_state=FILE_IDLE;
 }
 
+#include "esp32s3/rom/tjpgd.h"
+
+// httpd decodes into the back buffer while sys_render flushes the front.
+// The LVGL framebuffer remains untouched so stopping restores the desktop.
+#define CAST_MAX 65536
+typedef struct {
+    uint8_t wire[CAST_MAX+28], jpeg[CAST_MAX], work[8192];
+    uint16_t pixels[2][240*240];
+    size_t pos, size;
+    int back;
+} cast_t;
+static cast_t *cast;
+static SemaphoreHandle_t cast_lock;
+static int64_t cast_until;
+static bool fresh, decoding;
+static uint8_t cast_token[16];
+static int cast_fd=-1;
+
+static UINT jpeg_input(JDEC *jd, BYTE *dst, UINT len) {
+    cast_t *c=jd->device;
+    if (len>c->size-c->pos) len=c->size-c->pos;
+    if (dst) memcpy(dst,c->jpeg+c->pos,len);
+    c->pos+=len;
+    return len;
+}
+static UINT jpeg_block(JDEC *jd, void *rgb, JRECT *r) {
+    cast_t *c=jd->device;
+    uint8_t *p=rgb;
+    if (r->right>=240 || r->bottom>=240) return 0;
+    for (int y=r->top;y<=r->bottom;y++)
+        for (int x=r->left;x<=r->right;x++,p+=3) {
+            uint16_t px=((p[0]&248)<<8)|((p[1]&252)<<3)|(p[2]>>3);
+            c->pixels[c->back][240*y+x]=__builtin_bswap16(px);
+        }
+    return 1;
+}
+static bool decode_cast(size_t n) {
+    JDEC jd={0};
+    cast->size=n;
+    cast->pos=0;
+    return jd_prepare(&jd,jpeg_input,cast->work,sizeof(cast->work),cast)==JDR_OK &&
+        jd.width==240 && jd.height==240 && jd_decomp(&jd,jpeg_block,0)==JDR_OK;
+}
+
+bool network_cast(void (*draw)(const uint16_t *)) {
+    if (!cast_lock) return false;
+    xSemaphoreTake(cast_lock,portMAX_DELAY);
+    bool active=cast_until>esp_timer_get_time();
+    if (!active && !decoding && cast) {
+        free(cast);
+        cast=NULL;
+        fresh=false;
+    }
+    if (active && fresh) {
+        draw(cast->pixels[1-cast->back]);
+        fresh=false;
+    }
+    xSemaphoreGive(cast_lock);
+    return active;
+}
+
+static esp_err_t receive_cast(httpd_req_t *r) {
+    if (r->method==HTTP_GET) return ESP_OK;
+    httpd_ws_frame_t ws={0};
+    if (httpd_ws_recv_frame(r,&ws,0)!=ESP_OK || ws.type!=HTTPD_WS_TYPE_BINARY ||
+        ws.len<1 || ws.len>CAST_MAX+28) return ESP_FAIL;
+    int fd=httpd_req_to_sockfd(r);
+    if (ws.len==1) {
+        uint8_t hello;
+        ws.payload=&hello;
+        if (httpd_ws_recv_frame(r,&ws,1)!=ESP_OK || hello!=1 ||
+            (cast_until>esp_timer_get_time() && fd!=cast_fd)) return ESP_FAIL;
+        cast_fd=fd;
+        esp_fill_random(cast_token,16);
+        ws.payload=cast_token;
+        ws.len=16;
+        ws.final=true;
+        return httpd_ws_send_frame(r,&ws);
+    }
+    if (fd!=cast_fd || ws.len<29) return ESP_FAIL;
+    if (!cast) cast=heap_caps_calloc(1,sizeof(*cast),MALLOC_CAP_SPIRAM);
+    if (!cast) return ESP_ERR_NO_MEM;
+    ws.payload=cast->wire;
+    if (httpd_ws_recv_frame(r,&ws,sizeof(cast->wire))!=ESP_OK) return ESP_FAIL;
+    uint8_t answer[45],status=0;
+    {
+        size_t n=ws.len-28;
+        mbedtls_gcm_context ctx;
+        mbedtls_gcm_init(&ctx);
+        xSemaphoreTake(key_lock,portMAX_DELAY);
+        bool ok=paired() && !mbedtls_gcm_setkey(&ctx,MBEDTLS_CIPHER_ID_AES,cfg.key,256) &&
+            !mbedtls_gcm_auth_decrypt(&ctx,n,cast->wire,12,cast_token,16,cast->wire+12+n,16,
+                                      cast->wire+12,cast->jpeg);
+        xSemaphoreGive(key_lock);
+        if (!ok) { mbedtls_gcm_free(&ctx); return ESP_FAIL; }
+        bool stop=n==1 && cast->jpeg[0]==0;
+        bool hold=n==1 && cast->jpeg[0]==1;
+        if (!stop && !hold && !decode_cast(n)) status=1;
+        xSemaphoreTake(cast_lock,portMAX_DELAY);
+        if (stop) { cast_until=0; cast_fd=-1; fresh=false; }
+        else if (!status) {
+            if (!hold) { cast->back^=1; fresh=true; }
+            if (!hold || cast_until>esp_timer_get_time()) cast_until=esp_timer_get_time()+3000000;
+            else status=2;
+        }
+        xSemaphoreGive(cast_lock);
+        esp_fill_random(cast_token,16);
+        esp_fill_random(answer,12);
+        memcpy(answer+12,cast_token,16);
+        answer[28]=status;
+        int err=mbedtls_gcm_crypt_and_tag(&ctx,MBEDTLS_GCM_ENCRYPT,17,answer,12,cast->wire,12,
+                                         answer+12,answer+12,16,answer+29);
+        mbedtls_gcm_free(&ctx);
+        if (err) return ESP_FAIL;
+        ws.payload=answer;
+        ws.len=sizeof(answer);
+    }
+    ws.final=true;
+    return httpd_ws_send_frame(r,&ws);
+}
+
+static esp_err_t stream(httpd_req_t *r) {
+    // Protect lifetime, but let DMA flush the previous frame during decode.
+    xSemaphoreTake(cast_lock,portMAX_DELAY);
+    decoding=true;
+    xSemaphoreGive(cast_lock);
+    esp_err_t result=receive_cast(r);
+    xSemaphoreTake(cast_lock,portMAX_DELAY);
+    decoding=false;
+    xSemaphoreGive(cast_lock);
+    return result;
+}
+
 static esp_err_t rpc(httpd_req_t *r) {
     int id=(int)(intptr_t)r->user_ctx;
     httpd_resp_set_hdr(r,"Access-Control-Allow-Origin","*");
@@ -244,6 +377,10 @@ static esp_err_t rpc(httpd_req_t *r) {
         goto done;
     }
     payload[size-28]=0;
+    if (id==FILES && cast_until>esp_timer_get_time()) {
+        result=httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"stop cast first");
+        goto done;
+    }
     if (id==FILES) {
         file_len=size-28;
         file_state=FILE_WAIT;
@@ -266,7 +403,7 @@ static esp_err_t rpc(httpd_req_t *r) {
             goto done;
         }
         xSemaphoreTake(output_lock,portMAX_DELAY);
-        if (*line && !xQueueSend(inbox,line,0)) {
+        if (*line && !(id==MONITOR && cast_until>esp_timer_get_time()) && !xQueueSend(inbox,line,0)) {
             xSemaphoreGive(output_lock);
             httpd_resp_set_status(r,"503 Busy");
             result=httpd_resp_sendstr(r,"busy");
@@ -318,6 +455,10 @@ static void serve(void) {
             api.method=HTTP_POST;
             httpd_register_uri_handler(server,&api);
         }
+    }
+    if (cast_lock) {
+        httpd_uri_t video={.uri="/cast",.method=HTTP_GET,.handler=stream,.is_websocket=true};
+        httpd_register_uri_handler(server,&video);
     }
     httpd_uri_t route = {.uri="/ota", .method=HTTP_GET, .handler=update};
     httpd_register_uri_handler(server, &route);
@@ -521,6 +662,7 @@ void network_start(void) {
     output=heap_caps_malloc(2*CAPACITY,MALLOC_CAP_SPIRAM);
     reply_frame=heap_caps_malloc(CAPACITY+28,MALLOC_CAP_SPIRAM);
     inbox=xQueueCreate(3,512);
+    cast_lock=xSemaphoreCreateMutex();
     output_lock=xSemaphoreCreateMutex();
     commands = xQueueCreate(4,224);
     if (commands && xTaskCreate(network_task,"network",6144,NULL,3,NULL)==pdPASS) {

@@ -10,3 +10,6 @@ void network_output(const char *data, size_t len);
 bool network_read(char *line); // buffer >= 512 bytes
 int network_printf(const char *fmt, ...) __attribute__((format(printf,1,2)));
 void network_files(size_t (*process)(char *,size_t,char *,size_t));
+
+#include <stdint.h>
+bool network_cast(void (*draw)(const uint16_t *));
