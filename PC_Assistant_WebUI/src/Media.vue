@@ -406,6 +406,8 @@ section {
   gap: 10px;
   min-width: 0;
 }
+.dark .stage { background: #1c1c1c; }
+.dark canvas { background: repeating-conic-gradient(#363636 0 25%, #2c2c2c 0 50%) 0/20px 20px; }
 .stage {
   background: #192126;
   display: grid;

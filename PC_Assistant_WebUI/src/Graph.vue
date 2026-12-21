@@ -414,7 +414,7 @@ function end(e: PointerEvent) {
   font-size: 13px;
 }
 .dark .viewport {
-  background-color: #131b20;
+  background-color: #101010;
   --wire: #55c8f6;
 }
 .board {
@@ -452,7 +452,7 @@ article {
   border-radius: 12px;
 }
 .dark article {
-  background: #243238;
+  background: #252525;
 }
 article.active,
 article.selected {

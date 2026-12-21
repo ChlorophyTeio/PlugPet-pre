@@ -640,6 +640,7 @@ p {
   max-height: 95vh;
   overflow: auto;
 }
+.dark pre { background: #151515; }
 pre {
   background: #17252c;
   color: #b8f9dc;
@@ -714,15 +715,15 @@ form {
 }
 :root.dark {
   color-scheme: dark;
-  background: #101619;
-  color: #e4f0f5;
+  background: #101010;
+  color: #ededed;
   --accent: #68d6ff;
   --primary-fill: #007ba2;
   --primary-hover: #00658a;
-  --line: #314149;
+  --line: #343434;
 }
 .dark :is(header, aside, nav, footer, .modal, .context, .exit, .toast) {
-  background: #192126;
+  background: #1c1c1c;
 }
 .dark .primary {
   background: var(--primary-fill);
@@ -744,19 +745,19 @@ form {
     .modal .pair section,
     .modal details section
   ) {
-  background: #253239;
+  background: #292929;
 }
 .dark .title {
   background: none;
 }
 .dark :is(p, small, footer, label, .caption, .row svg, .context kbd, .modal p) {
-  color: #b4c9d2;
+  color: #c6c6c6;
 }
 .dark .outline {
-  border-color: #45606b;
+  border-color: #505050;
 }
 .dark :is(button:not(.primary), .row):hover {
-  background: #2b3c44;
+  background: #363636;
 }
 .dark
   :is(
@@ -768,13 +769,13 @@ form {
     .context button:enabled:hover,
     .context button:enabled:focus-visible
   ) {
-  background: #163f50;
+  background: #303030;
   color: #86ddff;
 }
 .dark .workspace:not(.preview) {
   background:
-    radial-gradient(#304149 0.9px, transparent 1px) center/17px 17px,
-    #101619;
+    radial-gradient(#2b2b2b 0.9px, transparent 1px) center/17px 17px,
+    #101010;
 }
 .dark .context .danger,
 .dark .modal .warn {
@@ -804,9 +805,9 @@ footer {
   min-height: 550px;
 }
 .dark .studioFrame {
-  --pane: #192126;
-  --surface: #10171b;
-  --quiet: #a4bac5;
+  --pane: #1c1c1c;
+  --surface: #121212;
+  --quiet: #aaaaaa;
 }
 .projectTools,
 .pageName,
@@ -905,8 +906,8 @@ footer {
 .deviceText small.online{color:#19af81}
 .miniDisplay {
   flex:none;display:grid;place-items:center;width:38px;height:38px;
-  border:3px solid #45606b;border-radius:10px;background:#101619;
-  box-shadow:0 2px 0 #10171b;
+  border:3px solid #505050;border-radius:10px;background:#101010;
+  box-shadow:0 2px 0 #121212;
 }
 .miniDisplay span {
   width:4px;height:11px;background:#68d6ff;border-radius:3px;
@@ -1200,13 +1201,13 @@ footer {
   text-align: center;
   padding: 8px 14px;
   color: #e6f2f7;
-  background: #1b282f;
+  background: #212121;
   border: 1px solid #425962;
   border-radius: 14px;
   font-size: 13px;
 }
 .triggerPreview button {
-  background: #2b414c;
+  background: #363636;
   margin: 2px 4px;
 }
 .triggerPreview button:hover {

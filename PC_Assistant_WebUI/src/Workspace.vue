@@ -836,9 +836,9 @@ h4 {
   background: var(--bg);
 }
 .dark .studio .work {
-  --surface: #1b252a;
-  --bg: #10171b;
-  --sub: #abc0ca;
+  --surface: #1c1c1c;
+  --bg: #121212;
+  --sub: #bcbcbc;
 }
 .rail,
 .bar,
