@@ -192,6 +192,48 @@ function pair() {
 function forget() {
   if (confirm("忘记设备保存的所有 Wi-Fi 网络？")) void send("forget");
 }
+const channel = ref("main"), downloading = ref(false), releaseNote = ref("");
+function changeChannel() {
+  file.value = undefined;
+  releaseNote.value = "";
+}
+async function fetchFirmware() {
+  downloading.value = true;
+  file.value = undefined;
+  releaseNote.value = "正在查询 GitHub Releases…";
+  try {
+    if (!crypto.subtle) throw Error("请通过本机 127.0.0.1 打开 WebUI");
+    const repo = "yukModule/PlugPet";
+    const response = await fetch("https://api.github.com/repos/"+repo+"/releases?per_page=100", {
+      signal: AbortSignal.timeout(15000), cache: "no-store"
+    });
+    if (!response.ok) throw Error("GitHub 查询失败 HTTP "+response.status);
+    type Release = { tag_name:string; draft:boolean; prerelease:boolean; published_at:string;
+      assets:{name:string; size:number; digest:string}[] };
+    const releases: Release[] = await response.json();
+    const release = releases.filter(r => !r.draft && r.prerelease === (channel.value==="pre") &&
+      r.tag_name.startsWith("firmware-"+channel.value+"-") && /^[a-zA-Z0-9._-]+$/.test(r.tag_name))
+      .sort((a,b)=>b.published_at.localeCompare(a.published_at))[0];
+    if (!release) throw Error("该通道暂无固件");
+    const asset = release.assets.find(a=>a.name==="firmware.bin");
+    if (!asset || asset.size>0x1f0000 || !asset.digest?.startsWith("sha256:"))
+      throw Error("发布文件或校验信息不完整");
+    releaseNote.value = "正在下载 "+release.tag_name;
+    // GitHub release downloads lack browser CORS. Use the tagged binary and verify against the release asset.
+    const res = await fetch("https://raw.githubusercontent.com/"+repo+"/"+release.tag_name+"/release/ESP_Firmware/firmware.bin",
+      {signal:AbortSignal.timeout(60000)});
+    if (!res.ok) throw Error("下载失败 HTTP "+res.status);
+    const data = await res.arrayBuffer();
+    if (data.byteLength!==asset.size || "sha256:"+hex(new Uint8Array(await crypto.subtle.digest("SHA-256",data)))!==asset.digest)
+      throw Error("固件与发布文件不一致");
+    const version = new TextDecoder().decode(data.slice(48,80)).split("\0")[0];
+    if (!version.startsWith("ppnet-")) throw Error("固件不支持 OTA");
+    file.value = new File([data],release.tag_name+".bin");
+    releaseNote.value = version+" · "+release.tag_name+" · SHA-256 已验证";
+  } catch(e) {
+    releaseNote.value = String(e)+"。可切换到本地 BIN。";
+  } finally { downloading.value=false; }
+}
 async function upload() {
   const key = localStorage.getItem("plugpet.ota.key");
   if (!file.value || !key) return;
@@ -548,11 +590,22 @@ async function flashUsb() {
                 v-model="ip"
                 placeholder="192.168.1.100"
             /></label>
-            <input
+            <label>固件来源
+              <select v-model="channel" @change="changeChannel" :disabled="uploading || downloading">
+                <option value="main">正式版 · main</option>
+                <option value="pre">预览版 · pre</option>
+                <option value="local">本地 BIN</option>
+              </select>
+            </label>
+            <button v-if="channel !== 'local'" class="outline" :disabled="downloading || uploading" @click="fetchFirmware">
+              {{ downloading ? "正在获取…" : "获取最新固件" }}
+            </button>
+            <input v-else :disabled="uploading"
               type="file"
               accept=".bin"
               @change="file = ($event.target as HTMLInputElement).files?.[0]"
             />
+            <p role="status">{{ releaseNote }}</p>
             <progress v-if="uploading" :value="progress" max="100" />
             <button
               class="primary"

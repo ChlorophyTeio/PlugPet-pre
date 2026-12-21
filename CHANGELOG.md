@@ -2,6 +2,10 @@
 
 ## 未发布
 
+## 2026-12-21 · ppnet-3.1
+
+- WebUI 无线升级增加正式版、预览版和本地 BIN 选择，下载后按 GitHub Release 附件校验 SHA-256。
+
 - WebUI「网络与系统」支持本机 USB 烧录 PlugPet ppnet 应用 BIN，校验通过后调用独立烧录工具。
 
 - WebUI 深色主题改用中性黑灰背景，保留蓝色操作提示和浅色主题。
