@@ -17,7 +17,9 @@ sealed class BackgroundCast {
     static BackgroundCast current;
     readonly CancellationTokenSource quit=new CancellationTokenSource();
     readonly byte[] secret;
-    readonly string ip;
+    readonly string ip, source;
+    bool live { get { return source=="screen" || source=="camera"; } }
+    Window indicator;
     readonly int fps,quality;
     readonly bool keyed,overlay;
     readonly int tolerance,feather;
@@ -27,11 +29,14 @@ sealed class BackgroundCast {
     readonly bool fill;
     readonly double zoom,x,y;
     volatile bool paused,loop,running=true;
-    volatile string name="",status="请选择本地视频";
+    volatile string name="",status="等待选择来源";
     volatile int position,duration;
     int seek=-1;
     volatile string preview;
     BackgroundCast(Map b) {
+        source=b.ContainsKey("source")?(string)b["source"]:"video";
+        if(!live && source!="picture" && source!="video")throw new ArgumentException("未知后台来源");
+        status=live?"等待 Windows 确认":"请选择本地文件";
         IPAddress addr;
         if(!IPAddress.TryParse((string)b["ip"],out addr) || addr.AddressFamily!=System.Net.Sockets.AddressFamily.InterNetwork)
             throw new ArgumentException("设备 IP 无效");
@@ -115,7 +120,7 @@ sealed class BackgroundCast {
         if(action=="pause")c.paused=(bool)b["value"];
         if(action=="loop")c.loop=(bool)b["value"];
         if(action=="seek")c.seek=(int)Number(b,"value",0,c.duration);
-        return new {c.running,c.status,c.ip,c.name,c.paused,c.loop,c.duration,c.position,c.preview};
+        return new {c.source,c.running,c.status,c.ip,c.name,c.paused,c.loop,c.duration,c.position,c.preview};
     }
 
     void Run() {
@@ -126,7 +131,7 @@ sealed class BackgroundCast {
     }
     [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr owner);
     [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd,uint message,IntPtr w,IntPtr l);
-    bool ChooseVideo(Microsoft.Win32.OpenFileDialog picker) {
+    bool ChooseFile(Microsoft.Win32.OpenFileDialog picker) {
         // Give the STA picker its own taskbar entry and keep it above the browser.
         var owner=new Window {
             Title=picker.Title, Width=1, Height=1, WindowStyle=WindowStyle.None,
@@ -151,25 +156,116 @@ sealed class BackgroundCast {
             owner.Close();
         }
     }
+    byte[] Encode(System.Drawing.Bitmap src) {
+        int width=src.Width,height=src.Height;
+        using(var dst=new System.Drawing.Bitmap(240,240))
+        using(var graphics=System.Drawing.Graphics.FromImage(dst))
+        using(var ms=new MemoryStream())
+        using(var options=new System.Drawing.Imaging.EncoderParameters(1)){
+            var r=Area(width,height);
+            if (r.Width < width) {
+                // Prefilter before shrinking. Mirror edge samples to avoid a dark fringe.
+                graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                graphics.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                using(var edges=new System.Drawing.Imaging.ImageAttributes()) {
+                    edges.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+                    var corners=new[] {
+                        new System.Drawing.PointF((float)r.Left,(float)r.Top),
+                        new System.Drawing.PointF((float)r.Right,(float)r.Top),
+                        new System.Drawing.PointF((float)r.Left,(float)r.Bottom)
+                    };
+                    graphics.DrawImage(src,corners,new System.Drawing.RectangleF(0,0,width,height),
+                        System.Drawing.GraphicsUnit.Pixel,edges);
+                }
+            } else graphics.DrawImage(src,(float)r.X,(float)r.Y,(float)r.Width,(float)r.Height);
+            options.Param[0]=new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)quality);
+            if(keyed) {graphics.Flush();WriteMask(dst,ms);}
+            using(var encoded=new MemoryStream()) {
+                dst.Save(encoded,Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(),c=>c.MimeType=="image/jpeg"),options);
+                encoded.WriteTo(ms);
+            }
+            if(ms.Length>65536)throw new Exception("单帧过大，请降低画质");
+            return ms.ToArray();
+        }
+    }
+
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    bool ConfirmCapture(string label) {
+        var start=new System.Windows.Controls.Button {Content="确认共享",Margin=new Thickness(8)};
+        var dialog=new Window {Title="PlugPet · 后台共享",Width=390,Height=170,
+            WindowStartupLocation=WindowStartupLocation.CenterScreen,Topmost=true};
+        var panel=new System.Windows.Controls.StackPanel();
+        panel.Children.Add(new System.Windows.Controls.TextBlock {Margin=new Thickness(12),
+            Text="将"+label+"持续发送至 "+ip+"。\n关闭浏览器后仍会共享。关闭共享窗口即可停止。"});
+        panel.Children.Add(start);
+        dialog.Content=panel;
+        start.Click+=(s,e)=>dialog.DialogResult=true;
+        var timer=new DispatcherTimer {Interval=TimeSpan.FromMilliseconds(200)};
+        timer.Tick+=(s,e)=>{if(quit.IsCancellationRequested)dialog.Close();};
+        timer.Start();
+        try {if(dialog.ShowDialog()!=true || quit.IsCancellationRequested)return false;}
+        finally {timer.Stop();}
+        var stop=new System.Windows.Controls.Button {Content="停止共享 · "+label+" → "+ip};
+        indicator=new Window {Title="PlugPet 正在共享",Width=320,Height=76,Topmost=true,
+            ResizeMode=ResizeMode.CanMinimize,Content=stop};
+        stop.Click+=(s,e)=>quit.Cancel();
+        indicator.Closed+=(s,e)=>{indicator=null;quit.Cancel();};
+        indicator.Show();
+        return true;
+    }
+
     async void Play() {
         MediaPlayer player=null;
         Video video=null;
+        System.Drawing.Bitmap picture=null;
+        int[] ends=null;
+        int previous=-1;
         try {
-            var picker=new Microsoft.Win32.OpenFileDialog {
-                Title="PlugPet · 选择后台播放的视频",Filter="视频|*.mp4;*.m4v;*.wmv;*.avi;*.mov;*.webm"
-            };
-            if(!ChooseVideo(picker)) {status="已取消";return;}
-            quit.Token.ThrowIfCancellationRequested();
-            name=Path.GetFileName(picker.FileName);
-            status="正在打开视频";
-            video=new Video(picker.FileName);
-            duration=video.duration;
-            bool audio=true;
-            try {
-                player=new MediaPlayer();
-                player.MediaFailed+=(s,e)=>audio=false;
-                player.Open(new Uri(picker.FileName));
-            } catch {audio=false;}
+            bool audio=false;
+            if(live) {
+                string label=source=="screen"?"整个主屏幕":"首个摄像头";
+                if(!ConfirmCapture(label)) {status="已取消";return;}
+                name=label;
+                if(source=="camera") video=new Video(null);
+                else {
+                    SetThreadDpiAwarenessContext(new IntPtr(-4));
+                    picture=new System.Drawing.Bitmap(GetSystemMetrics(0),GetSystemMetrics(1),System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+                }
+            } else {
+                var picker=new Microsoft.Win32.OpenFileDialog {
+                    Title="PlugPet · 选择后台播放的文件",Filter=source=="picture"?
+                    "图片 / GIF|*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff":"视频|*.mp4;*.m4v;*.wmv;*.avi;*.mov;*.webm"
+                };
+                if(!ChooseFile(picker)) {status="已取消";return;}
+                quit.Token.ThrowIfCancellationRequested();
+                name=Path.GetFileName(picker.FileName);
+                if(source=="picture") {
+                    picture=new System.Drawing.Bitmap(picker.FileName);
+                    if(picture.RawFormat.Guid==System.Drawing.Imaging.ImageFormat.Gif.Guid) {
+                        int count=picture.GetFrameCount(System.Drawing.Imaging.FrameDimension.Time);
+                        if(count>1) {
+                            byte[] delays=null;
+                            if(Array.IndexOf(picture.PropertyIdList,0x5100)>=0)delays=picture.GetPropertyItem(0x5100).Value;
+                            ends=new int[count];
+                            for(int i=0;i<count;i++) {
+                                int ticks=delays!=null && delays.Length>=4*i+4?BitConverter.ToInt32(delays,i*4):10;
+                                ends[i]=checked((i==0?0:ends[i-1])+Math.Max(20,ticks*10));
+                            }
+                            duration=ends[count-1];
+                        }
+                    }
+                } else {
+                    video=new Video(picker.FileName);
+                    duration=video.duration;
+                    audio=true;
+                    try {
+                        player=new MediaPlayer();
+                        player.MediaFailed+=(s,e)=>audio=false;
+                        player.Open(new Uri(picker.FileName));
+                    } catch {audio=false;}
+                }
+            }
             status="正在连接设备";
             using(var ws=new ClientWebSocket())
             using(var aes=new Gcm(secret)) {
@@ -192,22 +288,45 @@ sealed class BackgroundCast {
                         else {clock.Start();if(audio)player.Play();}
                     }
                     int target=Interlocked.Exchange(ref seek,-1);
-                    if(target>=0){
+                    if(target>=0 && duration>0){
                         offset=target;clock.Reset();if(!held)clock.Start();
-                        video.Seek(target);
+                        if(video!=null)video.Seek(target);
                         if(audio)player.Position=TimeSpan.FromMilliseconds(target);
                         first=true;
                     }
                     position=offset+(int)clock.ElapsedMilliseconds;
                     // A low-fps source must not advance faster than its timestamps.
-                    if(!first&&!held&&video.stamp>position+15){
+                    if(source=="video"&&!first&&!held&&video.stamp>position+15){
                         await Task.Delay(Math.Min(60,video.stamp-position),quit.Token);
                         continue;
                     }
                     bool hold=held&&!first;
-                    byte[] data=hold?new byte[]{1}:video.Next(position,this);
+                    int delay=1000/fps;
+                    byte[] data;
+                    if(source=="picture") {
+                        if(ends!=null && position>=duration && !held) {
+                            if(!loop)break;
+                            offset=position%duration;position=offset;clock.Restart();
+                        }
+                        int frame=0;
+                        if(ends!=null) {
+                            frame=Array.BinarySearch(ends,Math.Min(position,duration-1)+1);
+                            if(frame<0)frame=~frame;
+                            delay=Math.Max(delay,Math.Min(600,ends[frame]-position));
+                        } else delay=600;
+                        hold=!first && previous==frame;
+                        if(!hold && ends!=null)picture.SelectActiveFrame(System.Drawing.Imaging.FrameDimension.Time,frame);
+                        previous=frame;
+                    }
+                    if(hold)data=new byte[]{1};
+                    else if(source=="screen") {
+                        using(var g=System.Drawing.Graphics.FromImage(picture))
+                            g.CopyFromScreen(0,0,0,0,picture.Size);
+                        data=Encode(picture);
+                    } else if(source=="picture")data=Encode(picture);
+                    else data=video.Next(live?0:position,this);
                     if(data==null){
-                        if(!loop)break;
+                        if(live || !loop)break;
                         seek=0;if(audio&&!held)player.Play();continue;
                     }
                     if(!hold && start-lastPreview>=500) {
@@ -220,7 +339,7 @@ sealed class BackgroundCast {
                     if(ack[16]==1)throw new Exception("设备无法解码画面");
                     first=ack[16]==2;
                     status=held?"已暂停":audio?"后台播放中":"后台播放中 · 无声";
-                    await Task.Delay(Math.Max(1,(held?350:1000/fps)-(int)(watch.ElapsedMilliseconds-start)));
+                    await Task.Delay(Math.Max(1,(held?350:delay)-(int)(watch.ElapsedMilliseconds-start)));
                 }
                 await Exchange(ws,aes.Seal(new byte[]{0},token),45,true);
                 status=quit.IsCancellationRequested?"已停止":"播放已结束";
@@ -228,6 +347,8 @@ sealed class BackgroundCast {
         } catch(OperationCanceledException) {status=quit.IsCancellationRequested?"已停止":"连接超时，请检查设备";}
         catch(Exception e){status=quit.IsCancellationRequested?"已停止":"后台播放失败 · "+e.Message;}
         finally {
+            if(indicator!=null)indicator.Close();
+            if(picture!=null)picture.Dispose();
             if(video!=null)video.Dispose();
             if(player!=null)player.Close();
             Array.Clear(secret,0,secret.Length);
@@ -276,6 +397,32 @@ sealed class BackgroundCast {
             return (T)(object)Marshal.GetDelegateForFunctionPointer(fn,typeof(T));
         }
         static void Check(int hr){Marshal.ThrowExceptionForHR(hr);}
+        [DllImport("mf")] static extern int MFEnumDeviceSources(IntPtr attrs,out IntPtr devices,out int count);
+        [DllImport("mfreadwrite")] static extern int MFCreateSourceReaderFromMediaSource(IntPtr source,IntPtr attrs,out IntPtr reader);
+        delegate int Activate(IntPtr p,ref Guid iid,out IntPtr source);
+        IntPtr camera;
+        void OpenCamera(IntPtr attrs) {
+            IntPtr filter=IntPtr.Zero,list=IntPtr.Zero;
+            int count=0;
+            try {
+                Check(MFCreateAttributes(out filter,1));
+                Guid key=new Guid("c60ac5fe-252a-478f-a0ef-bc8fa5f7cad3");
+                Guid kind=new Guid("8ac3587a-4ae7-42d8-99e0-0a6013eef90f");
+                Check(Method<SetGuid>(filter,24)(filter,ref key,ref kind));
+                Check(MFEnumDeviceSources(filter,out list,out count));
+                if(count==0)throw new Exception("未找到摄像头，请检查连接和 Windows 隐私设置");
+                IntPtr device=Marshal.ReadIntPtr(list);
+                Guid iid=new Guid("279a808d-aec7-40c8-9c6b-a6b492c78a66");
+                Check(Method<Activate>(device,33)(device,ref iid,out camera));
+                Check(MFCreateSourceReaderFromMediaSource(camera,attrs,out reader));
+            } finally {
+                if(list!=IntPtr.Zero) {
+                    for(int i=0;i<count;i++)Marshal.Release(Marshal.ReadIntPtr(list,i*IntPtr.Size));
+                    Marshal.FreeCoTaskMem(list);
+                }
+                if(filter!=IntPtr.Zero)Marshal.Release(filter);
+            }
+        }
         public Video(string path) {
             Check(MFStartup(0x20070,0));
             IntPtr attrs=IntPtr.Zero,type=IntPtr.Zero,actual=IntPtr.Zero;
@@ -283,7 +430,8 @@ sealed class BackgroundCast {
                 Check(MFCreateAttributes(out attrs,1));
                 Guid processor=new Guid("fb394f3d-ccf1-42ee-bbb3-f9b845d5681d");
                 Check(Method<SetInt>(attrs,21)(attrs,ref processor,1));
-                Check(MFCreateSourceReaderFromURL(path,attrs,out reader));
+                if(path==null)OpenCamera(attrs);
+                else Check(MFCreateSourceReaderFromURL(path,attrs,out reader));
                 Check(Method<Select>(reader,4)(reader,-2,0));
                 Check(Method<Select>(reader,4)(reader,Stream,1));
                 Check(MFCreateMediaType(out type));
@@ -294,6 +442,7 @@ sealed class BackgroundCast {
                 Check(Method<SetType>(reader,7)(reader,Stream,IntPtr.Zero,type));
                 Check(Method<GetTypeInfo>(reader,6)(reader,Stream,out actual));
                 SetFormat(actual);
+                if(path==null)return;
                 Guid length=new Guid("6c990d33-bb8e-477a-8598-0d5d96fcd88a");
                 Variant value;
                 Check(Method<GetDuration>(reader,12)(reader,-1,ref length,out value));
@@ -341,35 +490,7 @@ sealed class BackgroundCast {
                         if(Math.Abs((long)stride)<width*4||Math.Abs((long)stride)*height>bytes)throw new Exception("视频帧长度异常");
                         if(stride<0)data+=(-stride)*(height-1);
                         using(var src=new System.Drawing.Bitmap(width,height,stride,System.Drawing.Imaging.PixelFormat.Format32bppRgb,data))
-                        using(var dst=new System.Drawing.Bitmap(240,240))
-                        using(var graphics=System.Drawing.Graphics.FromImage(dst))
-                        using(var ms=new MemoryStream())
-                        using(var options=new System.Drawing.Imaging.EncoderParameters(1)){
-                            var r=owner.Area(width,height);
-                            if (r.Width < width) {
-                                // Prefilter before shrinking. Mirror edge samples to avoid a dark fringe.
-                                graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
-                                graphics.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Half;
-                                using(var edges=new System.Drawing.Imaging.ImageAttributes()) {
-                                    edges.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
-                                    var corners=new[] {
-                                        new System.Drawing.PointF((float)r.Left,(float)r.Top),
-                                        new System.Drawing.PointF((float)r.Right,(float)r.Top),
-                                        new System.Drawing.PointF((float)r.Left,(float)r.Bottom)
-                                    };
-                                    graphics.DrawImage(src,corners,new System.Drawing.RectangleF(0,0,width,height),
-                                        System.Drawing.GraphicsUnit.Pixel,edges);
-                                }
-                            } else graphics.DrawImage(src,(float)r.X,(float)r.Y,(float)r.Width,(float)r.Height);
-                            options.Param[0]=new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)owner.quality);
-                            if(owner.keyed) {graphics.Flush();owner.WriteMask(dst,ms);}
-                            using(var encoded=new MemoryStream()) {
-                            dst.Save(encoded,Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(),c=>c.MimeType=="image/jpeg"),options);
-                            encoded.WriteTo(ms);
-                            }
-                            if(ms.Length>65536)throw new Exception("单帧过大，请降低画质");
-                            return ms.ToArray();
-                        }
+                            return owner.Encode(src);
                     }finally{Method<Unlock>(buf,4)(buf);}
                 }finally{
                     if(buf!=IntPtr.Zero)Marshal.Release(buf);
@@ -377,7 +498,14 @@ sealed class BackgroundCast {
                 }
             }
         }
-        public void Dispose(){if(reader!=IntPtr.Zero)Marshal.Release(reader);MFShutdown();}
+        public void Dispose(){
+            if(reader!=IntPtr.Zero)Marshal.Release(reader);
+            if(camera!=IntPtr.Zero) {
+                Method<Unlock>(camera,12)(camera); // IMFMediaSource::Shutdown
+                Marshal.Release(camera);
+            }
+            MFShutdown();
+        }
     }
     async Task<byte[]> Exchange(ClientWebSocket ws,byte[] data,int size,bool stopping=false) {
         using(var limit=stopping?new CancellationTokenSource():CancellationTokenSource.CreateLinkedTokenSource(quit.Token)) {

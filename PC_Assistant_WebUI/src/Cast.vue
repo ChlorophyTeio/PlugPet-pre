@@ -378,6 +378,7 @@ async function start() {
   }
 }
 type Task = {
+  source?: string;
   running: boolean;
   paused: boolean;
   loop: boolean;
@@ -398,7 +399,7 @@ function clock(ms: number) {
   const s = Math.floor(ms / 1000);
   return Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
 }
-async function background(action = "status", value?: number | boolean) {
+async function background(action = "status", value?: number | boolean, source = "video") {
   if (!localHost || (action === "status" && (pending.value || polling))) return;
   const id = ++serial;
   if (action === "status") polling = true;
@@ -410,6 +411,7 @@ async function background(action = "status", value?: number | boolean) {
     const settings =
       action === "start"
         ? {
+            source,
             ip: props.ip,
             key: localStorage.getItem("plugpet.ota.key"),
             quality: Math.round(quality.value * 100),
@@ -486,7 +488,7 @@ onBeforeUnmount(() => {
             <p v-else>{{ job.status }}</p>
           </div>
           <div class="bar">
-            <strong>{{ job.name || "选择视频" }}</strong
+            <strong>{{ job.name || job.status }}</strong
             ><small>{{ job.ip }}</small>
           </div>
           <template v-if="job.duration">
@@ -527,7 +529,7 @@ onBeforeUnmount(() => {
             <button :disabled="pending" @click="background('stop')">
               <Square />结束串流
             </button>
-            <label
+            <label v-if="job.duration"
               ><input
                 type="checkbox"
                 :checked="job.loop"
@@ -535,8 +537,8 @@ onBeforeUnmount(() => {
               />循环播放</label
             >
           </div>
-          <p v-else>请在 Windows 文件选择框中选择视频或点击取消。<button :disabled="pending" @click="background('stop')">返回浏览器投屏</button></p>
-          <p>后台预览显示抠色前的原图，抠色参数在开始后台播放时生效。重新选择视频前请结束当前串流。</p>
+          <p v-else>请在 Windows 中选择文件或确认共享。<button :disabled="pending" @click="background('stop')">返回浏览器投屏</button></p>
+          <p>后台预览显示抠色前的原图，抠色参数在开始后台播放时生效。重新选择来源前请结束当前串流。</p>
         </section>
       </div>
       <div v-show="!job?.running || leaving" class="grid">
@@ -652,9 +654,14 @@ onBeforeUnmount(() => {
               v-model.number="quality"
           /></label>
           <div v-if="localHost" class="background">
-            <h3><Film />后台视频</h3>
-            <p>{{ leaving ? "正在结束旧任务，请关闭旧选择框。" : !ip ? "先连接无线设备。离线预览请用顶部「选择视频」。" : active ? "请先停止浏览器投屏。" : "从 Windows 选择视频。关闭浏览器后仍可播放，请保留服务窗口。" }}</p>
-            <button class="outline" :disabled="!ip || active || pending || switching || leaving" @click="background('start')">选择视频并后台播放</button>
+            <h3><Film />后台串流</h3>
+            <p>{{ leaving ? "正在结束旧任务，请关闭旧选择框。" : !ip ? "先连接无线设备。离线预览请用顶部「选择视频」。" : active ? "请先停止浏览器投屏。" : "在 Windows 重新选择文件或确认采集。关闭浏览器后继续投屏，请保留服务窗口。" }}</p>
+            <fieldset class="bgSources" :disabled="!ip || active || pending || switching || leaving">
+              <button @click="background('start', undefined, 'picture')"><ImageIcon />图片 / GIF</button>
+              <button @click="background('start')"><Film />视频</button>
+              <button @click="background('start', undefined, 'screen')"><Monitor />整个主屏幕</button>
+              <button @click="background('start', undefined, 'camera')"><Camera />摄像头</button>
+            </fieldset>
             <p v-if="job?.status && !leaving" role="status">{{ job.status }}</p>
           </div>
         </section>
@@ -676,7 +683,8 @@ onBeforeUnmount(() => {
 .cast .slider input {margin:0}
 .cast .background {border-top:1px solid var(--line);padding-top:18px;margin-top:18px}
 .cast .background p {color:var(--quiet)}
-.cast .background button {width:100%}
+.cast .bgSources {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;border:0;padding:0;margin:0;min-width:0}
+.cast .background button {width:100%;justify-content:center}
 .cast input {accent-color:var(--primary-fill)}
 .cast .screen p {max-width:240px;padding:0 10px}
 .cast .castRow .primary {flex:1;min-height:40px}

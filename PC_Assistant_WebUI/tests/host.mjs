@@ -76,6 +76,7 @@ test(
         403,
       );
       const cast = {op: "backgroundCast", action: "status"};
+      assert.equal((await post({...cast, action:"start", source:"unknown"})).status,400);
       assert.equal((await post(cast, "https://example.com")).status, 403);
       assert.equal((await (await post(cast)).json()).running, false);
       assert.equal((await post({...cast, action:"start", ip:"invalid"})).status, 400);
