@@ -233,6 +233,17 @@ typedef struct {
 } cast_t;
 static cast_t *cast;
 static SemaphoreHandle_t cast_lock;
+static _Atomic(SemaphoreHandle_t) cast_ready;
+static atomic_uint skipped;
+
+unsigned network_cast_skipped(void) { return skipped; }
+
+// Binary notification coalesces arrivals. Timeout keeps rotation and expiry responsive.
+void network_cast_wait(unsigned ms) {
+    SemaphoreHandle_t ready_sem = cast_ready;
+    if (ready_sem) xSemaphoreTake(ready_sem, pdMS_TO_TICKS(ms));
+    else vTaskDelay(pdMS_TO_TICKS(ms));
+}
 static int64_t cast_until;
 static bool fresh, decoding;
 static uint8_t cast_token[16];
@@ -349,11 +360,16 @@ static esp_err_t receive_cast(httpd_req_t *r) {
         xSemaphoreTake(cast_lock,portMAX_DELAY);
         if (stop) { cast_until=0; cast_fd=-1; fresh=false; }
         else if (!status) {
-            if (!hold) { cast->back^=1; fresh=true; }
+            if (!hold) {
+                if (fresh) ++skipped;
+                cast->back^=1;
+                fresh=true;
+            }
             if (!hold || cast_until>esp_timer_get_time()) cast_until=esp_timer_get_time()+3000000;
             else status=2;
         }
         xSemaphoreGive(cast_lock);
+        if (cast_ready && !status && !hold) xSemaphoreGive(cast_ready);
         esp_fill_random(cast_token,16);
         esp_fill_random(answer,12);
         memcpy(answer+12,cast_token,16);
@@ -730,6 +746,7 @@ void network_start(void) {
     output=heap_caps_malloc(2*CAPACITY,MALLOC_CAP_SPIRAM);
     reply_frame=heap_caps_malloc(CAPACITY+28,MALLOC_CAP_SPIRAM);
     inbox=xQueueCreate(3,512);
+    cast_ready=xSemaphoreCreateBinary();
     cast_lock=xSemaphoreCreateMutex();
     output_lock=xSemaphoreCreateMutex();
     commands = xQueueCreate(4,224);

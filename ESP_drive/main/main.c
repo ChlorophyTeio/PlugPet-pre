@@ -110,6 +110,7 @@
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_io.h"
+#include "esp_lcd_panel_commands.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_st7789.h"
 #include "esp_lcd_panel_vendor.h"
@@ -508,7 +509,10 @@ typedef struct {
 static esp_lcd_panel_handle_t s_lcd_panel;
 static SemaphoreHandle_t s_lcd_done_sem;
 static uint16_t *s_lcd_dma, *s_lcd_alt;
-static bool lcd_pending;
+static esp_lcd_panel_io_handle_t lcd_io;
+static unsigned lcd_pending;
+static atomic_bool lcd_streaming = true;
+static atomic_uint lcd_windows;
 static lv_area_t dirty_area;
 static atomic_uint lcd_frames, lcd_pixels, lcd_last_us, lcd_errors;
 static uint16_t *s_lcd_fb;          /* LVGL 输出缓冲（面板大端字节序） */
@@ -849,7 +853,8 @@ static esp_err_t display_init(void)
                                                  &io_cfg, &io),
                         TAG, "LCD panel io init failed");
 
-    s_lcd_done_sem = xSemaphoreCreateBinary();
+    lcd_io = io;
+    s_lcd_done_sem = xSemaphoreCreateCounting(2, 0);
     if (s_lcd_done_sem == NULL) {
         return ESP_ERR_NO_MEM;
     }
@@ -900,17 +905,24 @@ static esp_err_t display_init(void)
     return ESP_OK;
 }
 
-// Only one outstanding transfer. Never recycle its buffer on timeout.
-static bool lcd_wait(void)
+// SPI completes in FIFO order. Drain before recycling a DMA slot, even after errors.
+static bool lcd_drain(unsigned keep)
 {
-    if (!lcd_pending) return true;
-    if (xSemaphoreTake(s_lcd_done_sem, pdMS_TO_TICKS(300)) != pdTRUE) {
-        ESP_LOGW(TAG, "LCD transfer timeout");
-        ++lcd_errors;
-        return false;
+    while (lcd_pending > keep) {
+        if (xSemaphoreTake(s_lcd_done_sem, pdMS_TO_TICKS(300)) != pdTRUE) {
+            ESP_LOGW(TAG, "LCD transfer timeout");
+            ++lcd_errors;
+            return false;
+        }
+        --lcd_pending;
     }
-    lcd_pending = false;
     return true;
+}
+
+static esp_err_t lcd_axis(int cmd, int first, int end)
+{
+    const uint8_t range[] = { first >> 8, first & 255, (end-1) >> 8, (end-1) & 255 };
+    return esp_lcd_panel_io_tx_param(lcd_io, cmd, range, sizeof(range));
 }
 
 /* ================================ SD 卡 ================================ */
@@ -1262,23 +1274,36 @@ static bool lcd_present(const uint16_t *pixels, const lv_area_t *dirty)
     int width = rect.x1-rect.x0;
     int capacity = LCD_DMA_ROWS*n/width;
     uint16_t *buffer = s_lcd_dma;
-    if (!lcd_wait()) return false;
-    for (int y=rect.y0; y<rect.y1; y+=capacity) {
-        int rows = rect.y1-y < capacity ? rect.y1-y : capacity;
-        // Prepare the next strip while SPI reads the previous strip.
-        lcd_pack(buffer, pixels, n, rect, y, rows);
-        if (!lcd_wait()) return false;
-        esp_err_t err = esp_lcd_panel_draw_bitmap(s_lcd_panel, rect.x0, y, rect.x1, y+rows, buffer);
-        if (err != ESP_OK) {
-            ++lcd_errors;
-            ESP_LOGE(TAG, "LCD draw failed: %s", esp_err_to_name(err));
-            return false;
-        }
-        lcd_pending = true;
-        if (s_lcd_alt) buffer = buffer == s_lcd_dma ? s_lcd_alt : s_lcd_dma;
-        else if (!lcd_wait()) return false;
+    const bool stream = lcd_streaming && capacity < rect.y1-rect.y0;
+    if (!lcd_drain(0)) return false;
+    esp_err_t err = ESP_OK;
+    if (stream) {
+        err = lcd_axis(LCD_CMD_CASET, rect.x0+LCD_X_GAP, rect.x1+LCD_X_GAP);
+        if (err == ESP_OK) err = lcd_axis(LCD_CMD_RASET, rect.y0+LCD_Y_GAP, rect.y1+LCD_Y_GAP);
     }
-    if (!lcd_wait()) return false;
+    for (int y=rect.y0; err == ESP_OK && y<rect.y1; y+=capacity) {
+        int rows = rect.y1-y < capacity ? rect.y1-y : capacity;
+        if (!lcd_drain(s_lcd_alt ? 1 : 0)) return false;
+        lcd_pack(buffer, pixels, n, rect, y, rows);
+        if (stream) {
+            // ST7789 data transfer pause: resume at the next pixel after CS rises.
+            int cmd = y == rect.y0 ? LCD_CMD_RAMWR : -1;
+            err = esp_lcd_panel_io_tx_color(lcd_io, cmd, buffer, rows*width*sizeof(*buffer));
+        } else {
+            if (!lcd_drain(0)) return false;
+            err = esp_lcd_panel_draw_bitmap(s_lcd_panel, rect.x0, y, rect.x1, y+rows, buffer);
+        }
+        if (err == ESP_OK) ++lcd_pending;
+        if (s_lcd_alt) buffer = buffer == s_lcd_dma ? s_lcd_alt : s_lcd_dma;
+    }
+    if (!lcd_drain(0)) return false;
+    if (err != ESP_OK) {
+        ++lcd_errors;
+        if (stream) lcd_streaming = false;
+        ESP_LOGE(TAG, "LCD draw failed: %s", esp_err_to_name(err));
+        return false;
+    }
+    lcd_windows = stream ? 1 : (rect.y1-rect.y0+capacity-1)/capacity;
     displayed_angle = angle;
     displayed_mirror = mirror;
     lcd_last_us = (unsigned)(esp_timer_get_time()-start);
@@ -5731,7 +5756,7 @@ static void render_task(void *arg)
         if (network_cast(display_pixels, s_lcd_fb)) {
             casting=true;
             render_alive=true;
-            vTaskDelay(1);
+            network_cast_wait(10);
             continue;
         }
         if (!casting && (displayed_angle != network_rotation() || displayed_mirror != network_mirror())) display_pixels(s_lcd_fb);
@@ -5780,7 +5805,7 @@ static void render_task(void *arg)
                 system_reload();
             }
             ui_refresh();
-            vTaskDelay(pdMS_TO_TICKS(20));
+            network_cast_wait(20);
             continue;
         }
 
@@ -5799,7 +5824,7 @@ static void render_task(void *arg)
             ml_tick();
             anim_load_pump(ANIM_JOB_PUMP_IDLE_MS);
             ui_refresh();
-            vTaskDelay(pdMS_TO_TICKS(20));
+            network_cast_wait(20);
         }
     }
 }
@@ -6056,7 +6081,7 @@ static void print_help(void)
     network_printf("   back=b -> reply \"sa:<idx> over\" after times\n");
     network_printf("pl:anim,<n> | pl:img,<n> | pl:ui,<n>       preload resource\n");
     network_printf("ul:anim,<n> | ul:img,<n> | ul:ui,<n> | ul:all   unload (incl. ml)\n");
-    network_printf("cn:lcd -> display stats | cn:ram -> bk:ram,<pct> | cn:esp -> bk:esp | cn:touch -> touch readings\n");
+    network_printf("cn:lcd[,safe|fast] -> display stats | cn:ram -> bk:ram,<pct> | cn:esp -> bk:esp | cn:touch -> touch readings\n");
     puts("sd:info | sd:bench | sd:bench,deep");
     network_printf("cfg:read,<offset> | cfg:begin,<size>,<crc32> | cfg:data,<offset>,<hex> | cfg:end (TF text)\n");
     network_printf("su:<idx>[,<lv>] show UI (lv 0=below anim / 1=above)\n");
@@ -6315,10 +6340,12 @@ static void handle_line(char *line)
             }
             return;
         }
-        if (ascii_ieq(arg, "lcd")) {
-            network_printf("lcd:ms=%lu,frames=%u,pixels=%u,flush_us=%u,errors=%u,dma=%d\n",
+        if (ascii_ieq(arg, "lcd") || ascii_ieq(arg, "lcd,safe") || ascii_ieq(arg, "lcd,fast")) {
+            if (arg[3]) lcd_streaming = ascii_ieq(arg, "lcd,fast");
+            network_printf("lcd:ms=%lu,frames=%u,pixels=%u,flush_us=%u,errors=%u,dma=%d,mode=%s,windows=%u,skipped=%u\n",
                 (unsigned long)esp_log_timestamp(), (unsigned)lcd_frames, (unsigned)lcd_pixels,
-                (unsigned)lcd_last_us, (unsigned)lcd_errors, s_lcd_alt ? 2 : 1);
+                (unsigned)lcd_last_us, (unsigned)lcd_errors, s_lcd_alt ? 2 : 1,
+                lcd_streaming ? "fast" : "safe", (unsigned)lcd_windows, network_cast_skipped());
             return;
         }
         if (ascii_ieq(arg, "ram")) {

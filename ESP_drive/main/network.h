@@ -12,6 +12,8 @@ int network_printf(const char *fmt, ...) __attribute__((format(printf,1,2)));
 void network_files(size_t (*process)(char *,size_t,char *,size_t));
 
 #include <stdint.h>
+void network_cast_wait(unsigned ms);
+unsigned network_cast_skipped(void);
 bool network_cast(void (*draw)(const uint16_t *), const uint16_t *desktop);
 
 int network_rotation(void);
