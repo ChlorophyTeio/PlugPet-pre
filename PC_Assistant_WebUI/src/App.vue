@@ -70,7 +70,7 @@ import { Search, GripVertical, AlertCircle } from "lucide-vue-next";
 import JSZip from "jszip";
 import Workspace from "./Workspace.vue";
 import PluginManager from "./Monitor.vue";
-import { bridge, localHost, wirelessPort, sharedPort, type Port } from "./bridge";
+import { bridge, localHost, wirelessPort, sharedPort, preferredPort, type Port } from "./bridge";
 import { assetPaths, convert, pack, toPreview, type Assets } from "./assets";
 import {
   bindings,
@@ -1366,6 +1366,7 @@ const connected = ref(false),
 let port: any, reader: any;
 const ports = ref<Port[]>([]),
   selectedPort = ref(""),
+  verifiedPort = ref(localStorage.getItem("plugpet.serial.verified") || ""),
   shared = ref(""),
   bridgeStatus = ref(""),
   identified = ref(false);
@@ -1373,8 +1374,7 @@ async function scan() {
   try {
     const data = await bridge<{ ports: Port[] }>("ports");
     ports.value = data.ports;
-    selectedPort.value =
-      (data.ports.find((p) => p.shared) || data.ports[0])?.name || "";
+    selectedPort.value = preferredPort(data.ports, verifiedPort.value);
     bridgeStatus.value = data.ports.length ? "" : "没有检测到串口";
   } catch (e) {
     ports.value = [];
@@ -1532,7 +1532,13 @@ function log(s: string) {
   )
     return;
   if (!s.startsWith("→ ")) {
-    if (s.endsWith("bk:esp")) identified.value = true;
+    if (s.endsWith("bk:esp")) {
+      identified.value = true;
+      if (/^COM\d+$/.test(shared.value) && verifiedPort.value !== shared.value) {
+        verifiedPort.value = shared.value;
+        localStorage.setItem("plugpet.serial.verified", shared.value);
+      }
+    }
     if (syncing.value && s.includes("RTC set: " + expectedTime)) timeAck = true;
     if (syncing.value && s.includes("RTC clock enabled")) refreshAck = true;
     if (s.startsWith("ESP-ROM:esp32s3")) {
@@ -1600,10 +1606,10 @@ async function connect(com = "", ip = "") {
         /\r?\n/,
       );
       tail = parts.pop()!.slice(-4096);
-      parts.forEach(log);
+      parts.forEach(line => log(line.replace(/\r+$/, "")));
     }
   } catch (err) {
-    toast(ip && err instanceof TypeError ? "无法连接设备，请检查 IP、局域网访问权限和固件版本" : err);
+    toast(err);
   } finally {
     busy.value = true;
     connected.value = false;
@@ -2371,7 +2377,7 @@ async function connect(com = "", ip = "") {
       </div>
     </div>
     <Cast v-if="panel === '无线投屏'" :ip="shared.startsWith('Wi-Fi ') ? shared.slice(6) : ''" @network="navigate('网络与系统'); nextTick(() => network?.jump('connect'))" />
-    <Network :wireless="shared.startsWith('Wi-Fi ')" :busy="busy" @wireless="connect('', $event)" @disconnect="connect()" ref="network" v-show="panel === '网络与系统'" :visible="panel === '网络与系统'"
+    <Network :port-name="shared" :wireless="shared.startsWith('Wi-Fi ')" :busy="busy" @wireless="connect('', $event)" @disconnect="connect()" ref="network" v-show="panel === '网络与系统'" :visible="panel === '网络与系统'"
       :connected="connected" :send="send" @connect="requestConnection" />
     <div v-if="panel === '设备串口'" class="modal toolPage serialPage">
       <div class="portCard">
@@ -2384,7 +2390,7 @@ async function connect(com = "", ip = "") {
               v-model="selectedPort"
             >
               <option v-for="p in ports" :value="p.name">
-                {{ p.name }}{{ p.shared ? " · 已共享" : "" }}
+                {{ p.name }}{{ p.name === verifiedPort ? " · 上次连接" : "" }}{{ p.shared ? " · 已共享" : "" }}
               </option>
             </select>
             <button @click="scan" :disabled="busy">刷新</button>

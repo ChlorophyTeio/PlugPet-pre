@@ -44,3 +44,13 @@ test("bridge queues writes, preserves UTF-8 fragments and releases a single leas
     ["open", "cn:esp", "sa:list", "close"],
   );
 });
+
+test("prefer the last verified desktop pet over shared system ports", async () => {
+  const { preferredPort } = await import("../src/bridge.ts");
+  const ports = [{name:"COM1",shared:true},{name:"COM3",shared:true},{name:"COM7",shared:false}];
+  assert.equal(preferredPort(ports,"COM7"),"COM7");
+  assert.equal(preferredPort(ports,"COM8"),"COM3");
+  assert.equal(preferredPort(ports,"COM1"),"COM1");
+  assert.equal(preferredPort(ports.slice(0,1),""),"COM1");
+  assert.equal(preferredPort([],"COM3"),"");
+});

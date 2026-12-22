@@ -15,6 +15,11 @@ export async function bridge<T>(op: string, args: object = {}): Promise<T> {
   return data;
 }
 export type Port = { name: string; shared: boolean };
+export function preferredPort(ports: Port[], verified: string) {
+  return (ports.find(p => p.name === verified) ||
+    ports.find(p => p.shared && p.name !== "COM1") ||
+    ports.find(p => p.name !== "COM1") || ports[0])?.name || "";
+}
 export async function sharedPort(name: string) {
   const { lease } = await bridge<{ lease: string }>("open", { port: name });
   return streamPort(

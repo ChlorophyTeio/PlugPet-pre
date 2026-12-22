@@ -6,6 +6,7 @@ import { bridge, localHost } from "./bridge";
 import { ref, computed, watch, onUnmounted } from "vue";
 import { Wifi, Monitor, ArrowUp, Clock3, UploadCloud, RefreshCw, Usb } from "lucide-vue-next";
 const props = defineProps<{
+  portName: string;
   wireless: boolean;
   busy: boolean;
   visible: boolean;
@@ -201,6 +202,9 @@ watch(
   () => {
     clearInterval(timer);
     if (!props.connected) {
+      clearTimeout(timeout);
+      scanning.value=false;
+      aps.value=[];
       finishRotation();
       finishLevel();
       state.value = [];
@@ -219,15 +223,20 @@ onUnmounted(() => {
   clearTimeout(timeout);
   clearInterval(timer);
 });
-function scan() {
+async function scan() {
   scanning.value = true;
   aps.value = [];
   message.value = "正在扫描附近的 2.4 GHz 网络…";
   timeout = window.setTimeout(() => {
     scanning.value = false;
-    message.value = "扫描超时，请检查固件版本";
+    message.value = "扫描超时，请检查 " + (props.portName || "USB") + " 是否连接到桌宠";
   }, 15000);
-  void send("scan");
+  try { await props.send("net:scan"); }
+  catch (e) {
+    clearTimeout(timeout);
+    scanning.value=false;
+    message.value=String(e);
+  }
 }
 function join() {
   const n = encoder.encode(ssid.value),
@@ -504,7 +513,7 @@ async function flashUsb() {
           </button>
         </h3>
         <div v-if="connected" class="netRow">
-          <strong>{{ wireless ? "无线 · " + ip : "USB 已连接" }}</strong>
+          <strong>{{ wireless ? "无线 · " + ip : (portName || "USB") + " 已连接" }}</strong>
           <span>{{
             wireless
               ? "工作区和终端已切换至 Wi-Fi"
@@ -575,17 +584,17 @@ async function flashUsb() {
           <h3>
             <Wifi />Wi-Fi
             <button
-              :disabled="!connected || wireless || scanning"
+              :disabled="!connected || busy || uploading || scanning"
               @click="scan"
             >
-              <RefreshCw />扫描
+              <RefreshCw />{{ scanning ? "扫描中…" : "扫描" }}
             </button>
           </h3>
           <p v-if="wireless">更换网络或重新配对请使用 USB。</p>
-          <fieldset :disabled="!connected || wireless || uploading">
+          <p v-if="!connected">请先连接桌宠，再由 ESP32 扫描附近的 Wi-Fi。</p>
             <div class="list">
               <button
-                v-for="ap in aps"
+                v-for="ap in aps" :disabled="wireless || uploading"
                 :key="ap.name"
                 @click="
                   ssid = ap.name;
@@ -597,6 +606,7 @@ async function flashUsb() {
                 >
               </button>
             </div>
+          <fieldset :disabled="!connected || wireless || uploading">
             <label
               >网络名称<input v-model="ssid" placeholder="扫描选择或手动输入"
             /></label>
