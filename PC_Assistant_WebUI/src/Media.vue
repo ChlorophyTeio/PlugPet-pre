@@ -7,15 +7,18 @@ import {
   watch,
   onUnmounted,
 } from "vue";
+import { channel } from "./bridge";
+import { storage, writeCardResource } from "./files";
 import JSZip from "jszip";
 import { Download, Play, Pause, FolderOpen } from "lucide-vue-next";
 import { espimg, planMedia, decodeEspimg } from "./media";
 const props = defineProps<{
+  wifiIp: string;
   base: string;
   active: boolean;
   download: (blob: Blob, name: string) => void;
 }>();
-const emit = defineEmits<{ add: [string] }>();
+const emit = defineEmits<{ add: [string, boolean]; transfer: [boolean] }>();
 const canvas = ref<HTMLCanvasElement>(),
   picker = ref<HTMLInputElement>(),
   fontPicker = ref<HTMLInputElement>();
@@ -118,7 +121,7 @@ watchEffect(() => {
   if (canvas.value) draw(canvas.value, index.value);
 });
 function drag(e: PointerEvent) {
-  if (e.button !== 0) return;
+  if (busy.value || e.button !== 0) return;
   const c = canvas.value!,
     r = c.getBoundingClientRect(),
     ox = x.value,
@@ -233,7 +236,14 @@ async function load() {
     busy.value = false;
   }
 }
-async function save() {
+type Picker = (options: {mode:"readwrite"}) => Promise<FileSystemDirectoryHandle>;
+const writing = shallowRef<AbortController>();
+onUnmounted(() => writing.value?.abort());
+const pickerWindow = window as Window & {showDirectoryPicker?:Picker};
+async function save(target: "zip" | "card" | "wifi") {
+  if (busy.value) return;
+  const direct = target !== "zip";
+  emit("transfer", true);
   busy.value = true;
   playing.value = false;
   try {
@@ -252,34 +262,77 @@ async function save() {
       !(isText.value ? size.value > 0 : scale.value > 0)
     )
       throw Error("请检查位置、缩放或字号");
-    const zip = new JSZip(),
-      c = document.createElement("canvas");
+    const ip = props.wifiIp;
+    const controller = new AbortController();
+    if (direct && !base) throw Error("请先读取配置或打开 config.txt");
+    let root: FileSystemDirectoryHandle | undefined;
+    let api: ReturnType<typeof storage> | undefined;
+    if (target === "card") {
+      if (!pickerWindow.showDirectoryPicker) throw Error("请使用本机 Edge / Chrome，或导出增量包");
+      root = await pickerWindow.showDirectoryPicker({mode:"readwrite"});
+      if (!confirm("将素材写入所选目录「" + root.name + "」。请确认已选 TF 卡根目录，不会修改 config.txt。")) {
+        status.value="已取消"; return;
+      }
+    }
+    if (target === "wifi") {
+      if (!ip) throw Error("请在网络与系统中连接 Wi-Fi 设备");
+      if (!confirm("通过 Wi-Fi 将 " + count.value + " 个素材文件写到 " + ip + " 的 TF 卡？不会修改 config.txt。")) {
+        status.value="已取消"; return;
+      }
+      api = storage(await channel(ip,"files"),controller.signal);
+    }
+    const zip = new JSZip(), c = document.createElement("canvas");
+    if (direct) writing.value = controller;
+    let changed = 0;
     for (let i = 0; i < count.value; i++) {
       const rgba = draw(c, i).getImageData(0, 0, w.value, h.value).data;
-      zip.file(plan.path(i), espimg(w.value, h.value, rgba));
+      controller.signal.throwIfAborted();
+      const path = plan.path(i), data = espimg(w.value,h.value,rgba);
+      if (direct) {
+        if (base !== props.base || (api && ip !== props.wifiIp)) throw Error("连接或配置发生变化，已停止");
+        const progress = (n:number) => {
+          status.value = (api ? "Wi-Fi" : "电脑") + " 写卡 · " + (i+1) + " / " + count.value +
+            " · " + Math.floor(100*(i+n)/count.value) + "%";
+        };
+        progress(0);
+        const updated = api ? await api.upload(path,new Blob([data]),progress,()=>{
+          throw Error("存在不同内容的同名素材，请更名 · " + path);
+        }) : await writeCardResource(root!,path,data);
+        if (updated) changed++;
+        continue;
+      }
+      zip.file(path,data);
       if (i % 12 === 0) {
         status.value = "转换 " + (i + 1) + " / " + count.value;
         await new Promise((r) => setTimeout(r, 0));
       }
     }
-    zip.file(
-      base ? "config.txt" : "append-config.txt",
-      plan.config || plan.section,
-    );
+    if (direct) {
+      controller.signal.throwIfAborted();
+      if (base !== props.base) throw Error("工作区配置已改变，请重新核对索引");
+      emit("add",plan.config,true);
+      status.value = "已写入 " + changed + " 个文件，跳过 " + (count.value-changed) +
+        " 个相同文件。" + (root ? "请安全弹出 TF 卡并装回设备。" : "") + "再点击「写入配置」生效。";
+      return;
+    }
+    if (!base) zip.file("append-config.txt",plan.section);
     const blob = await zip.generateAsync({ type: "blob" });
     if (base !== props.base) throw Error("工作区配置发生变化，请重新导出");
     props.download(blob, name.value + ".zip");
-    if (base) emit("add", plan.config);
+    if (base) emit("add", plan.config,false);
     status.value = base
       ? "已加入工作区（" +
         (anim.value ? "sa:" : "img:") +
         plan.id +
-        "）。请把本次增量包解压到卡根目录，保留已有资源。"
+        "）。请把本次增量包解压到卡根目录，再通过 UART 或 Wi-Fi 写入配置。"
       : "未加载配置。请复制素材并将 append-config.txt 内容追加至空闲编号，避免覆盖原配置。";
   } catch (e) {
-    status.value = String(e);
+    status.value = e instanceof DOMException && e.name === "AbortError" ? "已取消，保留已写入的文件，未添加配置索引。" :
+      String(e) + (direct ? "。未添加索引，已写入的文件保留，可重试。" : "");
   } finally {
     busy.value = false;
+    writing.value = undefined;
+    emit("transfer",false);
   }
 }
 </script>
@@ -371,14 +424,18 @@ async function save() {
         ><button @click="center">居中</button>
       </div>
       <div class="line">
-        <input v-model="name" aria-label="资源名称" maxlength="24" /><button
-          class="primary"
-          :disabled="!ready"
-          @click="save"
-        >
+        <input v-model="name" aria-label="资源名称" maxlength="24" />
+      </div>
+      <div class="line">
+        <button :disabled="!ready || !base" @click="save('card')">电脑写卡</button>
+        <button class="primary" :disabled="!ready || !base || !wifiIp" @click="save('wifi')">Wi-Fi 写卡</button>
+        <button :disabled="!ready" @click="save('zip')">
           <Download />导出增量包
         </button>
       </div>
+      <small>{{ !base ? "直接写卡前，请读取配置或打开 config.txt。" :
+        wifiIp ? "目标设备 " + wifiIp + " · 素材校验后再写入配置" :
+        "电脑写卡请选择 TF 卡根目录。无线写卡请先在「网络与系统」连接设备。" }}</small>
       <small :class="{ warn: bytes > 8 * 1024 * 1024 }"
         >像素数据 {{ (bytes / 1048576).toFixed(2) }} MiB ·
         {{
@@ -388,8 +445,10 @@ async function save() {
         }}</small
       >
     </section>
-    <div class="note">{{ status }}</div>
   </fieldset>
+  <div class="note" role="status">{{ status }}
+    <button v-if="writing" @click="writing.abort()">停止写卡</button>
+  </div>
 </template>
 <style scoped>
 fieldset {
@@ -441,10 +500,10 @@ input[type="color"] {
   height: 34px;
 }
 .note {
-  grid-column: 1/-1;
+  margin-top: 10px;
   padding: 11px;
-  background: #e4f5fb;
-  color: #075d79;
+  background: var(--wash);
+  color: var(--accent);
   border-radius: 8px;
 }
 small {

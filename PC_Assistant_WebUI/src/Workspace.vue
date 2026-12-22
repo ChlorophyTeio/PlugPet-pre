@@ -13,9 +13,10 @@ function percent(v: number | null) {
 const tuning = ref(false),
   pairs = ref(defaults()),
   thresholdError = ref("");
-function addResource(raw: string) {
+function addResource(raw: string, written: boolean) {
   text.value = raw;
-  inspection.value = "新资源需解压到 TF 卡";
+  inspection.value = written ? "素材已校验 · 配置待写入" : "新资源需解压到 TF 卡";
+  status.value = written ? "已添加素材索引。点击「写入配置」将索引、触摸事件和阈值一起发送到设备。" : "请先解压素材，再写入配置。";
   persist();
 }
 import {
@@ -44,6 +45,7 @@ import {
   writeDevice,
 } from "./workspace";
 const props = defineProps<{
+  wifiIp: string;
   live?: ReturnType<typeof sample>;
   connected: boolean;
   visible: boolean;
@@ -62,6 +64,12 @@ const text = ref(""),
   source = ref("未加载");
 let original = "";
 const pending = ref(false);
+const link = computed(() => props.wifiIp ? "Wi-Fi · " + props.wifiIp : "UART");
+const writingMedia = ref(false);
+function mediaTransfer(active: boolean) {
+  writingMedia.value = active;
+  emit("transfer", active);
+}
 const noReply = ref(false);
 watchEffect((cleanup) => {
   noReply.value = false;
@@ -138,7 +146,7 @@ function editThresholds() {
   try {
     text.value = thresholds(text.value).update(pairs.value);
     thresholdError.value = "";
-    status.value = "阈值已更新到工作区。点击「写入设备」保存到 TF 卡并重载。";
+    status.value = "阈值已更新到工作区。点击「写入配置」保存到 TF 卡并重载。";
     persist();
   } catch (e) {
     thresholdError.value = String(e);
@@ -246,7 +254,7 @@ function store(list: string[]) {
   try {
     text.value = cfg.value.update(event.value.key, list);
     reset();
-    status.value = "事件已更新至工作区，尚未写入设备。";
+    status.value = "事件已更新至工作区，尚未写入配置。";
     persist();
   } catch (err) {
     status.value = String(err);
@@ -300,7 +308,7 @@ function download(raw: string, name = "config.txt") {
   props.download(new Blob([raw], { type: "text/plain" }), name);
 }
 async function transfer(write: boolean) {
-  if (pending.value) return;
+  if (pending.value || writingMedia.value) return;
   pending.value = true;
   emit("transfer", true);
   try {
@@ -325,7 +333,7 @@ async function transfer(write: boolean) {
     }
     if (
       !confirm(
-        "将下载旧配置备份并替换 TF 卡 config.txt，设备将重新加载。继续吗？",
+        "将通过 " + link.value + " 写入 config.txt（含触摸阈值、事件和资源索引），不传素材。将下载旧配置备份并重载，继续吗？",
       )
     ) {
       status.value = "已取消";
@@ -338,6 +346,7 @@ async function transfer(write: boolean) {
       (n) => (status.value = "发送配置 " + n + "%"),
     );
     original = text.value;
+    if (inspection.value === "素材已校验 · 配置待写入") inspection.value = "素材与配置已写入";
     status.value = "设备已确认写入并重载。可用设备测试检查事件。";
     persist();
   } catch (err) {
@@ -350,7 +359,7 @@ async function transfer(write: boolean) {
 </script>
 <template>
   <fieldset :disabled="pending" class="work">
-    <div class="rail">
+    <div class="rail" :inert="writingMedia">
       <div class="sections">
         <button
           :class="{ chosen: !media && !tuning }"
@@ -402,20 +411,20 @@ async function transfer(write: boolean) {
       </div>
     </div>
     <div class="desk">
-      <div class="bar">
-        <div class="device"><i :class="{online:connected}" />{{connected ? "设备已连接" : "设备未连接"}}</div><span class="grow" />
+      <div class="bar" :inert="writingMedia">
+        <div class="device"><i :class="{online:connected}" />{{connected ? link + " 已连接" : "设备未连接"}}</div><span class="grow" />
         <button @click="emit('connect')">
           <Usb />{{ connected ? "断开" : "连接设备" }}
         </button>
         <button :disabled="!connected" @click="transfer(false)">
-          <ArrowDownToLine />读取设备
+          <ArrowDownToLine />读取配置
         </button>
         <button
           class="primary"
           :disabled="!connected || !text || !!cmd || !!thresholdError"
           @click="transfer(true)"
         >
-          <Upload />写入设备
+          <Upload />写入配置
         </button>
       </div>
       <div class="summaryLine">
@@ -427,13 +436,16 @@ async function transfer(write: boolean) {
         ><span v-if="inspection">{{ inspection }}</span>
       </div>
       <div class="bodyPane">
+        <div v-show="media">
         <Media
-          v-show="media"
           :active="media && visible"
           :base="text"
+          :wifi-ip="connected ? wifiIp : ''"
+          @transfer="mediaTransfer"
           :download="props.download"
           @add="addResource"
         />
+        </div>
         <div v-if="tuning">
           <p>
             按下阈值越低越灵敏。松开值必须低于按下值。默认按下 15%，松开 5%。

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { storage, validResource } from "../src/files.ts";
+import { storage, validResource, writeCardResource } from "../src/files.ts";
 import { crc } from "../src/workspace.ts";
 
 test("resource sync protects config and excludes traversal and non-resource paths", () => {
@@ -109,4 +109,30 @@ test("wrong write acknowledgement and interrupted transfer never commit a next b
   );
   controller.abort();
   await assert.rejects(api.list(""), { name: "AbortError" });
+});
+
+test("computer card writer verifies nested media, skips matches and protects config", async () => {
+  let data = new Uint8Array(), writes=0;
+  const folders=[];
+  const root = {
+    async getDirectoryHandle(dir) {folders.push(dir);return this;},
+    async getFileHandle(name) {
+      assert.equal(name,"demo_0.espimg");
+      return {
+        getFile:async()=>new Blob([data]),
+        createWritable:async()=>({
+          write:async bytes=>{data=bytes.slice();writes++;},
+          close:async()=>{}
+        })
+      };
+    }
+  };
+  const path="anim/demo/demo_0.espimg", frame=new Uint8Array([1,2,3]);
+  await assert.rejects(writeCardResource(root,"config.txt",frame),/无效/);
+  assert.equal(await writeCardResource(root,path,frame),true);
+  assert.deepEqual(folders,["anim","demo"]);
+  assert.equal(await writeCardResource(root,path,frame),false);
+  await assert.rejects(writeCardResource(root,path,new Uint8Array([3,2,1])),/同名/);
+  assert.equal(writes,1);
+  assert.deepEqual(data,frame);
 });

@@ -115,3 +115,32 @@ export function storage(call: Call, signal: AbortSignal) {
   }
   return { list, upload, download };
 }
+
+// Direct card writes use the same resource allowlist as the Wi-Fi file API.
+export async function writeCardResource(root: FileSystemDirectoryHandle, path: string,
+  data: Uint8Array<ArrayBuffer>) {
+  if (!validResource(path) || !data.length || data.length > limit)
+    throw Error("素材路径或大小无效 · " + path);
+  const parts = path.split("/");
+  const name = parts.pop()!;
+  let dir = root;
+  for (const part of parts) dir = await dir.getDirectoryHandle(part, {create:true});
+  const handle = await dir.getFileHandle(name, {create:true});
+  const old = await handle.getFile();
+  const sum = crc(data);
+  async function matches(file: File) {
+    return file.size === data.length && crc(new Uint8Array(await file.arrayBuffer())) === sum;
+  }
+  if (await matches(old)) return false;
+  if (old.size) throw Error("存在不同内容的同名素材，请更名 · " + path);
+  const stream = await handle.createWritable();
+  try {
+    await stream.write(data);
+    await stream.close();
+  } catch (e) {
+    await stream.abort().catch(() => {});
+    throw e;
+  }
+  if (!await matches(await handle.getFile())) throw Error("写卡后校验失败 · " + path);
+  return true;
+}

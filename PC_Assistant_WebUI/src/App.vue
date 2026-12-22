@@ -2344,6 +2344,7 @@ async function connect(com = "", ip = "") {
       aria-label="设备工作区"
     >
       <Workspace
+        :wifi-ip="shared.startsWith('Wi-Fi ') ? shared.slice(6) : ''"
         :visible="panel === '工作区'"
         :live="touchSample"
         :connected="connected"
