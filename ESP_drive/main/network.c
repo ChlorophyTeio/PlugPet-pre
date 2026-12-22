@@ -28,6 +28,8 @@ typedef struct {
 } settings_t;
 static settings_t cfg = {.zone = 480};
 static nvs_handle_t store;
+static atomic_int brightness = 100;
+int network_brightness(void) { return brightness; }
 static int rotation, mirror_override = 4, mirror_default;
 void network_default_mirror(int mask) { __atomic_store_n(&mirror_default,mask,__ATOMIC_RELAXED); }
 static int mirror_setting(void) { return __atomic_load_n(&mirror_override,__ATOMIC_RELAXED); }
@@ -294,7 +296,7 @@ bool network_cast(void (*draw)(const uint16_t *), const uint16_t *desktop) {
         fresh=false;
     }
     static int last_angle;
-    int angle = network_rotation() + network_mirror();
+    int angle = network_rotation() + network_mirror() + 360 * network_brightness();
     if (active && (fresh || angle != last_angle)) {
         last_angle = angle;
         int front=1-cast->back;
@@ -453,7 +455,7 @@ static esp_err_t rpc(httpd_req_t *r) {
         char *line=payload;
         if (strlen(line)!=size-28 || strpbrk(line,"\r\n") ||
             (!strncmp(line,"net:",4) && strcmp(line,"net:status") && strcmp(line,"net:scan") &&
-             strncmp(line,"net:clock,",10) && strncmp(line,"net:rotate,",11) && strncmp(line,"net:mirror,",11))) {
+             strncmp(line,"net:clock,",10) && strncmp(line,"net:rotate,",11) && strncmp(line,"net:mirror,",11) && strncmp(line,"net:brightness,",15))) {
             result=httpd_resp_send_err(r,HTTPD_400_BAD_REQUEST,"USB only");
             goto done;
         }
@@ -554,10 +556,10 @@ static void status(void) {
     }
     const char *s = online ? (char *)ap.ssid : cfg.profiles[current].name;
     hex((const uint8_t*)s, strnlen(s,32), name);
-    network_printf("net:state,%s,%s," IPSTR ",%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d\n",
+    network_printf("net:state,%s,%s," IPSTR ",%d,%d,%d,%d,%d,%d,%s,%s,%d,%d,%d,%d\n",
         cfg.disabled ? "off" : online ? "online" : *s ? "retry" : "idle",
         name, IP2STR(&ip.ip), ap.rssi, reason, cfg.zone, !cfg.manual, synced, paired(),
-        esp_app_get_description()->version, esp_ota_get_running_partition()->label, network_rotation(), network_mirror(), mirror_setting());
+        esp_app_get_description()->version, esp_ota_get_running_partition()->label, network_rotation(), network_mirror(), mirror_setting(), network_brightness());
 }
 static void reset_link(void) {
     online = false;
@@ -613,6 +615,18 @@ static void command(char *s) {
         cfg.disabled = false;
         save();
         reset_link();
+    } else if (!strncmp(s,"brightness,",11)) {
+        const char *arg = s+11;
+        if (strlen(arg)>3 || arg[strspn(arg,"0123456789")]) goto bad;
+        int level = atoi(arg);
+        if (level<30 || level>200) goto bad;
+        if (level != brightness) {
+            if (nvs_set_u8(store,"brightness",level) || nvs_commit(store)) {
+                network_printf("net:error,brightness\n");
+                return;
+            }
+            brightness = level;
+        }
     } else if (!strncmp(s,"mirror,",7)) {
         const char *modes[] = {"none","x","y","xy","auto"};
         int mode = 0;
@@ -726,6 +740,8 @@ void network_start(void) {
     key_lock = xSemaphoreCreateMutex();
     if (!key_lock || nvs_flash_init() || nvs_open("plugnet",NVS_READWRITE,&store)) goto failed;
     uint8_t mode;
+    uint8_t level;
+    if (nvs_get_u8(store,"brightness",&level)==ESP_OK && level>=30 && level<=200) brightness=level;
     if (nvs_get_u8(store,"mirror",&mode)==ESP_OK && mode<=4)
         __atomic_store_n(&mirror_override,mode,__ATOMIC_RELAXED);
     uint8_t turns;

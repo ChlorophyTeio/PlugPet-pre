@@ -71,6 +71,26 @@ async function send(s: string) {
     message.value = String(e);
   }
 }
+const brightness = computed(() => Number(state.value[15]));
+const draftLevel = ref<number>();
+const savingLevel = ref(false);
+const levelError = ref("");
+let levelTimer = 0;
+function finishLevel(error = "") {
+  clearTimeout(levelTimer);
+  savingLevel.value = false;
+  draftLevel.value = undefined;
+  levelError.value = error;
+}
+function setLevel(level: number) {
+  if (level === brightness.value) return finishLevel();
+  draftLevel.value = level;
+  savingLevel.value = true;
+  levelError.value = "";
+  levelTimer = window.setTimeout(() => finishLevel("未收到亮度确认，请重试"),6500);
+  void send("brightness," + level);
+}
+onUnmounted(() => clearTimeout(levelTimer));
 const mirror = computed(() => Number(state.value[13]));
 const mirrorMode = computed(() => Number(state.value[14]));
 const mirrorChoices = ["none","x","y","xy","auto"];
@@ -100,6 +120,7 @@ function rotate(angle: number) {
 onUnmounted(() => clearTimeout(rotationTimer));
 function receive(s: string) {
   if (s === "net:error,rotation" || s === "net:error,mirror") finishRotation("设备保存失败，请重试");
+  if (s === "net:error,brightness") finishLevel("设备保存亮度失败");
   const v = s.split(",");
   if (v[0] === "net:state") {
     if (!state.value.length) {
@@ -107,6 +128,7 @@ function receive(s: string) {
       auto.value = v[7] === "1";
     }
     state.value = v;
+    if (savingLevel.value && draftLevel.value === brightness.value) finishLevel();
     if (rotating.value !== undefined && (rotation.value === rotating.value || 1000 + mirrorMode.value === rotating.value)) finishRotation();
     if (v[1] === "online") {
       if (message.value === "正在连接，请稍候") message.value = "已连接";
@@ -179,6 +201,7 @@ watch(
     clearInterval(timer);
     if (!props.connected) {
       finishRotation();
+      finishLevel();
       state.value = [];
       pending.value = "";
       password.value = "";
@@ -591,7 +614,18 @@ async function flashUsb() {
         </section>
         <div>
           <section data-section="display">
-            <h3><Monitor />显示屏方向</h3>
+            <h3><Monitor />显示屏</h3>
+            <fieldset class="brightness" :disabled="!connected || busy || uploading || flashing || savingLevel || !Number.isFinite(brightness)">
+              <label for="lcd-level">画面亮度 · {{ draftLevel ?? (brightness || 100) }}%</label>
+              <button :disabled="brightness === 100" @click="setLevel(100)">恢复默认</button>
+              <input id="lcd-level" type="range" min="30" max="200" step="5"
+                :value="draftLevel ?? (brightness || 100)"
+                @input="draftLevel = ($event.target as HTMLInputElement).valueAsNumber"
+                @change="setLevel(($event.target as HTMLInputElement).valueAsNumber)" />
+            </fieldset>
+            <p role="status">{{ levelError || (savingLevel ? "正在保存亮度…" :
+              connected && state.length && !brightness ? "请升级固件以启用亮度调节" :
+              "100% 为原图，调高可提亮暗部，保留纯黑。松开后自动保存。") }}</p>
             <div class="angles" role="group" aria-label="顺时针旋转">
               <button v-for="angle in angles" :key="angle"
                 :aria-pressed="rotation === angle"
@@ -729,6 +763,9 @@ async function flashUsb() {
 [data-section] {scroll-margin-top:70px}
 
 .angles {display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px}
+.brightness {display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px;border:0;padding:0;margin:0;min-width:0}
+.brightness input {grid-column:1/-1;width:100%;padding:0;accent-color:var(--accent)}
+.brightness + p {margin-bottom:16px}
 .angles.mirrors {margin-top:10px; grid-template-columns:repeat(3,minmax(0,1fr))}
 .angles button {display:flex;flex-direction:column;align-items:center;gap:6px;margin:0;padding:10px 0;border:1px solid var(--line)}
 .net .angles button[aria-pressed=true] {color:var(--accent);border-color:var(--accent);background:var(--wash)}

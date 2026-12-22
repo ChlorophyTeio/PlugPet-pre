@@ -124,6 +124,7 @@
 
 #include "board_pins.h"
 #include "lcd_region.h"
+#include "lcd_brightness.h"
 #include "network.h"
 #include <stdatomic.h>
 #include "resource_flash.h"
@@ -1261,13 +1262,16 @@ static void ui_tick_cb(void *arg)
     lv_tick_inc(5);
 }
 
-static int displayed_angle, displayed_mirror;
+static int displayed_angle, displayed_mirror, displayed_level = 100;
+static lcd_gamma_t lcd_gamma;
 static bool lcd_present(const uint16_t *pixels, const lv_area_t *dirty)
 {
     const int64_t start = esp_timer_get_time();
     const int angle = network_rotation(), mirror = network_mirror();
     const int n = LCD_H_RES;
-    if (angle != displayed_angle || mirror != displayed_mirror) dirty = NULL;
+    int level = network_brightness();
+    lcd_gamma_set(&lcd_gamma, level);
+    if (level != displayed_level || angle != displayed_angle || mirror != displayed_mirror) dirty = NULL;
     lcd_region_t rect = dirty
         ? lcd_region(n, dirty->x1, dirty->y1, dirty->x2+1, dirty->y2+1, angle, mirror)
         : lcd_region(n, 0, 0, n, n, angle, mirror);
@@ -1285,6 +1289,7 @@ static bool lcd_present(const uint16_t *pixels, const lv_area_t *dirty)
         int rows = rect.y1-y < capacity ? rect.y1-y : capacity;
         if (!lcd_drain(s_lcd_alt ? 1 : 0)) return false;
         lcd_pack(buffer, pixels, n, rect, y, rows);
+        lcd_gamma_apply(&lcd_gamma, buffer, rows*width);
         if (stream) {
             // ST7789 data transfer pause: resume at the next pixel after CS rises.
             int cmd = y == rect.y0 ? LCD_CMD_RAMWR : -1;
@@ -1304,6 +1309,7 @@ static bool lcd_present(const uint16_t *pixels, const lv_area_t *dirty)
         return false;
     }
     lcd_windows = stream ? 1 : (rect.y1-rect.y0+capacity-1)/capacity;
+    displayed_level = level;
     displayed_angle = angle;
     displayed_mirror = mirror;
     lcd_last_us = (unsigned)(esp_timer_get_time()-start);
@@ -5759,7 +5765,7 @@ static void render_task(void *arg)
             network_cast_wait(10);
             continue;
         }
-        if (!casting && (displayed_angle != network_rotation() || displayed_mirror != network_mirror())) display_pixels(s_lcd_fb);
+        if (!casting && (displayed_level != network_brightness() || displayed_angle != network_rotation() || displayed_mirror != network_mirror())) display_pixels(s_lcd_fb);
         if (casting) {
             casting=false;
             lv_area_set(&dirty_area,0,0,LCD_H_RES-1,LCD_V_RES-1);

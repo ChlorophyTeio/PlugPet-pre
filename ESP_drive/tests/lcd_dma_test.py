@@ -7,6 +7,8 @@ main = pathlib.Path(__file__).resolve().parents[1] / "main"
 src = (main / "main.c").read_text(encoding="utf8")
 mock = r'''
 #include "lcd_region.h"
+#include "lcd_brightness.h"
+#define network_brightness() 100
 #include <assert.h>
 #include <stdio.h>
 typedef struct { int x1,y1,x2,y2; } lv_area_t;
@@ -66,6 +68,21 @@ impl = src[start:src.index("\n}", axis)+2]
 impl += src[src.index("static int displayed_angle,"):src.index("static void display_pixels(")]
 tests = r'''
 int main(void) {
+    for(int level=30;level<=200;level+=5) {
+        lcd_gamma_set(&lcd_gamma,level);
+        for(unsigned i=0;i<65536;i++) {
+            uint16_t p=__builtin_bswap16(i);
+            lcd_gamma_apply(&lcd_gamma,&p,1);
+            unsigned v=__builtin_bswap16(p);
+            if(level==100 || i==0 || i==65535) assert(v==i);
+            for(int shift=0;shift<=11;shift+=shift==0?5:6) {
+                unsigned mask=shift==5?63:31;
+                unsigned src=(i>>shift)&mask, dst=(v>>shift)&mask;
+                assert(level<100 ? dst<=src : dst>=src);
+                if(!src || src==mask) assert(src==dst);
+            }
+        }
+    }
     for(int i=0;i<57600;i++) pixels[i]=i;
     for(int fast=0;fast<2;fast++) for(int dual=0;dual<2;dual++) {
         lcd_streaming=fast;

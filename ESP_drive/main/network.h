@@ -19,3 +19,5 @@ bool network_cast(void (*draw)(const uint16_t *), const uint16_t *desktop);
 int network_rotation(void);
 int network_mirror(void);
 void network_default_mirror(int mask);
+
+int network_brightness(void);

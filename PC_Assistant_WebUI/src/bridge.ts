@@ -176,7 +176,7 @@ export async function wirelessPort(ip: string) {
     const data = new TextEncoder().encode(line);
     if (data.length > 511 || /[\r\n\0]/.test(line))
       throw Error("无线指令限单行 511 字节");
-    if (/^net:/.test(line) && !/^net:(status$|scan$|clock,|rotate,|mirror,)/.test(line))
+    if (/^net:/.test(line) && !/^net:(status$|scan$|clock,|rotate,|mirror,|brightness,)/.test(line))
       throw Error("配网和配对请使用 USB");
     return request(data);
   }
