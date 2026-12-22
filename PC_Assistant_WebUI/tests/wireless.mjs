@@ -68,3 +68,19 @@ test("wireless protocol: pairing, commands, delayed replies, disconnect", async 
   assert.equal((await reader.read()).done, true);
   assert.equal(calls, 3);
 });
+
+test("retry handshake once but never resend a lost command", async t => {
+  globalThis.localStorage = { getItem: () => "11".repeat(32) };
+  let gets = 0, posts = 0;
+  t.mock.method(globalThis, "fetch", async (_, opt) => {
+    if (!opt.method) {
+      if (++gets === 1) throw new DOMException("timeout", "TimeoutError");
+      return new Response(randomBytes(16));
+    }
+    posts++;
+    throw new TypeError("reset");
+  });
+  await assert.rejects(wirelessPort("192.168.1.2"), /可能已执行/);
+  assert.equal(gets, 2);
+  assert.equal(posts, 1);
+});

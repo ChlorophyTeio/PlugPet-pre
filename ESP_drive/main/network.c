@@ -499,6 +499,9 @@ static void serve(void) {
     if (server || !paired()) return;
 
     httpd_config_t opt = HTTPD_DEFAULT_CONFIG();
+    // 10 lwIP sockets: 3 HTTPD internals, 1 UDP discovery, 1 spare.
+    // Evict idle sessions before accept() runs out of descriptors.
+    opt.max_open_sockets = 5;
     opt.max_uri_handlers=10;
     opt.stack_size = 8192;
     opt.recv_wait_timeout = 5;
