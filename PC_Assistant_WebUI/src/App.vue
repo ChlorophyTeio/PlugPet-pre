@@ -1185,8 +1185,30 @@ const deployed = ref(-1),
   deployStatus = ref(""),
   target = ref(-1),
   previousSlots = ref<number[]>([]),
-  backup = ref<Blob>(),
-  backupName = ref("");
+  canvasSnapshot = ref<{base:string; old?:string; slot:number}>();
+async function exportSnapshot() {
+  if (!canvasSnapshot.value) return;
+  const {base,old,slot} = canvasSnapshot.value;
+  const zip = new JSZip().file("config.txt", base);
+  if (old !== undefined) zip.file("ui/web" + slot + ".txt", old);
+  download(await zip.generateAsync({type:"blob"}),"PlugPet-before-web"+slot+"-"+Date.now()+".zip");
+}
+const backupStatus = ref("");
+async function backupDevice() {
+  if (transfer.value || busy.value || !connected.value) return;
+  transfer.value = true;
+  backupStatus.value = "正在读取设备配置…";
+  try {
+    const raw = await readDevice(ask,n => backupStatus.value = "正在读取设备配置 " + n + "%");
+    download(new Blob([raw],{type:"text/plain"}),"device-backup.txt");
+    backupStatus.value = "已请求下载 device-backup.txt，请查看浏览器下载记录。";
+  } catch(e) {
+    backupStatus.value = "备份失败 · " + String(e);
+  } finally {
+    transfer.value = false;
+    toast(backupStatus.value);
+  }
+}
 watch(panel, () => {
   deployed.value = -1;
   deployStatus.value = "";
@@ -1291,19 +1313,13 @@ async function deploy() {
           slot +
           "（ui/web" +
           slot +
-          ".txt）？将备份设备原配置" +
-          (replace ? "和原界面" : "") +
-          "。重载可能中断当前动画。",
+          ".txt）？重载可能中断当前动画。写入前的内容可在本页手动下载。",
       )
     ) {
       deployStatus.value = "已取消，设备未更改。";
       return;
     }
-    const zip = new JSZip().file("config.txt", base);
-    if (old !== undefined) zip.file("ui/web" + slot + ".txt", old);
-    backup.value = await zip.generateAsync({ type: "blob" });
-    backupName.value = "PlugPet-before-web" + slot + "-" + Date.now() + ".zip";
-    download(backup.value, backupName.value);
+    canvasSnapshot.value = {base, old, slot};
     await writeCanvas(
       ui,
       ask,
@@ -1613,6 +1629,7 @@ async function connect(com = "", ip = "") {
   } finally {
     busy.value = true;
     connected.value = false;
+    backupStatus.value = "";
     ntpActive.value = false;
     clearInterval(clockTimer);
     syncing.value = false;
@@ -2344,6 +2361,7 @@ async function connect(com = "", ip = "") {
       aria-label="设备工作区"
     >
       <Workspace
+        :transferring="transfer" @backup="backupDevice"
         :wifi-ip="shared.startsWith('Wi-Fi ') ? shared.slice(6) : ''"
         :visible="panel === '工作区'"
         :live="touchSample"
@@ -2378,7 +2396,7 @@ async function connect(com = "", ip = "") {
       </div>
     </div>
     <Cast v-if="panel === '无线投屏'" :ip="shared.startsWith('Wi-Fi ') ? shared.slice(6) : ''" @network="navigate('网络与系统'); nextTick(() => network?.jump('connect'))" />
-    <Network :port-name="shared" :wireless="shared.startsWith('Wi-Fi ')" :busy="busy" @wireless="connect('', $event)" @disconnect="connect()" ref="network" v-show="panel === '网络与系统'" :visible="panel === '网络与系统'"
+    <Network :backup-status="backupStatus" :transferring="transfer" @backup="backupDevice" :port-name="shared" :wireless="shared.startsWith('Wi-Fi ')" :busy="busy" @wireless="connect('', $event)" @disconnect="connect()" ref="network" v-show="panel === '网络与系统'" :visible="panel === '网络与系统'"
       :connected="connected" :send="send" @connect="requestConnection" />
     <div v-if="panel === '设备串口'" class="modal toolPage serialPage">
       <div class="portCard">
@@ -2502,7 +2520,7 @@ async function connect(com = "", ip = "") {
           <li>
             <strong>点击「增量写入」</strong>
             <p>
-              确认目标后保存自动下载的备份。若提示缺图，先把图片包解压合并到卡根目录，补齐外部图片后重试。
+              如需备份，可在写入后手动下载写入前的内容。若提示缺图，先把图片包解压合并到卡根目录，补齐外部图片后重试。
             </p>
           </li>
           <li>
@@ -2562,7 +2580,7 @@ async function connect(com = "", ip = "") {
         <fieldset :disabled="transfer" class="increment">
           <h3>增量更新到 ESP32</h3>
           <p>
-            自动读取卡上配置并备份。只发送界面文本，新增时自动追加索引。需要支持增量更新的固件和
+            读取卡上配置，写入后可手动下载写入前的内容。只发送界面文本，新增时自动追加索引。需要支持增量更新的固件和
             TF 卡。
           </p>
           <label
@@ -2598,8 +2616,8 @@ async function connect(com = "", ip = "") {
           >
             <Monitor />显示 web{{ deployed }}
           </button>
-          <button v-if="backup" @click="download(backup, backupName)">
-            <Download />重新下载备份
+          <button v-if="canvasSnapshot" @click="exportSnapshot">
+            <Download />下载写入前的 web{{ canvasSnapshot.slot }} 备份
           </button>
         </fieldset>
         <details class="cardFallback">

@@ -45,6 +45,7 @@ import {
   writeDevice,
 } from "./workspace";
 const props = defineProps<{
+  transferring: boolean;
   wifiIp: string;
   live?: ReturnType<typeof sample>;
   connected: boolean;
@@ -54,6 +55,7 @@ const props = defineProps<{
   download: (file: Blob, name: string) => void;
 }>();
 const emit = defineEmits<{
+  backup: [];
   connect: [];
   transfer: [boolean];
   use: [string];
@@ -73,7 +75,7 @@ function mediaTransfer(active: boolean) {
 const noReply = ref(false);
 watchEffect((cleanup) => {
   noReply.value = false;
-  if (!props.visible || !props.connected || !tuning.value || pending.value)
+  if (!props.visible || !props.connected || !tuning.value || pending.value || props.transferring)
     return;
   let attempts = 0,
     sending = false,
@@ -322,9 +324,8 @@ async function transfer(write: boolean) {
       return;
     }
     if (remote !== original && remote !== text.value) {
-      download(remote, "device-backup.txt");
       throw Error(
-        "设备配置与工作区来源不一致，已停止写卡并下载设备副本。请先保存草稿，再读取设备。",
+        "设备配置与工作区来源不一致，已停止写入。可手动备份设备配置，保存草稿后再读取设备。",
       );
     }
     if (remote === text.value) {
@@ -333,13 +334,12 @@ async function transfer(write: boolean) {
     }
     if (
       !confirm(
-        "将通过 " + link.value + " 写入 config.txt（含触摸阈值、事件和资源索引），不传素材。将下载旧配置备份并重载，继续吗？",
+        "将通过 " + link.value + " 写入 config.txt（含触摸阈值、事件和资源索引），不传素材。写入后将重载设备，继续吗？",
       )
     ) {
       status.value = "已取消";
       return;
     }
-    download(remote, "device-backup.txt");
     await writeDevice(
       text.value,
       props.ask,
@@ -358,7 +358,7 @@ async function transfer(write: boolean) {
 }
 </script>
 <template>
-  <fieldset :disabled="pending" class="work">
+  <fieldset :disabled="pending || (transferring && !writingMedia)" class="work">
     <div class="rail" :inert="writingMedia">
       <div class="sections">
         <button
@@ -415,6 +415,9 @@ async function transfer(write: boolean) {
         <div class="device"><i :class="{online:connected}" />{{connected ? link + " 已连接" : "设备未连接"}}</div><span class="grow" />
         <button @click="emit('connect')">
           <Usb />{{ connected ? "断开" : "连接设备" }}
+        </button>
+        <button :disabled="!connected" @click="emit('backup')" title="读取设备当前配置并下载 device-backup.txt">
+          <Download />备份设备配置
         </button>
         <button :disabled="!connected" @click="transfer(false)">
           <ArrowDownToLine />读取配置
@@ -895,6 +898,7 @@ h4 {
   min-width: 0;
 }
 .bar {
+  flex-wrap: wrap;
   background: none;
   padding:16px clamp(16px,2vw,32px) 0;
   gap: 6px;
