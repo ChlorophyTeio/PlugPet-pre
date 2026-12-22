@@ -225,9 +225,9 @@ void network_files(size_t (*process)(char *,size_t,char *,size_t)) {
 typedef struct {
     uint8_t wire[CAST_MAX+28], jpeg[CAST_MAX], work[8192];
     uint16_t pixels[2][240*240];
-    // PPA1 + 2-bit alpha (four pixels per byte, low bits first) + JPEG.
+    // PPA0 (black) or PPA1 (desktop) + 2-bit alpha (four pixels per byte, low bits first) + JPEG.
     uint8_t alpha[2][240*240/4];
-    bool keyed[2];
+    bool keyed[2], overlay[2];
     size_t pos, size;
     int back;
 } cast_t;
@@ -260,7 +260,9 @@ static bool decode_cast(size_t n) {
     JDEC jd={0};
     cast->size=n;
     cast->pos=0;
-    bool keyed=n>4 && !memcmp(cast->jpeg,"PPA1",4);
+    bool overlay=n>4 && !memcmp(cast->jpeg,"PPA1",4);
+    bool keyed=overlay || (n>4 && !memcmp(cast->jpeg,"PPA0",4));
+    cast->overlay[cast->back]=overlay;
     cast->keyed[cast->back]=keyed;
     if (keyed) {
         if (n<=4+sizeof(cast->alpha[0])) return false;
@@ -291,8 +293,9 @@ bool network_cast(void (*draw)(const uint16_t *), const uint16_t *desktop) {
             for (int i=0; i<240*240; ++i) {
                 unsigned a=(cast->alpha[front][i>>2] >> (2*(i&3))) & 3;
                 if (a==3) continue;
-                if (!a) { frame[i]=desktop[i]; continue; }
-                unsigned fg=__builtin_bswap16(frame[i]), bg=__builtin_bswap16(desktop[i]);
+                uint16_t base=cast->overlay[front] ? desktop[i] : 0;
+                if (!a) { frame[i]=base; continue; }
+                unsigned fg=__builtin_bswap16(frame[i]), bg=__builtin_bswap16(base);
                 unsigned r=((fg>>11)*a+(bg>>11)*(3-a)+1)/3;
                 unsigned g=(((fg>>5)&63)*a+((bg>>5)&63)*(3-a)+1)/3;
                 unsigned b=((fg&31)*a+(bg&31)*(3-a)+1)/3;

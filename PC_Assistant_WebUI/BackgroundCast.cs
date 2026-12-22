@@ -19,7 +19,7 @@ sealed class BackgroundCast {
     readonly byte[] secret;
     readonly string ip;
     readonly int fps,quality;
-    readonly bool keyed;
+    readonly bool keyed,overlay;
     readonly int tolerance,feather;
     int keyColor;
     byte[] rgba;
@@ -48,6 +48,7 @@ sealed class BackgroundCast {
         fill=(bool)b["fill"];
         loop=(bool)b["loop"];
         keyed=b.ContainsKey("keying") && (bool)b["keying"];
+        overlay=b.ContainsKey("overlay") && (bool)b["overlay"];
         if(keyed) {
             keyColor=(bool)b["autoKey"]?-1:Convert.ToInt32(((string)b["color"]).Substring(1),16);
             tolerance=(int)Number(b,"tolerance",0,180);
@@ -82,7 +83,7 @@ sealed class BackgroundCast {
         if(keyColor<0)keyColor=BorderColor();
         int r=keyColor>>16,g=(keyColor>>8)&255,b=keyColor&255;
         var mask=new byte[Prefix];
-        mask[0]=80;mask[1]=80;mask[2]=65;mask[3]=49;
+        mask[0]=80;mask[1]=80;mask[2]=65;mask[3]=(byte)(overlay?'1':'0');
         for(int i=0;i<rgba.Length;i+=4) {
             int d=Math.Max(Math.Abs(rgba[i+2]-r),Math.Max(Math.Abs(rgba[i+1]-g),Math.Abs(rgba[i]-b)));
             double weight=d<=tolerance?0:d>=tolerance+feather?1:(double)(d-tolerance)/feather;
