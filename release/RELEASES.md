@@ -15,6 +15,8 @@ GitHub 自动生成的 Source code 是源码。更新前备份自定义配置和
 
 六位编号 YYMMNN 依次表示两位年份、月份和当月发布序号。2026 年 12 月第一版为 261201，第二版为 261202。2027 年 1 月从 270101 开始。每月序号从 01 到 99，同一批次的预览版与正式版可共用编号，通过通道区分。已发布的编号不重复用于其他构建。
 
+从 261204 起，固件与 WebUI 使用同一个六位编号。设备内部的 ppnet- 前缀用于兼容旧版 OTA 和有线烧录，例如 ppnet-261204 在界面显示为 261204。发布前必须重新编译对应固件，编号不一致时 publish.mjs 会报错。
+
 261203 改进无线投屏，固件与 261202 相同，均为 ppnet-3.2。已有 261202 的用户可热更新页面，Windows 后台视频选择框修复需要更新完整包。
 
 261201 对应固件内部版本 ppnet-3.1。仅更新上位机时，设备显示的内部版本可能保持不变。
@@ -32,4 +34,4 @@ GitHub 自动生成的 Source code 是源码。更新前备份自定义配置和
 
 服务将旧页面备份为 PC_Assistant.html.bak。新页面 45 秒内没有确认启动时，正在运行的服务会恢复备份，刷新浏览器即可。正常启动后也可在更新卡片中恢复上一版。服务意外退出时，可关闭服务后手动将备份复制回 PC_Assistant.html。
 
-发布前更新 index.html 中的六位编号。先构建宿主和固件，再构建 WebUI 并运行 node publish.mjs。将 release/manifest.json 与 HTML 一同提交，确保标签下的 HTML 和清单采用 LF 换行。把 manifest.json 原样作为 Release 附件与完整包、firmware.bin 同时上传。服务会比对 GitHub 附件摘要与标签下的清单，再按清单校验页面。破坏兼容性的服务变化必须递增 hostApi。预览通道选择最新可用版本，正式版同号优先。
+发布前更新 ESP_drive 和 PC_Assistant_WebUI 同级的 VERSION 文件。先构建宿主和固件，再构建 WebUI 并运行 node publish.mjs。将 release/manifest.json 与 HTML 一同提交，确保标签下的 HTML 和清单采用 LF 换行。把 manifest.json 原样作为 Release 附件与完整包、firmware.bin 同时上传。服务会比对 GitHub 附件摘要与标签下的清单，再按清单校验页面。破坏兼容性的服务变化必须递增 hostApi。预览通道选择最新可用版本，正式版同号优先。

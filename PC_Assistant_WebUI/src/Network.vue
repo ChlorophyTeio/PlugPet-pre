@@ -229,6 +229,10 @@ function pair() {
 function forget() {
   if (confirm("忘记设备保存的所有 Wi-Fi 网络？")) void send("forget");
 }
+function firmwareLabel(raw = "") {
+  return raw.replace(/^ppnet-([0-9]{6})$/, "$1");
+}
+const supportsFiles = computed(() => /^ppnet-(?:3\.|[0-9]{6}$)/.test(state.value[10] || ""));
 const channel = ref("main"), downloading = ref(false), releaseNote = ref("");
 function changeChannel() {
   file.value = undefined;
@@ -270,7 +274,7 @@ async function fetchFirmware() {
     if (!version.startsWith("ppnet-")) throw Error("固件不支持 OTA");
     file.value = new File([data],release.tag_name+".bin");
     const number = release.tag_name.replace(/^firmware-(main|pre)-/, "");
-    releaseNote.value = (channel.value === "main" ? "正式版 " : release === stable ? "预览版与正式版相同 " : "预览版 ") + number + " · " + version + " · SHA-256 已验证";
+    releaseNote.value = (channel.value === "main" ? "正式版 " : release === stable ? "预览版与正式版相同 " : "预览版 ") + number + (firmwareLabel(version) === number ? "" : " · " + firmwareLabel(version)) + " · SHA-256 已验证";
   } catch(e) {
     releaseNote.value = String(e)+"。可切换到本地 BIN。";
   } finally { downloading.value=false; }
@@ -458,7 +462,7 @@ async function flashUsb() {
       </header>
       <section class="lan">
         <h3>
-          <Wifi />局域网连接 <small v-if="state[10]">{{state[10]}}</small>
+          <Wifi />局域网连接 <small v-if="state[10]">{{firmwareLabel(state[10])}}</small>
           <button
             v-if="localHost && !connected"
             :disabled="searching || busy"
@@ -513,7 +517,7 @@ async function flashUsb() {
         <div class="netRow">
           <button
             :disabled="
-              !wireless || !state[10]?.startsWith('ppnet-3.') || profileBusy
+              !wireless || !supportsFiles || profileBusy
             "
             @click="profile(true)"
           >
@@ -531,8 +535,8 @@ async function flashUsb() {
           >
         </div>
       </section>
-      <Files v-if="wireless && state[10]?.startsWith('ppnet-3.')" :ip="ip" />
-      <p v-else-if="wireless">无线 TF 卡和 Monitor 需要 ppnet-3.0 固件。</p>
+      <Files v-if="wireless && supportsFiles" :ip="ip" />
+      <p v-else-if="wireless">请升级设备固件以启用无线 TF 卡和 Monitor。</p>
       <p role="status">{{ message }}</p>
       <div class="columns">
         <section>
@@ -606,7 +610,7 @@ async function flashUsb() {
             <p role="status">{{ !connected ? "连接设备后可设置屏幕方向" :
               rotationError || (rotating !== undefined ? "正在保存…" :
               rotation !== undefined ? "顺时针 " + rotation + "° · " + (mirrorMode === 4 ? "镜像跟随配置" : "自定义镜像") + " · 重启保留" :
-              state.length ? "请升级至 ppnet-3.2 或更高版本" : "正在读取方向…") }}</p>
+              state.length ? "请升级设备固件以启用屏幕方向设置" : "正在读取方向…") }}</p>
           </section>
           <section>
             <h3><Clock3 />日期与时间</h3>
@@ -683,7 +687,7 @@ async function flashUsb() {
             <div class="pairRow">
               <div>
                 <strong>{{ paired ? "已保存配对密钥" : "尚未配对" }}</strong>
-                <small>{{ state[10] || "未读取设备版本" }} {{ state[11] }}</small>
+                <small>{{ firmwareLabel(state[10]) || "未读取设备版本" }} {{ state[11] }}</small>
               </div>
               <button v-if="wireless" class="outline" :disabled="busy || uploading" @click="$emit('disconnect')">断开无线</button>
               <button v-else-if="connected" class="outline" :disabled="busy || uploading || flashing" @click="pair">{{ paired ? "重新配对" : "USB 配对" }}</button>

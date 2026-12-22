@@ -31,7 +31,7 @@ export async function castSession(ip: string, signal: AbortSignal) {
     return new Promise<ArrayBuffer>((resolve, reject) => {
       const fail = () => {
         clearTimeout(timer);
-        reject(Error("投屏连接中断，请检查网络、配对和 3.1 固件"));
+        reject(Error("投屏连接中断，请检查网络、配对和设备固件"));
       };
       const timer = setTimeout(fail, 4000);
       socket.onclose = socket.onerror = fail;
