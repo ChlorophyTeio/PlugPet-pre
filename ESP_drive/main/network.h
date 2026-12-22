@@ -12,7 +12,7 @@ int network_printf(const char *fmt, ...) __attribute__((format(printf,1,2)));
 void network_files(size_t (*process)(char *,size_t,char *,size_t));
 
 #include <stdint.h>
-bool network_cast(void (*draw)(const uint16_t *));
+bool network_cast(void (*draw)(const uint16_t *), const uint16_t *desktop);
 
 int network_rotation(void);
 int network_mirror(void);

@@ -19,6 +19,11 @@ sealed class BackgroundCast {
     readonly byte[] secret;
     readonly string ip;
     readonly int fps,quality;
+    readonly bool keyed;
+    readonly int tolerance,feather;
+    int keyColor;
+    byte[] rgba;
+    const int Prefix=4+240*240/4;
     readonly bool fill;
     readonly double zoom,x,y;
     volatile bool paused,loop,running=true;
@@ -42,6 +47,49 @@ sealed class BackgroundCast {
         y=Number(b,"y",0,1);
         fill=(bool)b["fill"];
         loop=(bool)b["loop"];
+        keyed=b.ContainsKey("keying") && (bool)b["keying"];
+        if(keyed) {
+            keyColor=(bool)b["autoKey"]?-1:Convert.ToInt32(((string)b["color"]).Substring(1),16);
+            tolerance=(int)Number(b,"tolerance",0,180);
+            feather=(int)Number(b,"feather",0,120);
+            rgba=new byte[240*240*4];
+        }
+    }
+    int BorderColor() {
+        var bins=new int[512,4];
+        int best=0;
+        for(int k=0;k<240;k+=3) foreach(int step in new[]{1,240,-1,-240}) {
+            int px=(Math.Abs(step)==1?k*240:k)+(step<0?-239*step:0);
+            for(int d=0;d<240;d++,px+=step) {
+                int i=px*4;
+                if(rgba[i+3]<200) continue;
+                int r=rgba[i+2],g=rgba[i+1],b=rgba[i];
+                int id=(r>>5)*64+(g>>5)*8+(b>>5);
+                bins[id,0]++;bins[id,1]+=r;bins[id,2]+=g;bins[id,3]+=b;
+                if(bins[id,0]>bins[best,0])best=id;
+                break;
+            }
+        }
+        int count=Math.Max(1,bins[best,0]),color=0;
+        for(int c=1;c<=3;c++)color=color*256+(bins[best,c]+count/2)/count;
+        return color;
+    }
+    void WriteMask(System.Drawing.Bitmap frame,MemoryStream output) {
+        var data=frame.LockBits(new System.Drawing.Rectangle(0,0,240,240),
+            System.Drawing.Imaging.ImageLockMode.ReadOnly,System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        try {Marshal.Copy(data.Scan0,rgba,0,rgba.Length);}
+        finally {frame.UnlockBits(data);}
+        if(keyColor<0)keyColor=BorderColor();
+        int r=keyColor>>16,g=(keyColor>>8)&255,b=keyColor&255;
+        var mask=new byte[Prefix];
+        mask[0]=80;mask[1]=80;mask[2]=65;mask[3]=49;
+        for(int i=0;i<rgba.Length;i+=4) {
+            int d=Math.Max(Math.Abs(rgba[i+2]-r),Math.Max(Math.Abs(rgba[i+1]-g),Math.Abs(rgba[i]-b)));
+            double weight=d<=tolerance?0:d>=tolerance+feather?1:(double)(d-tolerance)/feather;
+            int a=(int)(rgba[i+3]*weight/85+0.5);
+            mask[4+(i>>4)]|=(byte)(a<<((i>>2&3)*2));
+        }
+        output.Write(mask,0,mask.Length);
     }
     static double Number(Map b,string key,double min,double max) {
         return Math.Max(min,Math.Min(max,Convert.ToDouble(b[key])));
@@ -162,7 +210,8 @@ sealed class BackgroundCast {
                         seek=0;if(audio&&!held)player.Play();continue;
                     }
                     if(!hold && start-lastPreview>=500) {
-                        preview=Convert.ToBase64String(data);lastPreview=start;
+                        int jpegStart=keyed?Prefix:0;
+                        preview=Convert.ToBase64String(data,jpegStart,data.Length-jpegStart);lastPreview=start;
                     }
                     var packet=aes.Seal(data,token);
                     var ack=aes.Open(await Exchange(ws,packet,45),packet);
@@ -298,7 +347,12 @@ sealed class BackgroundCast {
                             var r=owner.Area(width,height);
                             graphics.DrawImage(src,(float)r.X,(float)r.Y,(float)r.Width,(float)r.Height);
                             options.Param[0]=new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)owner.quality);
-                            dst.Save(ms,Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(),c=>c.MimeType=="image/jpeg"),options);
+                            if(owner.keyed) {graphics.Flush();owner.WriteMask(dst,ms);}
+                            using(var encoded=new MemoryStream()) {
+                            dst.Save(encoded,Array.Find(System.Drawing.Imaging.ImageCodecInfo.GetImageEncoders(),c=>c.MimeType=="image/jpeg"),options);
+                            encoded.WriteTo(ms);
+                            }
+                            if(ms.Length>65536)throw new Exception("单帧过大，请降低画质");
                             return ms.ToArray();
                         }
                     }finally{Method<Unlock>(buf,4)(buf);}

@@ -10,6 +10,7 @@ import {
   Settings2,
 } from "lucide-vue-next";
 import { bridge, localHost } from "./bridge";
+import {borderColor,keyFrame} from "./chroma";
 import { viewport, castSession } from "./cast";
 const props = defineProps<{ ip: string }>();
 defineEmits(["network"]);
@@ -44,7 +45,28 @@ let url = "",
   version = 0;
 let controller: AbortController | undefined,
   stopping = false;
+const keying=ref(false), autoKey=ref(true), keyColor=ref("#00ff00"), tolerance=ref(38), feather=ref(30), picking=ref(false);
+const original=document.createElement("canvas");
+original.width=original.height=240;
+const sourceCtx=original.getContext("2d",{willReadFrequently:true})!;
+let alpha:Uint8Array<ArrayBuffer>|undefined, detect=true;
+function pickColor(event: MouseEvent) {
+  if (!picking.value || !ready.value) return;
+  const rect=canvas.value!.getBoundingClientRect();
+  const [r,g,b,a]=sourceCtx.getImageData(Math.floor((event.clientX-rect.left)*240/rect.width),Math.floor((event.clientY-rect.top)*240/rect.height),1,1).data;
+  if (!a) return;
+  keyColor.value="#"+[r,g,b].map(v=>v.toString(16).padStart(2,"0")).join("");
+  autoKey.value=false;
+  picking.value=false;
+}
+function detectColor() {
+  picking.value=false;
+  autoKey.value=true;
+  detect=true;
+  repaint();
+}
 function reset() {
+  keying.value=false; autoKey.value=true; tolerance.value=38; feather.value=30; picking.value=false;
   zoom.value = 1;
   x.value = y.value = 0.5;
   fill.value = false;
@@ -58,6 +80,7 @@ function cancel() {
 }
 function clear() {
   version++;
+  detect=true; picking.value=false; alpha=undefined;
   cancel();
   cancelAnimationFrame(animation);
   stream?.getTracks().forEach((t) => {
@@ -88,7 +111,7 @@ function clear() {
   sourceKind.value = "";
   name.value = "选择播放来源";
   message.value = "";
-  reset();
+  zoom.value = 1; x.value = y.value = 0.5; fill.value = false;
 }
 watch(() => props.ip, clear);
 onBeforeUnmount(clear);
@@ -127,6 +150,7 @@ function paint(now: number) {
 }
 function render(now: number) {
   if (now - last < 1000 / 30 - 2) return;
+  if (still.value && ready.value && last !== -Infinity) return;
   last = now;
   if (decoder && !paused.value && !loading && now >= due) {
     if (index >= decoder.tracks.selectedTrack.frameCount) {
@@ -149,10 +173,20 @@ function render(now: number) {
     x.value,
     y.value,
   );
-  const ctx = c.getContext("2d", { alpha: false })!;
-  ctx.fillStyle = "black";
-  ctx.fillRect(0, 0, 240, 240);
-  ctx.drawImage(still.value || image || v, r.left, r.top, r.width, r.height);
+  const ctx = c.getContext("2d")!;
+  const target=keying.value ? sourceCtx : ctx;
+  if (keying.value) target.clearRect(0,0,240,240);
+  else {ctx.fillStyle="black";ctx.fillRect(0,0,240,240);}
+  target.drawImage(still.value || image || v, r.left, r.top, r.width, r.height);
+  if (keying.value) {
+    const frame=sourceCtx.getImageData(0,0,240,240);
+    if (detect && autoKey.value) {
+      const color=borderColor(frame.data);
+      if (color) {keyColor.value=color;detect=false;}
+    }
+    alpha=keyFrame(frame.data,keyColor.value,tolerance.value,feather.value);
+    ctx.putImageData(frame,0,0);
+  } else alpha=undefined;
   ready.value = true;
   if (!decoder && !still.value) {
     time.value = v.currentTime;
@@ -244,13 +278,15 @@ async function open(source: "file" | "screen" | "camera", file?: File) {
   }
 }
 let stillChanged = false;
-watch([zoom, x, y, fill], () => {
-  if (still.value) {
+function repaint() {
+  if (ready.value) {
     last = -Infinity;
     render(performance.now());
     stillChanged = true;
   }
-});
+}
+watch([zoom,x,y,fill,keyColor,tolerance,feather],repaint);
+watch(keying,()=>{detect=true;picking.value=false;repaint();});
 async function toggle() {
   if (!decoder) {
     if (paused.value) await video.value!.play();
@@ -260,9 +296,10 @@ async function toggle() {
   paused.value = !paused.value;
 }
 function jpeg() {
+  const mask=alpha;
   return new Promise<Blob>((ok, no) =>
-    canvas.value!.toBlob(
-      (b) => (b ? ok(b) : no(Error("编码失败"))),
+    (mask ? original : canvas.value!).toBlob(
+      (b) => (b ? ok(mask ? new Blob(["PPA1", mask, b]) : b) : no(Error("编码失败"))),
       "image/jpeg",
       quality.value,
     ),
@@ -293,9 +330,9 @@ async function start() {
       const data = hold
         ? new Uint8Array([1]).buffer
         : await (await jpeg()).arrayBuffer();
-      if (data.byteLength > 65536) throw Error("单帧过大，请降低画质");
+      if (data.byteLength > 65536) throw Error("单帧过大，请降低 JPEG 画质或关闭抠色");
       const code = await session.send(data);
-      if (code === 1) throw Error("设备无法解码 JPEG");
+      if (code === 1) throw Error(keying.value ? "透明投屏需要 261204 或更新固件，请升级或关闭抠色" : "设备无法解码 JPEG");
       first = code === 2;
       if (!hold) frames++;
       const now = performance.now();
@@ -372,6 +409,7 @@ async function background(action = "status", value?: number | boolean) {
             y: y.value,
             loop: loop.value,
             fill: fill.value,
+            keying:keying.value, autoKey:autoKey.value, color:keyColor.value, tolerance:tolerance.value, feather:feather.value,
           }
         : {};
     const result = await bridge<Task>("backgroundCast", {
@@ -488,13 +526,13 @@ onBeforeUnmount(() => {
             >
           </div>
           <p v-else>请在 Windows 文件选择框中选择视频或点击取消。<button :disabled="pending" @click="background('stop')">返回浏览器投屏</button></p>
-          <p>预览为低频采样。重新选择视频前请结束当前串流。</p>
+          <p>后台预览显示抠色前的原图，抠色参数在开始后台播放时生效。重新选择视频前请结束当前串流。</p>
         </section>
       </div>
       <div v-show="!job?.running || leaving" class="grid">
         <section>
           <div class="screen">
-            <canvas ref="canvas" width="240" height="240" v-show="ready" />
+            <canvas :class="{keyed:keying,picking}" @click="pickColor" ref="canvas" width="240" height="240" v-show="ready" />
             <div v-if="!ready">
               <Monitor :size="48" />
               <p>点击上方选择来源，或拖入图片、GIF、视频</p>
@@ -550,6 +588,19 @@ onBeforeUnmount(() => {
             <label><input type="checkbox" v-model="fill" />填满屏幕</label
             ><label><input type="checkbox" v-model="loop" />循环播放</label>
           </div>
+          <div class="chroma">
+            <label><input type="checkbox" v-model="keying" />背景抠色</label>
+            <template v-if="keying">
+              <div class="castRow">
+                <button :aria-pressed="autoKey" @click="detectColor">自动取色</button>
+                <input type="color" aria-label="背景色" v-model="keyColor" @input="autoKey=false; picking=false" />
+                <button :disabled="!ready" :aria-pressed="picking" @click="picking=!picking">{{picking?"取消取色":"画面取色"}}</button>
+              </div>
+              <label class="slider">容差 · {{tolerance}}<input type="range" min="0" max="180" v-model.number="tolerance" /></label>
+              <label class="slider">羽化 · {{feather}}<input type="range" min="0" max="120" v-model.number="feather" /></label>
+              <p>{{ picking ? "点击左侧预览中的背景取色" : "棋盘格表示透明，设备显示投屏前的画面。需要 261204 或更新固件。" }}</p>
+            </template>
+          </div>
           <label class="slider"
             >缩放 · {{ Math.round(zoom * 100) }}%<input
               type="range"
@@ -601,6 +652,12 @@ onBeforeUnmount(() => {
   </div>
 </template>
 <style scoped>
+.keyed {background:repeating-conic-gradient(#585858 0 25%,#383838 0 50%) 0/24px 24px}
+.picking {cursor:crosshair}
+.chroma {background:var(--surface);border-radius:10px;padding:2px 12px;margin-bottom:10px}
+.chroma button[aria-pressed=true] {color:var(--accent);background:var(--wash)}
+.chroma .castRow {margin:6px 0}
+.chroma p {color:var(--quiet)}
 .cast header {height:auto;background:transparent;border:0;padding:0}
 .cast header p {margin:6px 0 0;color:var(--quiet)}
 .cast .sources :is(.selected,[aria-pressed=true]) {color:var(--accent);background:var(--wash);border-color:var(--accent)}

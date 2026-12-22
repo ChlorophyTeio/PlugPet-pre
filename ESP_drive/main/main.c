@@ -5701,7 +5701,7 @@ static void render_task(void *arg)
     system_reload();
 
     while (true) {
-        if (network_cast(display_pixels)) {
+        if (network_cast(display_pixels, s_lcd_fb)) {
             casting=true;
             render_alive=true;
             vTaskDelay(1);
