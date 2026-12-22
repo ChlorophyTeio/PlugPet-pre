@@ -346,7 +346,21 @@ sealed class BackgroundCast {
                         using(var ms=new MemoryStream())
                         using(var options=new System.Drawing.Imaging.EncoderParameters(1)){
                             var r=owner.Area(width,height);
-                            graphics.DrawImage(src,(float)r.X,(float)r.Y,(float)r.Width,(float)r.Height);
+                            if (r.Width < width) {
+                                // Prefilter before shrinking. Mirror edge samples to avoid a dark fringe.
+                                graphics.InterpolationMode=System.Drawing.Drawing2D.InterpolationMode.HighQualityBilinear;
+                                graphics.PixelOffsetMode=System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                                using(var edges=new System.Drawing.Imaging.ImageAttributes()) {
+                                    edges.SetWrapMode(System.Drawing.Drawing2D.WrapMode.TileFlipXY);
+                                    var corners=new[] {
+                                        new System.Drawing.PointF((float)r.Left,(float)r.Top),
+                                        new System.Drawing.PointF((float)r.Right,(float)r.Top),
+                                        new System.Drawing.PointF((float)r.Left,(float)r.Bottom)
+                                    };
+                                    graphics.DrawImage(src,corners,new System.Drawing.RectangleF(0,0,width,height),
+                                        System.Drawing.GraphicsUnit.Pixel,edges);
+                                }
+                            } else graphics.DrawImage(src,(float)r.X,(float)r.Y,(float)r.Width,(float)r.Height);
                             options.Param[0]=new System.Drawing.Imaging.EncoderParameter(System.Drawing.Imaging.Encoder.Quality,(long)owner.quality);
                             if(owner.keyed) {graphics.Flush();owner.WriteMask(dst,ms);}
                             using(var encoded=new MemoryStream()) {

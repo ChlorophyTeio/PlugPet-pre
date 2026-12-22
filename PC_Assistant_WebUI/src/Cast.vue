@@ -12,6 +12,8 @@ import {
 import { bridge, localHost } from "./bridge";
 import {borderColor,keyFrame} from "./chroma";
 import { viewport, castSession } from "./cast";
+import { createCastScaler } from "./castScale";
+const scaler = createCastScaler();
 const props = defineProps<{ ip: string }>();
 defineEmits(["network"]);
 const canvas = ref<HTMLCanvasElement>(),
@@ -43,6 +45,7 @@ let url = "",
   animation = 0,
   last = 0,
   version = 0;
+let paintedGif: VideoFrame | undefined;
 let controller: AbortController | undefined,
   stopping = false;
 const overlay=ref(false), keying=ref(false), autoKey=ref(true), keyColor=ref("#00ff00"), tolerance=ref(38), feather=ref(0), picking=ref(false);
@@ -79,6 +82,8 @@ function cancel() {
   stopping = false;
 }
 function clear() {
+  scaler.clear();
+  paintedGif = undefined;
   version++;
   detect=true; picking.value=false; alpha=undefined;
   cancel();
@@ -151,6 +156,7 @@ function paint(now: number) {
 function render(now: number) {
   if (now - last < 1000 / 30 - 2) return;
   if (still.value && ready.value && last !== -Infinity) return;
+  const force = last === -Infinity;
   last = now;
   if (decoder && !paused.value && !loading && now >= due) {
     if (index >= decoder.tracks.selectedTrack.frameCount) {
@@ -165,8 +171,11 @@ function render(now: number) {
   const v = video.value!,
     c = canvas.value!;
   if (!still.value && !image && v.readyState < 2) return;
+  if (!force && image && image === paintedGif) return;
+  paintedGif = image;
+  const sourceWidth = still.value?.width || image?.displayWidth || v.videoWidth;
   const r = viewport(
-    still.value?.width || image?.displayWidth || v.videoWidth,
+    sourceWidth,
     still.value?.height || image?.displayHeight || v.videoHeight,
     fill.value,
     zoom.value,
@@ -177,7 +186,7 @@ function render(now: number) {
   const target=keying.value ? sourceCtx : ctx;
   if (keying.value) target.clearRect(0,0,240,240);
   else {ctx.fillStyle="black";ctx.fillRect(0,0,240,240);}
-  target.drawImage(still.value || image || v, r.left, r.top, r.width, r.height);
+  scaler.draw(target, still.value || image || v, sourceWidth, r);
   if (keying.value) {
     const frame=sourceCtx.getImageData(0,0,240,240);
     if (detect && autoKey.value) {
@@ -445,7 +454,7 @@ onBeforeUnmount(() => {
       <header>
         <div>
           <h2>无线投屏</h2>
-          <p>240 × 240 · 临时播放，不写入 TF 卡或 Flash</p>
+          <p>240 × 240 · 自动抗锯齿缩放 · 临时播放，不写入 TF 卡或 Flash</p>
         </div>
         <button :class="ip ? 'outline' : 'primary'" @click="$emit('network')">
           {{ ip ? "Wi-Fi · " + ip : "连接无线设备" }}
