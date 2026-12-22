@@ -367,14 +367,23 @@ class Host {
             res.Headers["X-Content-Type-Options"]="nosniff";
             byte[] payload=page;
             bool flash=req.Url.AbsolutePath=="/flash";
-            if(flash || req.Url.AbsolutePath=="/bridge") {
+            bool bundled=req.Url.AbsolutePath=="/bundled-firmware";
+            if(flash || bundled || req.Url.AbsolutePath=="/bridge") {
                 if(!IPAddress.IsLoopback(req.RemoteEndPoint.Address) ||
                    "http://"+req.UserHostName!=origin || req.Headers["Origin"]!=origin ||
                    req.HttpMethod!="POST" || req.Headers["X-PlugPet"]!="1" ||
                    req.ContentLength64<1 || req.ContentLength64>(flash?0x1f0000:65536)) {res.StatusCode=403;return;}
                 res.ContentType="application/json; charset=utf-8";
                 try {
-                    if(flash) payload=utf.GetBytes(json.Serialize(Flash(req)));
+                    if(bundled) {
+                        var data=File.ReadAllBytes(Path.Combine(root,"ESP_Firmware","firmware.bin"));
+                        Require(data.Length<=0x1f0000,"随包固件过大");
+                        ValidateFirmware(data);
+                        var info=(Map)json.DeserializeObject(File.ReadAllText(Path.Combine(root,"manifest.json")));
+                        Require(Digest(data)==(string)info["firmwareSha256"],"随包固件与清单不一致");
+                        res.ContentType="application/octet-stream";
+                        payload=data;
+                    } else if(flash) payload=utf.GetBytes(json.Serialize(Flash(req)));
                     else using(var r=new StreamReader(req.InputStream,utf))
                         payload=utf.GetBytes(json.Serialize(Api((Map)json.DeserializeObject(r.ReadToEnd()))));
                 } catch(Exception e) {res.StatusCode=400;payload=utf.GetBytes(json.Serialize(new {error=e.Message}));}

@@ -1,3 +1,4 @@
+import { listReleases } from "./releases";
 import { ref } from "vue";
 import { bridge, localHost } from "./bridge";
 
@@ -27,10 +28,7 @@ export async function checkUpdate() {
   latest.value="";
   note.value="正在查询 GitHub Releases…";
   try {
-    const res=await fetch("https://api.github.com/repos/yukModule/PlugPet/releases?per_page=100",
-      {cache:"no-store",signal:AbortSignal.timeout(15000)});
-    if (!res.ok) throw Error("GitHub HTTP "+res.status);
-    const list:Entry[]=await res.json();
+    const list:Entry[]=await listReleases();
     const candidates=list.filter(r=>!r.draft && /^firmware-(pre|main)-[0-9]{6}$/.test(r.tag_name)
       && r.prerelease===r.tag_name.startsWith("firmware-pre-")
       && (!r.prerelease || channel.value==="pre")

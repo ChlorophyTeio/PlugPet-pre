@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {version as webVersion, available, channel as webChannel, working, note as updateNote, install, checkUpdate, hasBackup, releases} from "./webUpdate";
 import Files from "./Files.vue";
+import { listReleases } from "./releases";
 import { bridge, localHost } from "./bridge";
 import { ref, computed, watch, onUnmounted } from "vue";
 import { Wifi, Monitor, ArrowUp, Clock3, UploadCloud, RefreshCw, Usb } from "lucide-vue-next";
@@ -268,13 +269,21 @@ async function fetchFirmware() {
   try {
     if (!crypto.subtle) throw Error("请通过本机 127.0.0.1 打开 WebUI");
     const repo = "yukModule/PlugPet";
-    const response = await fetch("https://api.github.com/repos/"+repo+"/releases?per_page=100", {
-      signal: AbortSignal.timeout(15000), cache: "no-store"
-    });
-    if (!response.ok) throw Error("GitHub 查询失败 HTTP "+response.status);
-    type Release = { tag_name:string; draft:boolean; prerelease:boolean; published_at:string;
-      assets:{name:string; size:number; digest:string}[] };
-    const releases: Release[] = await response.json();
+    if (channel.value === "bundle") {
+      releaseNote.value = "正在校验随包固件…";
+      const response = await fetch("/bundled-firmware", {
+        method:"POST", headers:{"X-PlugPet":"1"}, body:"{}", signal:AbortSignal.timeout(8000)
+      });
+      if (!response.ok) throw Error(response.status === 404 ? "请重启新版 PlugPetWeb 服务" :
+        (await response.json()).error || "读取随包固件失败");
+      const data = await response.arrayBuffer();
+      const id = new TextDecoder().decode(data.slice(48,80)).split("\0")[0];
+      if (!id.startsWith("ppnet-")) throw Error("随包固件格式无效");
+      file.value = new File([data],id+".bin");
+      releaseNote.value = "随包固件 " + id + " · SHA-256 已验证，未查询线上版本";
+      return;
+    }
+    const releases = await listReleases();
     const latest = (branch: string) => releases.filter(r => !r.draft && r.prerelease === (branch==="pre") &&
       r.tag_name.startsWith("firmware-"+branch+"-") && /^[a-zA-Z0-9._-]+$/.test(r.tag_name))
       .sort((a,b)=>b.published_at.localeCompare(a.published_at))[0];
@@ -299,7 +308,7 @@ async function fetchFirmware() {
     const number = release.tag_name.replace(/^firmware-(main|pre)-/, "");
     releaseNote.value = (channel.value === "main" ? "正式版 " : release === stable ? "预览版与正式版相同 " : "预览版 ") + number + (firmwareLabel(version) === number ? "" : " · " + firmwareLabel(version)) + " · SHA-256 已验证";
   } catch(e) {
-    releaseNote.value = String(e)+"。可切换到本地 BIN。";
+    releaseNote.value = (e instanceof Error ? e.message : String(e)) + (localHost && channel.value !== "bundle" ? "。可选择随包固件或本地 BIN。" : "。可切换到本地 BIN。");
   } finally { downloading.value=false; }
 }
 const otaNote = ref("");
@@ -735,11 +744,12 @@ async function flashUsb() {
                 <select v-model="channel" @change="changeChannel" :disabled="uploading || downloading">
                   <option value="main">正式版 · main</option>
                   <option value="pre">预览版 · pre</option>
+                  <option v-if="localHost" value="bundle">随包固件 · 离线</option>
                   <option value="local">本地 BIN</option>
                 </select>
               </label>
               <button v-if="channel !== 'local'" class="outline" :disabled="downloading || uploading" @click="fetchFirmware">
-                {{ downloading ? "获取中…" : file ? "重新获取" : "获取最新固件" }}
+                {{ downloading ? "获取中…" : file ? "重新获取" : channel === "bundle" ? "读取随包固件" : "获取最新固件" }}
               </button>
               <input v-else aria-label="本地 BIN" :disabled="uploading" type="file" accept=".bin"
                 @change="file = ($event.target as HTMLInputElement).files?.[0]" />

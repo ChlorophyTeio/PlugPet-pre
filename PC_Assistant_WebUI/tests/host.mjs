@@ -6,6 +6,7 @@ import {
   copyFileSync,
   mkdirSync,
   readFileSync,
+  writeFileSync,
   rmSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +24,9 @@ test(
     await new Promise((r) => server.close(r));
     const root = mkdtempSync(join(tmpdir(), "plugpet-host-"));
     mkdirSync(join(root, "PC_Monitor/M_patch/activity"), { recursive: true });
+    mkdirSync(join(root, "ESP_Firmware"));
     for (const file of [
+      "manifest.json", "ESP_Firmware/firmware.bin",
       "PlugPetWeb.exe",
       "Start_WebUI.bat",
       "PlugPetBus.dll",
@@ -48,8 +51,8 @@ test(
       },
     });
     const origin = "http://127.0.0.1:" + port;
-    const post = (body, site = origin) =>
-      fetch(origin + "/bridge", {
+    const post = (body, site = origin, path = "/bridge") =>
+      fetch(origin + path, {
         method: "POST",
         headers: {
           Origin: site,
@@ -75,6 +78,13 @@ test(
         (await post({ op: "monitor" }, "https://example.com")).status,
         403,
       );
+      const bundle = (site = origin) => post({}, site, "/bundled-firmware");
+      assert.equal((await bundle("https://example.com")).status,403);
+      const bin = await bundle();
+      assert.equal(bin.status,200);
+      assert.deepEqual(Buffer.from(await bin.arrayBuffer()),readFileSync(join(root,"ESP_Firmware/firmware.bin")));
+      writeFileSync(join(root,"manifest.json"),'{"firmwareSha256":"bad"}');
+      assert.equal((await bundle()).status,400);
       const cast = {op: "backgroundCast", action: "status"};
       assert.equal((await post({...cast, action:"start", source:"unknown"})).status,400);
       assert.equal((await post(cast, "https://example.com")).status, 403);
