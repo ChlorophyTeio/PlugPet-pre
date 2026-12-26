@@ -4,7 +4,10 @@ import { onMounted } from "vue";
 import { initUpdate, available, version as webVersion } from "./webUpdate";
 onMounted(initUpdate);
 onMounted(() => {
-  if (location.hash === "#updates") {
+  if (location.hash === "#terminal" || location.hash === "#plugins") {
+    navigate(location.hash === "#terminal" ? "设备串口" : "插件管理");
+    history.replaceState(null, "", location.pathname + location.search);
+  } else if (location.hash === "#updates") {
     navigate("网络与系统");
     nextTick(() => network.value?.jump("web"));
     history.replaceState(null, "", location.pathname + location.search);
@@ -1386,6 +1389,18 @@ const connected = ref(false),
   busy = ref(false),
   command = ref("cn:esp"),
   lines = ref<string[]>([]);
+const logFilter = ref("");
+const frozen = ref<string[] | null>(null);
+const visibleLines = computed(() => {
+  const term = logFilter.value.trim().toLowerCase();
+  return (frozen.value ?? lines.value).filter(line => !term || line.toLowerCase().includes(term)).reverse();
+});
+async function copyLog() {
+  try {
+    await navigator.clipboard.writeText(visibleLines.value.join("\n"));
+    toast("已复制当前日志");
+  } catch { toast("无法访问剪贴板，请选择日志手动复制"); }
+}
 let port: any, reader: any;
 const ports = ref<Port[]>([]),
   selectedPort = ref(""),
@@ -1456,6 +1471,7 @@ import {
   writeCanvas,
   crc,
   ConfigTimeout,
+  ConfigDeviceError,
   configReply,
   matchesReply,
 } from "./workspace";
@@ -1471,7 +1487,7 @@ function ask(s: string): Promise<string> {
           ? "回读界面"
           : op === "cfg:web"
             ? "准备写入界面"
-            : op === "cfg:read"
+            : op === "cfg:read" || op === "cfg:pluginread"
               ? "读取配置，偏移 " + offset
               : op === "cfg:data"
                 ? "发送配置，偏移 " + offset
@@ -1487,12 +1503,12 @@ function ask(s: string): Promise<string> {
       reply = undefined;
       if (error) reject(error);
       else if (
-        (op === "cfg:read" || op === "cfg:webread") &&
+        (op === "cfg:read" || op === "cfg:webread" || op === "cfg:pluginread") &&
         value === "cfg:err,offset"
       )
         resolve(value);
       else if (value.startsWith("cfg:err,"))
-        reject(Error(stage + "，设备拒绝操作：" + value.slice(8)));
+        reject(new ConfigDeviceError(stage, value.slice(8)));
       else resolve(value);
     }
     const sent = send(s);
@@ -2391,7 +2407,8 @@ async function connect(com = "", ip = "") {
       v-show="panel === '插件管理'"
       class="modal toolPage pluginsPage"
     >
-      <PluginManager v-if="localHost" ref="manager" />
+      <PluginManager v-if="localHost" ref="manager" :ask="ask" :connected="connected"
+        :link="shared || 'Web Serial'" :transferring="transfer || busy" @transfer="transfer = $event" />
       <div class="offlinePlugins" v-else>
         <Puzzle />
         <h2>连接本机插件服务</h2>
@@ -2409,6 +2426,12 @@ async function connect(com = "", ip = "") {
     <div v-if="panel === '设备串口'" class="modal toolPage serialPage">
       <div class="portCard">
         <h2><Usb />设备连接</h2>
+        <div class="linkState" :class="{online:connected}" role="status">
+          <strong>{{ connected ? shared || "Web Serial" : "未连接" }}</strong>
+          <span>{{ connected ? identified ? "ESP32 已应答" : "等待设备握手" : "选择串口或连接已配对的设备" }}</span>
+        </div>
+        <button v-if="!connected" class="wirelessShortcut" :disabled="busy"
+          @click="navigate('网络与系统'); nextTick(() => network?.jump('connect'))"><Wifi />无线连接</button>
         <template v-if="localHost && !connected">
           <div class="actions" style="margin-top: 14px">
             <select
@@ -2433,10 +2456,7 @@ async function connect(com = "", ip = "") {
             {{ bridgeStatus || "可与 Monitor 共用串口，请先断开旧版上位机。" }}
           </p>
         </template>
-        <p v-if="connected">
-          {{ shared.startsWith("Wi-Fi ") ? shared : shared ? "本机桥接 · " + shared : "Web Serial" }} ·
-          {{ identified ? "ESP32 已应答" : "等待 bk:esp" }}
-        </p>
+
         <button v-if="connected && !ntpActive" :disabled="syncing || transfer" @click="syncClock">
           {{ syncing ? "同步中…" : "同步电脑时间" }}
         </button>
@@ -2449,7 +2469,12 @@ async function connect(com = "", ip = "") {
         </p>
       </div>
       <div class="logCard">
-        <h2><Terminal />串口日志</h2>
+        <h2><Terminal />串口日志 <span class="grow"></span><small>{{ frozen ? "已暂停显示" : "最新在前" }} · {{ visibleLines.length }} 行</small></h2>
+        <div class="logTools">
+          <input type="search" v-model="logFilter" placeholder="筛选日志" aria-label="筛选日志" />
+          <button :aria-pressed="!!frozen" @click="frozen = frozen ? null : lines.slice()">{{ frozen ? "恢复显示" : "暂停显示" }}</button>
+          <button :disabled="!visibleLines.length" @click="copyLog">复制结果</button>
+        </div>
         <div class="actions">
           <button :disabled="!connected" @click="send('sd:info')">
             开机耗时与卡信息
@@ -2460,6 +2485,7 @@ async function connect(com = "", ip = "") {
           <button
             @click="
               lines = [];
+              frozen = null;
               reportBoot = '';
             "
           >
@@ -2467,11 +2493,7 @@ async function connect(com = "", ip = "") {
           </button>
         </div>
         <p v-if="reportBoot">{{ reportBoot }}</p>
-        <pre :class="{ quiet: !lines.length }">{{
-          !lines.length
-            ? "等待设备返回数据…"
-            : lines.slice().reverse().join("\n")
-        }}</pre>
+        <pre class="logView" tabindex="0" aria-label="日志内容"><span v-if="!visibleLines.length">{{ logFilter ? "没有匹配的日志" : frozen ? "已暂停显示，仍在接收数据" : "等待设备返回数据…" }}</span><span v-for="(line,i) in visibleLines" :key="i" :class="{outgoing:line.startsWith('→')}">{{ line }}</span></pre>
         <div class="actions">
           <button
             v-for="cmd in ['cn:esp', 'sa:list', 'sa:stop', 'ev:12']"
@@ -2480,10 +2502,10 @@ async function connect(com = "", ip = "") {
             {{ cmd }}
           </button>
         </div>
-        <form @submit.prevent="send(command)">
-          <input aria-label="串口指令" v-model="command" /><button
+        <form class="sendLine" @submit.prevent="command.trim() && send(command)">
+          <input aria-label="串口指令" placeholder="输入指令，按 Enter 发送" v-model="command" /><button
             class="primary"
-            :disabled="!connected"
+            :disabled="!connected || !command.trim()"
           >
             发送
           </button>

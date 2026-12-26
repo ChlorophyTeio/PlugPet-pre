@@ -1356,3 +1356,38 @@ button:active:not(:disabled) {filter:brightness(.93)}
   .deviceTile .miniDisplay { transition: transform .18s; }
   .deviceTile:enabled:hover .miniDisplay { transform: translateY(-2px); }
 }
+
+.serialPage .linkState {
+  display: grid;
+  gap: 6px;
+  border-radius: 10px;
+  background: var(--surface);
+  padding: 14px;
+  overflow-wrap: anywhere;
+}
+.linkState strong::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  margin-right: 8px;
+  background: var(--quiet);
+}
+.linkState.online strong::before { background: var(--accent); }
+.linkState span, .logCard h2 small { font-size: 12px; font-weight: 400; color: var(--quiet); }
+.portCard .wirelessShortcut { width: 100%; background: var(--wash); color: var(--accent); margin-top: 12px; }
+.portCard .actions button { flex: 1; }
+.portCard p { font-size: 13px; line-height: 1.7; }
+.logCard .logTools { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
+.logTools input { width: 0; flex: 1 1 130px; }
+.logTools [aria-pressed=true] { color: var(--accent); background: var(--wash); }
+.logCard .logView { background: var(--surface); color: inherit; overflow: auto; margin: 12px 0; }
+.logView span { display: block; min-height: 1.65em; }
+.logView .outgoing { color: var(--accent); }
+.logCard .sendLine { margin-top: 10px; }
+.logCard .sendLine input { width: 0; }
+@media(max-width: 900px) {
+  .serialPage { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(500px,70vh); }
+  .portCard .actions select { flex-basis: 45% !important; }
+}

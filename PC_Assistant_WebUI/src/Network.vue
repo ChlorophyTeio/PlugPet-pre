@@ -872,7 +872,18 @@ async function flashUsb() {
 </template>
 <style scoped>
 .net {container-type:inline-size}
-.quickNav {display:flex;gap:4px;padding:5px;margin:14px 0 20px;background:var(--pane);border:1px solid var(--line);border-radius:12px;overflow:auto}
+.quickNav {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(142px, 1fr));
+  height: auto;
+  overflow: visible;
+  gap: 4px;
+  padding: 5px;
+  margin: 14px 0 20px;
+  background: var(--pane);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
 .quickNav button {flex:1;white-space:nowrap;background:transparent;color:var(--quiet);padding:12px 10px;border-radius:8px}
 .quickNav button:hover {background:var(--surface);color:inherit}
 .quickNav button[aria-pressed=true] {background:var(--wash);color:var(--accent);box-shadow:inset 0 -2px var(--accent)}
@@ -891,7 +902,7 @@ h3 {flex-wrap:wrap}
 @container (max-width: 790px) {
   .wrap .columns {grid-template-columns:minmax(0,1fr)}
   .wrap section,.wrap header {padding:16px}
-  .quickNav {flex-wrap:wrap}
+  .quickNav {grid-template-columns:repeat(2,minmax(0,1fr))}
   .quickNav button {font-size:13px}
 }
 

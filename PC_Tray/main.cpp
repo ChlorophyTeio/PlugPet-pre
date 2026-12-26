@@ -12,7 +12,7 @@ constexpr auto mon=L"PC_Monitor\\PC_Monitor.exe";
 constexpr auto web=L"PlugPetWeb.exe";
 constexpr auto flash=L"PlugPetFlash.exe";
 enum Action { Open=1, Toggle, Restart, Copy, Port, Lan, AutoWeb, Monitor,
-              AutoMon, Log, Reload, Flash, Folder, Login, Exit, GitHub, Updates, DesktopUpdates };
+              AutoMon, Log, Reload, Flash, Folder, Login, Exit, GitHub, Updates, DesktopUpdates, TerminalPage, PluginsPage };
 HWND window;
 NOTIFYICONDATAW icon{};
 wchar_t root[MAX_PATH], config[MAX_PATH], login[MAX_PATH+4];
@@ -189,13 +189,13 @@ int startWeb(int desired,bool access) {
     else if(access && !bound) warn(L"局域网监听失败，当前仅允许本机访问。");
     return actual;
 }
-void openWeb(bool copy=false,bool updates=false) {
+void openWeb(bool copy=false,const wchar_t *section=nullptr) {
     int actual=status();
     if(!actual && !copy) actual=startWeb(port,lan);
     if(!actual) return;
     wchar_t url[64]{};
     swprintf(url,64,L"http://127.0.0.1:%d/",actual);
-    if(updates) lstrcatW(url,L"#updates");
+    if(section) lstrcatW(url,section);
     if(!copy) { ShellExecuteW(window,L"open",url,nullptr,nullptr,SW_SHOW);return; }
     if(!OpenClipboard(window)) return;
     HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,sizeof(url));
@@ -285,7 +285,9 @@ void dispatch(int cmd) {
         break;
     }
     case DesktopUpdates: run(L"PlugPetUpdate.exe");break;
-    case Updates: openWeb(false,true);break;
+    case Updates: openWeb(false,L"#updates");break;
+    case PluginsPage: openWeb(false,L"#plugins");break;
+    case TerminalPage: openWeb(false,L"#terminal");break;
     case GitHub:
         if(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",L"https://github.com/yukModule/PlugPet",
                                                    nullptr,nullptr,SW_SHOWNORMAL))<=32)
@@ -296,20 +298,35 @@ void dispatch(int cmd) {
 void item(HMENU menu,int id,const wchar_t *label,bool checked=false,bool enabled=true) {
     AppendMenuW(menu,MF_STRING|(checked?MF_CHECKED:0)|(enabled?0:MF_GRAYED),id,label);
 }
+void refreshTip() {
+    int actual=status();
+    wchar_t webState[42]=L"WebUI 已停止";
+    if(actual) swprintf(webState,42,L"WebUI :%d",actual);
+    wchar_t tip[128];
+    swprintf(tip,128,L"PlugPet  ·  %ls  ·  监控%ls\n双击打开控制面板，中键打开串口终端",
+             webState,monitor()?L"运行中":L"已停止");
+    if(lstrcmpW(icon.szTip,tip)) {
+        lstrcpynW(icon.szTip,tip,128);
+        Shell_NotifyIconW(NIM_MODIFY,&icon);
+    }
+}
 void menu() {
     bool access=lan;
     int actual=status(&access);
     bool active=monitor()!=nullptr;
     HMENU main=CreatePopupMenu(),w=CreatePopupMenu(),m=CreatePopupMenu();
-    item(main,Open,L"打开控制面板");
+    HMENU settings=CreatePopupMenu();
+    item(main,Open,L"打开控制面板\t双击");
+    item(main,PluginsPage,L"插件管理");
+    item(main,TerminalPage,L"串口终端\t中键");
     SetMenuDefaultItem(main,Open,FALSE);
     AppendMenuW(main,MF_SEPARATOR,0,nullptr);
-    item(m,Monitor,L"启用行为监控",active);
+    item(m,Monitor,active?L"停止行为监控":L"启动行为监控");
     item(m,AutoMon,L"随 PlugPet 启动",setting(L"Monitor",true));
     item(m,Reload,L"重载插件",false,active);
     item(m,Log,L"运行日志",false,active);
     AppendMenuW(main,MF_POPUP,(UINT_PTR)m,active?L"行为监控 · 运行中":L"行为监控 · 已停止");
-    item(w,Toggle,L"启用 WebUI",actual);
+    item(w,Toggle,actual?L"停止服务":L"启动服务");
     item(w,AutoWeb,L"随 PlugPet 启动",setting(L"Web"));
     item(w,Copy,L"复制本机地址",false,actual);
     item(w,Restart,L"重启服务",false,actual);
@@ -320,13 +337,16 @@ void menu() {
     item(w,Lan,L"允许局域网访问",lan);
     swprintf(label,96,L"WebUI · %ls :%d",access?L"局域网":L"本机",actual);
     AppendMenuW(main,MF_POPUP,(UINT_PTR)w,actual?label:L"WebUI · 已停止");
+    AppendMenuW(main,MF_SEPARATOR,0,nullptr);
     item(main,Flash,L"固件烧录…");
     item(main,Folder,L"打开资源目录");
     AppendMenuW(main,MF_SEPARATOR,0,nullptr);
-    item(main,Login,L"开机自启",autostart());
-    item(main,DesktopUpdates,L"桌面程序更新…");
-    item(main,Updates,L"WebUI 更新…");
-    item(main,GitHub,L"Github");
+    item(settings,Login,L"开机自启",autostart());
+    AppendMenuW(settings,MF_SEPARATOR,0,nullptr);
+    item(settings,DesktopUpdates,L"桌面程序更新…");
+    item(settings,Updates,L"WebUI 更新…");
+    item(settings,GitHub,L"GitHub");
+    AppendMenuW(main,MF_POPUP,(UINT_PTR)settings,L"设置与更新");
     item(main,Exit,L"退出 PlugPet");
     POINT pt;
     GetCursorPos(&pt);
@@ -340,7 +360,13 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     if(taskbar && msg==taskbar) Shell_NotifyIconW(NIM_ADD,&icon);
     switch(msg) {
     case WM_APP+1:
-        if(lp==WM_RBUTTONUP) menu();
+        if(lp==WM_MOUSEMOVE) {
+            static ULONGLONG last=0;
+            ULONGLONG now=GetTickCount64();
+            if(!last || now-last>3000) { last=now; refreshTip(); }
+        }
+        if(lp==WM_MBUTTONUP) openWeb(false,L"#terminal");
+        if(lp==WM_RBUTTONUP || lp==WM_CONTEXTMENU) menu();
         if(lp==WM_LBUTTONDBLCLK) openWeb();
         return 0;
     case WM_COMMAND: dispatch(LOWORD(wp));return 0;

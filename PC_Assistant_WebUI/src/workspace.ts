@@ -129,6 +129,13 @@ export function crc(bytes: Uint8Array) {
 type Exchange = (cmd: string) => Promise<string>;
 type Progress = (n: number) => void;
 export class ConfigTimeout extends Error {}
+export class ConfigDeviceError extends Error {
+  readonly code: string;
+  constructor(stage: string, code: string) {
+    super(stage + "，设备拒绝操作：" + code);
+    this.code = code;
+  }
+}
 export class ReadOffsetError extends Error {}
 export function configReply(line: string) {
   const clean = line.replace(/\x1b\[[0-9;]*m/g, "").trim();
@@ -141,13 +148,13 @@ export function configReply(line: string) {
 export function matchesReply(command: string, line: string) {
   if (line.startsWith("cfg:err,")) return true;
   const [op, offset, hex] = command.split(",");
-  if (op === "cfg:read" || op === "cfg:webread")
+  if (op === "cfg:pluginread" || op === "cfg:read" || op === "cfg:webread")
     return line.startsWith("cfg:file,") && line.split(",")[3] === offset;
   if (op === "cfg:end" || op === "cfg:image") return line === "cfg:ok";
   return (
     line ===
     "cfg:ack," +
-      (op === "cfg:begin" || op === "cfg:web"
+      (op === "cfg:plugins" || op === "cfg:begin" || op === "cfg:web"
         ? 0
         : Number(offset) + hex.length / 2)
   );
@@ -155,7 +162,7 @@ export function matchesReply(command: string, line: string) {
 export async function readDevice(
   ask: Exchange,
   progress: Progress,
-  web?: number,
+  web?: number | "plugins",
 ) {
   try {
     return await readSnapshot(ask, progress, web);
@@ -166,7 +173,7 @@ export async function readDevice(
     return readSnapshot(ask, progress, web);
   }
 }
-async function readSnapshot(ask: Exchange, progress: Progress, web?: number) {
+async function readSnapshot(ask: Exchange, progress: Progress, web?: number | "plugins") {
   const bytes = new Uint8Array(65536);
   let offset = 0,
     size = 0,
@@ -175,6 +182,7 @@ async function readSnapshot(ask: Exchange, progress: Progress, web?: number) {
     const reply = await ask(
       web === undefined
         ? "cfg:read," + offset
+        : web === "plugins" ? "cfg:pluginread," + offset
         : "cfg:webread," + offset + "," + web,
     );
     if (reply === "cfg:err,offset")
@@ -263,12 +271,13 @@ async function sendText(
   ask: Exchange,
   progress: Progress,
   web = "",
+  plugins = false,
 ) {
   const data = enc.encode(text);
   if (!data.length || data.length > 65536)
     throw Error("文本大小应为 1–65536 字节");
   let result = await ask(
-    (web ? "cfg:web," : "cfg:begin,") + data.length + "," + crc(data) + web,
+    (plugins ? "cfg:plugins," : web ? "cfg:web," : "cfg:begin,") + data.length + "," + crc(data) + web,
   );
   for (let i = 0; i < data.length;) {
     if (result !== "cfg:ack," + i) throw Error("写入偏移错误，已停止");
@@ -287,4 +296,24 @@ async function sendText(
     (await ask("cfg:end")) !== "cfg:ok"
   )
     throw Error("设备未确认写入");
+}
+
+export async function readPlugins(ask: Exchange, progress: Progress) {
+  try {
+    return await readDevice(ask, progress, "plugins");
+  } catch (error) {
+    if (error instanceof ConfigDeviceError && error.code === "missing") return null;
+    throw error;
+  }
+}
+
+export async function writePlugins(text: string, previous: string | null, ask: Exchange, progress: Progress) {
+  const base = previous === null ? "new" : crc(enc.encode(previous));
+  try {
+    await sendText(text, ask, progress, "," + base, true);
+  } catch (error) {
+    if (!(error instanceof ConfigTimeout)) throw error;
+    // A lost final ACK can mean the new file is already installed.
+  }
+  if (await readPlugins(ask, progress) !== text) throw Error("插件配置回读不一致，请重新读取设备");
 }

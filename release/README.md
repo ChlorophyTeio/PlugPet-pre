@@ -88,3 +88,7 @@ utils\UI_scan.bat COM7 0 6 -IntervalMs 1000 -NoPause
 ## WebUI 有线烧录
 
 运行 Start_WebUI.bat，在本机 127.0.0.1 打开「网络与系统 → 有线烧录」。退出占用串口的 PC_Monitor，断开 WebUI 连接，选择 COM 口和 ESP_Firmware/firmware.bin，确认后保持供电。仅支持 ESP32-S3 的 PlugPet ppnet 应用镜像。工具使用内置引导与分区表，重置 OTA 启动槽，不替换发布目录中的文件。若卡在 Connecting，按住 BOOT，点按 RESET，松开 BOOT。
+
+### 261220 使用提示
+
+托盘中键直达串口终端，右键可打开插件管理。更新同版 WebUI 和 ESP32 固件后，连接 UART 或已配对的 Wi-Fi，保存本机插件设置并点击「上传到设备」。换电脑后在本机安装相同插件，点击「从设备恢复」。插件配置独立保存在 TF 卡 /plugins.txt，手工备份 TF 卡时请一并保留该文件。请只从可信设备恢复，DLL 始终在 Windows 上运行。
