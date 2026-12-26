@@ -960,7 +960,7 @@ async function flashUsb() {
               <button v-if="hasBackup" :disabled="working || connected || busy || uploading || flashing" @click="install(true)">恢复上一版页面</button>
             </template>
             <small v-else>请在服务所在电脑通过 127.0.0.1 打开更新功能。</small>
-            <small>此处仅更新 WebUI。托盘、监控和服务程序请下载 Windows 完整包，退出 PlugPet 后再替换，保留配置和素材。</small>
+            <small>此处仅更新 WebUI。更新托盘、监控和烧录工具，请右键 PlugPet 托盘 → 桌面程序更新。旧版没有此入口时请下载完整包。</small>
             <a :href="releases" target="_blank" rel="noopener" style="color:var(--accent)">下载完整包（含服务程序） ↗</a>
           </section>
       </div>
