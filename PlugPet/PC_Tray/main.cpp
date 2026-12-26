@@ -143,6 +143,19 @@ bool stopWeb() {
     if(!done) warn(L"WebUI 尚未退出。请断开串口、停止投屏或等待烧录和更新完成。旧版服务请从原窗口关闭。");
     return done;
 }
+bool lowIntegrity() {
+    HANDLE token;
+    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token)) return false;
+    alignas(TOKEN_MANDATORY_LABEL) BYTE buffer[sizeof(TOKEN_MANDATORY_LABEL)+SECURITY_MAX_SID_SIZE];
+    DWORD size;
+    bool low=false;
+    if(GetTokenInformation(token,TokenIntegrityLevel,buffer,sizeof(buffer),&size)) {
+        auto sid=reinterpret_cast<TOKEN_MANDATORY_LABEL*>(buffer)->Label.Sid;
+        low=*GetSidSubAuthority(sid,0)<SECURITY_MANDATORY_MEDIUM_RID;
+    }
+    CloseHandle(token);
+    return low;
+}
 int startWeb(int desired,bool access) {
     HANDLE h=process(web);
     if(!h) {
@@ -159,8 +172,20 @@ int startWeb(int desired,bool access) {
     bool bound=false;
     for(int i=0;i<100 && WaitForSingleObject(h,40)==WAIT_TIMEOUT;i++)
         if((actual=endpoint(h,&bound))) break;
+    DWORD code=STILL_ACTIVE;
+    if(!actual) GetExitCodeProcess(h,&code);
     CloseHandle(h);
-    if(!actual) warn(L"服务未就绪，请检查端口占用、程序版本与监听权限。");
+    if(!actual) {
+        if(lowIntegrity()) {
+            warn(L"托盘在 Windows 低完整性环境中运行，WebUI 无法启动。请退出托盘，将完整包解压到新的普通用户目录，再运行 PlugPet.exe。");
+        } else if(code==STILL_ACTIVE) {
+            warn(L"WebUI 仍在启动或版本不匹配。请稍后重试，或检查 PlugPetWeb.exe 是否与托盘来自同一发布包。");
+        } else {
+            wchar_t msg[180];
+            swprintf(msg,180,L"WebUI 启动失败（端口 %d，退出码 %lu）。请检查端口占用，或运行 Start_WebUI.bat 查看错误详情。",desired,code);
+            warn(msg);
+        }
+    }
     else if(access && !bound) warn(L"局域网监听失败，当前仅允许本机访问。");
     return actual;
 }
