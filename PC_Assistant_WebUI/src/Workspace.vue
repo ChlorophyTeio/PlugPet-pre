@@ -2,6 +2,7 @@
 import { ref, computed } from "vue";
 import Media from "./Media.vue";
 const media = ref(false);
+const manualMode = ref(false);
 import { watch, watchEffect } from "vue";
 import { defaults, thresholds, type sample } from "./touch";
 const scale = computed(() =>
@@ -30,6 +31,7 @@ import {
   Download,
   Upload,
   Usb,
+  Wifi,
   Play,
   Trash2,
   ChevronUp,
@@ -57,10 +59,12 @@ const props = defineProps<{
 const emit = defineEmits<{
   backup: [];
   connect: [];
+  network: [];
   transfer: [boolean];
   use: [string];
 }>();
 const local = "plugpet.config.v1";
+const landing = computed(() => !media.value && !tuning.value && !text.value && !manualMode.value);
 const text = ref(""),
   status = ref("打开本地 config.txt，或连接 ESP32 后读取设备配置。"),
   source = ref("未加载");
@@ -390,7 +394,7 @@ async function transfer(write: boolean) {
         </button>
       </div>
 
-      <div class="files">
+      <div class="files" v-show="!landing">
         <input hidden ref="input" type="file" accept=".txt" @change="open" />
         <input
           hidden
@@ -411,7 +415,8 @@ async function transfer(write: boolean) {
       </div>
     </div>
     <div class="desk">
-      <div class="bar" :inert="writingMedia">
+      <div class="bar" v-show="!landing" :inert="writingMedia">
+        <button v-if="manualMode && !text && !tuning && !media" @click="manualMode = false">选择配置来源</button>
         <div class="device"><i :class="{online:connected}" />{{connected ? link + " 已连接" : "设备未连接"}}</div><span class="grow" />
         <button @click="emit('connect')">
           <Usb />{{ connected ? "断开" : "连接设备" }}
@@ -430,7 +435,7 @@ async function transfer(write: boolean) {
           <Upload />写入配置
         </button>
       </div>
-      <div class="summaryLine">
+      <div class="summaryLine" v-show="!landing">
         <b :title="source">{{ source }}</b><span>
           {{ cfg.resources.filter((r) => r.kind === "anim").length }} 个动画 ·
           {{ cfg.resources.filter((r) => r.kind === "img").length }} 张图片 ·
@@ -567,7 +572,31 @@ async function transfer(write: boolean) {
           </div>
         </div>
         <p v-if="thresholdError" class="warning">{{ thresholdError }}</p>
-        <div class="columns" v-show="!media && !tuning">
+        <section class="workStart" v-if="landing">
+          <h2>设置触摸事件</h2>
+          <p>选择配置来源，为开机和三个触摸键分配动作。</p>
+          <div class="workSources">
+            <button @click="connected ? transfer(false) : emit('connect')">
+              <Wifi v-if="connected && wifiIp" /><Usb v-else /><strong>{{ connected ? "读取设备配置" : "连接 USB" }}</strong>
+              <span>{{ connected ? link + " · 读取 config.txt" : "连接串口后读取桌宠配置" }}</span>
+            </button>
+            <button @click="folder?.click()">
+              <Folder /><strong>打开目录</strong>
+              <span>从 sdcard 加载配置和素材</span>
+            </button>
+            <button @click="input?.click()">
+              <FolderOpen /><strong>打开配置</strong>
+              <span>选择本地 config.txt，离线编辑事件</span>
+            </button>
+          </div>
+          <div class="startActions">
+            <button v-if="!connected" class="outline" @click="emit('network')"><Wifi />无线连接</button>
+            <button @click="manualMode = true">直接编辑指令</button>
+            <button v-if="connected" @click="emit('backup')"><Download />备份设备配置</button>
+            <button v-if="connected" @click="emit('connect')">断开连接</button>
+          </div>
+        </section>
+        <div class="columns" v-show="!media && !tuning && !landing">
           <div class="events">
             <h4>选择事件</h4>
             <button
@@ -684,6 +713,49 @@ async function transfer(write: boolean) {
   </fieldset>
 </template>
 <style scoped>
+.workStart {
+  padding: 0;
+  border: none;
+  max-width: 960px;
+  margin: clamp(24px, 9vh, 100px) auto 0;
+}
+.workStart h2 { margin: 0; font-size: 26px; }
+.workStart p { color: var(--quiet); margin: 10px 0 24px; }
+.workSources {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(10px, 1.5vw, 20px);
+}
+.workSources button {
+  display: flex;
+  align-items: flex-start;
+  justify-content: flex-start;
+  flex-direction: column;
+  padding: clamp(14px, 2vw, 28px);
+  background: var(--pane);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  text-align: left;
+  white-space: normal;
+}
+.workSources button:is(:hover,:focus-visible) { border-color: var(--accent); }
+.workSources svg {
+  width: 44px;
+  height: 44px;
+  padding: 10px;
+  color: var(--accent);
+  background: var(--wash);
+  border-radius: 12px;
+  margin-bottom: 20px;
+}
+.workSources strong { font-size: 17px; }
+.workSources span { font-size: 13px; color: var(--quiet); line-height: 1.7; overflow-wrap: anywhere; }
+.startActions { display: flex; align-items: center; gap: 10px; margin-top: 24px; flex-wrap: wrap; }
+@media (max-height: 650px) {
+  .workStart { margin-top: 16px; }
+  .workSources svg { margin-bottom: 4px; }
+}
+
 .reading {
   --signal: #067da5;
   font-variant-numeric: tabular-nums;

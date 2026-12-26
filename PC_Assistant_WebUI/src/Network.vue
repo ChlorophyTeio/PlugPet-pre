@@ -587,7 +587,8 @@ async function flashUsb() {
             </button>
           </div>
           <form class="netRow" @submit.prevent="paired && !wifiPairing && $emit('wireless', ip)">
-            <input aria-label="无线设备 IPv4" placeholder="输入设备 IP" v-model.trim="ip" :disabled="wifiPairing" />
+            <label for="wirelessIP">设备 IP</label>
+            <input id="wirelessIP" aria-label="无线设备 IPv4" placeholder="例如 192.168.1.100" v-model.trim="ip" :disabled="wifiPairing" />
             <button v-if="paired" class="primary" :disabled="!ip || busy || wifiPairing">
               {{ busy ? "连接中…" : "无线连接" }}
             </button>
@@ -918,10 +919,36 @@ h3 {flex-wrap:wrap}
 @container (max-width:310px) { .sourceRow button {width:100%} }
 
 
-.codePair { margin-top:16px; padding:16px; border:1px solid var(--line); border-radius:10px; }
+.lan form.codePair {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 10px;
+  margin-top: 18px;
+  padding: 18px;
+  background: var(--surface);
+  border-radius: 12px;
+}
+.lan .codePair > * { margin: 0; }
+.lan .codePair strong { font-size: 15px; }
+.lan .codePair .netRow { display: grid; grid-template-columns: minmax(0,1fr) auto; }
+.lan .codePair .netRow input { width: 100%; max-width: none; height: 42px; }
+.lan .codePair .netRow button { min-height: 42px; }
+.lan .codePair details { border-top: 1px solid var(--line); margin-top: 6px; }
+.lan form.netRow input { max-width: none; flex: 1 1 170px; }
+.lan form.netRow { flex-wrap: wrap; gap: 8px; }
+.lan form.netRow :is(label,input), .lan .codePair .netRow input:not([type="checkbox"]) { margin: 0; }
+.lan { container-type: inline-size; }
+@container (max-width: 340px) {
+  .lan .codePair .netRow { grid-template-columns: minmax(0,1fr); }
+}
+.lan form.netRow label { font-size: 13px; color: var(--quiet); }
+@media (max-width: 1150px) {
+  .lan form.codePair { padding: 14px; }
+}
+
 .codePair p,.wifiAuto { font-size:13px; line-height:1.65; color:var(--quiet); }
 .codePair summary { cursor:pointer; font-size:13px; margin-top:14px; }
-.codePair .netRow input { flex:0 1 170px; min-width:0; font:600 18px monospace; text-align:center; letter-spacing:0.1em; }
+.codePair .netRow input { min-width:0; font:600 18px monospace; text-align:center; letter-spacing:0.1em; }
 .wifiAuto { display:flex; align-items:center; gap:8px; margin-top:12px; }
 .wifiAuto input { width:auto; }
 .netRow {

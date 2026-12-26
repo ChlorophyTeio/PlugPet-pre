@@ -1235,3 +1235,124 @@ button:active:not(:disabled) {filter:brightness(.93)}
 @media (prefers-reduced-motion:no-preference){
  button {transition:background-color .13s,color .13s,border-color .13s}
 }
+
+/* Device rail and tool hierarchy. Reuse the active theme throughout. */
+.topbar { border-bottom: 1px solid var(--line); }
+.topbar .brand { gap: 10px; letter-spacing: -.4px; }
+.topbar .projectTools { gap: 4px; }
+.topbar .deviceBadge { border-radius: 9px; }
+.destinations .route { font-weight: 550; }
+.destinations .route[aria-current] {
+  background: var(--wash);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.destinations .route[aria-current]::before { height: 22px; width: 4px; }
+.destinations .boardMark { border-radius: 0; font-variant-numeric: tabular-nums; }
+.destinations .miniDisplay {
+  position: relative;
+  border: 1px solid #505050;
+  background: linear-gradient(145deg, #373737, #191919);
+  border-radius: 11px;
+  box-shadow: inset 0 1px 1px #ffffff38, 0 3px 0 #101010, 0 4px 8px #0003;
+}
+.miniDisplay::before {
+  content: "";
+  position: absolute;
+  inset: 4px 4px 7px;
+  border-radius: 7px;
+  background: #101010;
+}
+.destinations .miniDisplay span {
+  position: relative;
+  width: 3px;
+  height: 9px;
+  transform: translate(-6px,-2px);
+}
+.miniDisplay b {
+  position: absolute;
+  bottom: 3px;
+  width: 4px;
+  height: 2px;
+  border-radius: 2px;
+  background: #68d6ff;
+  box-shadow: 7px 0 #aaaaaa, -7px 0 #aaaaaa;
+}
+.destinations .deviceTile.linked { border-color: var(--accent); }
+@media (min-width: 1251px) {
+  .studioFrame:not(.collapsed) .groupName {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 15px 6px 5px;
+    font-size: 12px;
+  }
+  .groupName::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+  .studioFrame:not(.collapsed) .deviceTile {
+    padding: 12px;
+    gap: 14px;
+    border-radius: 13px;
+  }
+  .studioFrame:not(.collapsed) .deviceTile .miniDisplay {
+    width: 46px;
+    height: 46px;
+  }
+  .studioFrame:not(.collapsed) .deviceText { font-size: 15px; }
+  .studioFrame:not(.collapsed) .destinations .route[aria-current]::after {
+    content: "";
+    width: 6px;
+    height: 6px;
+    margin-left: auto;
+    border-top: 2px solid;
+    border-right: 2px solid;
+    transform: rotate(45deg);
+  }
+}
+@media (min-width:1251px) and (min-height:780px) {
+  .studioFrame:not(.collapsed) .deviceTile { height: 86px; }
+  .studioFrame:not(.collapsed) .destinations { gap: 7px; padding-top: 14px; }
+}
+.studioFrame .library .tile {
+  justify-content: flex-start;
+  padding-inline: clamp(6px, .8vw, 14px);
+  gap: 7px;
+}
+.library .tile:not(.assetTile) svg:last-child { margin-left: auto; opacity: .65; }
+.studioFrame .library .assetTile { justify-content: center; }
+.studioFrame .layerPanel .row.active {
+  background: var(--wash);
+  color: var(--accent);
+  box-shadow: inset 3px 0 var(--accent);
+}
+.studioFrame .propertyPanel section > h3:first-child {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.studioFrame .workspace:not(.preview) {
+  background-image: radial-gradient(var(--line) 1px, transparent 1px);
+  background-size: 20px 20px;
+  background-position: center;
+}
+.studioFrame :is(.logCard,.portCard,.net section,.storage section,.cast section) > h3:first-child {
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--line);
+}
+.studioFrame .cast .sources :is(.choose,button) {
+  border-radius: 11px;
+  gap: 10px;
+  font-weight: 600;
+  min-height: 54px;
+}
+.cast .sources svg { width: 19px; height: 19px; color: var(--accent); }
+.studioFrame .cast .slider { font-variant-numeric: tabular-nums; }
+.studioFrame .work .sections :is(.chosen,[aria-pressed=true]) {
+  background: var(--wash);
+  color: var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :is(.destinations,.workSources,.sources) :is(button,.choose) {
+    transition: background-color .14s, border-color .14s, color .14s;
+  }
+  .deviceTile .miniDisplay { transition: transform .18s; }
+  .deviceTile:enabled:hover .miniDisplay { transform: translateY(-2px); }
+}

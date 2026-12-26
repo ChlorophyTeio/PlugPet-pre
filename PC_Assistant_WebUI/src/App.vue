@@ -1746,8 +1746,8 @@ async function connect(com = "", ip = "") {
   </header>
   <div class="studioFrame" :class="{collapsed}">
     <div class="destinations" role="navigation" aria-label="主导航">
-      <button class="deviceTile" :disabled="transfer" :title="connected ? '当前连接 · ' + (shared || 'Web Serial') : '连接设备'" @click="navigate('设备串口')">
-        <span class="miniDisplay"><span></span></span>
+      <button :aria-label="connected ? '当前设备 · ' + (shared || 'Web Serial') : '连接 ESP32-S3'" class="deviceTile" :class="{linked: connected}" :disabled="transfer" :title="connected ? '当前连接 · ' + (shared || 'Web Serial') : '连接设备'" @click="navigate('设备串口')">
+        <span class="miniDisplay" aria-hidden="true"><span></span><b></b></span>
         <span class="deviceText">ESP32-S3<small :class="{online:connected}">{{connected ? shared || 'Web Serial' : '未连接'}}</small></span>
       </button>
       <template v-for="(d, index) in destinations" :key="d.key">
@@ -2375,6 +2375,7 @@ async function connect(com = "", ip = "") {
         :connected="connected"
         :ask="ask"
         :send="send"
+        @network="navigate('网络与系统'); nextTick(() => network?.jump('connect'))"
         @connect="localHost && !connected ? requestConnection() : connect()"
         @transfer="transfer = $event"
         :download="download"
