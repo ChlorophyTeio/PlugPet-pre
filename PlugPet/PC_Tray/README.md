@@ -14,3 +14,11 @@
     g++ -std=c++17 -Os -static smoke.cpp app.res -o smoke.exe -lpsapi -lshell32 -luser32 -ladvapi32
 
 只在空白临时目录运行 smoke.exe。复制发布包中的 PlugPetWeb.exe、PlugPetBus.dll、PC_Assistant.html 和 PC_Monitor/PC_Monitor.exe，创建空文件 tray-test-only 和测试用 PC_Monitor/config.json（不配置插件）。测试会写入临时目录的端口及设置文件，依次验证服务启动、端口切换、重启、停止与 Monitor 启停。预留 28765、28766 两个端口。
+
+## 桌面程序更新
+
+托盘「桌面程序更新」按需启动 PlugPetUpdate.exe。使用系统 .NET Framework 4.x 和系统代理，无需为 Monitor 增加联网、解压或定时检查任务。更新器运行于当前用户 LocalAppData 下按摘要区分的缓存副本，允许替换自身。仅接受 GitHub 正式包，遇到 API 限流时从同一仓库的 Latest 发布页获取同名附件的 SHA-256。无法验证时不安装。
+
+DesktopPackage.cs 中的 Files 固定可替换范围。先校验 ZIP 和包内清单，再正常退出托盘和关联模块。文件在原目录所在卷暂存，逐个替换并保存原文件，安装成功后清理，不生成备份 ZIP。pending 标记记录 Monitor 和 WebUI 启用状态，发生中断时用于恢复。请勿在发布包中包含更新临时目录、用户配对和私人设置。
+
+运行 test_update.bat 测试版本选择、取消、摘要校验、文件占用、中断回滚与配置保留。可追加 release 和发布目录作为参数验证实际文件，或追加 online 和可选 HTTP 代理地址下载校验正式包。测试不会运行下载的程序。

@@ -1,13 +1,15 @@
 # PlugPet 发布编号与下载说明
 
-## 下载 261203
+## 下载 261217
 
-打开 [正式版 Assets](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261203)，按用途选择一个附件。
+打开 [正式版 Assets](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261217)，按用途选择一个附件。
 
 | 文件 | 用途 |
 | --- | --- |
-| PlugPet-Windows-x64-261203.zip | 首次安装或更新上位机。完整解压后运行 release/Start_WebUI.bat。首次刷机请用有线烧录。 |
+| PlugPet-Windows-x64-261217.zip | 首次安装或更新上位机。完整解压后运行 release/PlugPet.exe。首次刷机请用有线烧录。 |
 | firmware.bin | 已使用 ppnet 分区的 ESP32-S3 N16R8 可直接使用此应用镜像升级。 |
+
+manifest.json 用于校验 WebUI 更新。旧版没有托盘更新入口时，首次请将完整包解压到新目录，迁移自己的配置和素材。之后可右键托盘选择「桌面程序更新」。
 
 GitHub 自动生成的 Source code 是源码。更新前备份自定义配置和 TF 卡资源。
 
@@ -34,4 +36,10 @@ GitHub 自动生成的 Source code 是源码。更新前备份自定义配置和
 
 服务将旧页面备份为 PC_Assistant.html.bak。新页面 45 秒内没有确认启动时，正在运行的服务会恢复备份，刷新浏览器即可。正常启动后也可在更新卡片中恢复上一版。服务意外退出时，可关闭服务后手动将备份复制回 PC_Assistant.html。
 
-发布前更新 PlugPet/VERSION。先构建宿主和固件，再构建 WebUI 并运行 node publish.mjs。将 release/manifest.json 与 HTML 一同提交，确保标签下的 HTML 和清单采用 LF 换行。把 manifest.json 原样作为 Release 附件与完整包、firmware.bin 同时上传。服务会比对 GitHub 附件摘要与标签下的清单，再按清单校验页面。破坏兼容性的服务变化必须递增 hostApi（当前 2）。预览通道选择最新可用版本，正式版同号优先。
+发布前更新 PlugPet/VERSION。先构建宿主和固件，再构建 WebUI 并运行 node publish.mjs。将 release/manifest.json 与 HTML 一同提交，确保标签下的 HTML 和清单采用 LF 换行。把 manifest.json 原样作为 Release 附件与完整包、firmware.bin 同时上传。服务会比对 GitHub 附件摘要与标签下的清单，再按清单校验页面。破坏兼容性的服务变化必须递增 hostApi（当前 3）。预览通道选择最新可用版本，正式版同号优先。
+
+## 托盘桌面更新
+
+桌面更新以本地 manifest.json 的 version 为准，读取 yukModule/PlugPet 的 Latest 正式版。按 firmware-main-YYMMNN 打标签，附件名必须为 PlugPet-Windows-x64-YYMMNN.zip。ZIP 根目录或其中的 release/ 目录需要包含完整 Windows 程序、五个内置插件、PlugPetUpdate.exe、manifest.json、PC_Assistant.html 和 ESP_Firmware/firmware.bin。使用同一批次最终构建的清单和文件，打包后不得再次转换换行符。全新安装包仍应提供默认配置和素材。
+
+上传前在 PC_Tray 中运行 test_update.bat release ..\..\release，确认随包程序和清单匹配。更新时只读取明确列出的程序文件，拒绝同号和旧版。用户资源不会被发布包中的示例覆盖。当前没有将下载的固件自动烧录到设备的操作。

@@ -12,7 +12,7 @@ constexpr auto mon=L"PC_Monitor\\PC_Monitor.exe";
 constexpr auto web=L"PlugPetWeb.exe";
 constexpr auto flash=L"PlugPetFlash.exe";
 enum Action { Open=1, Toggle, Restart, Copy, Port, Lan, AutoWeb, Monitor,
-              AutoMon, Log, Reload, Flash, Folder, Login, Exit, About };
+              AutoMon, Log, Reload, Flash, Folder, Login, Exit, About, Updates, DesktopUpdates };
 HWND window;
 NOTIFYICONDATAW icon{};
 wchar_t root[MAX_PATH], config[MAX_PATH], login[MAX_PATH+4];
@@ -164,12 +164,13 @@ int startWeb(int desired,bool access) {
     else if(access && !bound) warn(L"局域网监听失败，当前仅允许本机访问。");
     return actual;
 }
-void openWeb(bool copy=false) {
+void openWeb(bool copy=false,bool updates=false) {
     int actual=status();
     if(!actual && !copy) actual=startWeb(port,lan);
     if(!actual) return;
     wchar_t url[64]{};
     swprintf(url,64,L"http://127.0.0.1:%d/",actual);
+    if(updates) lstrcatW(url,L"#updates");
     if(!copy) { ShellExecuteW(window,L"open",url,nullptr,nullptr,SW_SHOW);return; }
     if(!OpenClipboard(window)) return;
     HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,sizeof(url));
@@ -258,6 +259,8 @@ void dispatch(int cmd) {
         DestroyWindow(window);
         break;
     }
+    case DesktopUpdates: run(L"PlugPetUpdate.exe");break;
+    case Updates: openWeb(false,true);break;
     case About: MessageBoxW(window,L"PlugPet  ·  ESP32-S3\n双击托盘图标打开控制面板。\n关闭浏览器后仍可后台投屏。",L"关于 PlugPet",MB_OK);break;
     }
 }
@@ -292,6 +295,8 @@ void menu() {
     item(main,Folder,L"打开资源目录");
     AppendMenuW(main,MF_SEPARATOR,0,nullptr);
     item(main,Login,L"开机自启",autostart());
+    item(main,DesktopUpdates,L"桌面程序更新…");
+    item(main,Updates,L"WebUI 更新…");
     item(main,About,L"关于 PlugPet");
     item(main,Exit,L"退出 PlugPet");
     POINT pt;
@@ -316,7 +321,7 @@ LRESULT CALLBACK proc(HWND hwnd,UINT msg,WPARAM wp,LPARAM lp) {
     return DefWindowProcW(hwnd,msg,wp,lp);
 }
 }
-int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int) {
+int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR args,int) {
     HANDLE singleton=CreateMutexW(nullptr,FALSE,L"Local\\PlugPetControlCenter");
     if(!singleton) return 1;
     if(GetLastError()==ERROR_ALREADY_EXISTS) {
@@ -329,6 +334,14 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int) {
     swprintf(login,MAX_PATH+4,L"\"%ls\"",root);
     wcsrchr(root,L'\\')[1]=0;
     if(!SetCurrentDirectoryW(root)) return 1;
+    // Resume the modules that were active, without modifying login preferences.
+    int resume=-1;
+    if(args && !strncmp(args,"--resume=",9) && args[9]>='0' && args[9]<='3' && !args[10])
+        resume=args[9]-'0';
+    if(resume<0 && GetFileAttributesW(L".plugpet-update\\pending")!=INVALID_FILE_ATTRIBUTES) {
+        run(L"PlugPetUpdate.exe");
+        return 0;
+    }
     swprintf(config,MAX_PATH,L"%lsPlugPet.ini",root);
     FILE *fp=_wfopen(L"webui.port",L"rb");
     if(fp) {if(fscanf(fp,"%5d",&port)!=1) port=0;fclose(fp);}
@@ -348,8 +361,8 @@ int WINAPI WinMain(HINSTANCE instance,HINSTANCE,LPSTR,int) {
     if(!Shell_NotifyIconW(NIM_ADD,&icon)) {warn(L"无法创建通知图标，请在桌面就绪后重试。");return 1;}
     HWND m=monitor();
     if(m) PostMessageW(m,WM_APP+10,0,0);
-    else if(setting(L"Monitor",true)) run(mon);
-    if(setting(L"Web")) startWeb(port,lan);
+    else if(resume<0 ? setting(L"Monitor",true) : (resume&1)) run(mon);
+    if(resume<0 ? setting(L"Web") : (resume&2)) startWeb(port,lan);
     MSG msg;
     while(GetMessageW(&msg,nullptr,0,0)>0) {
         TranslateMessage(&msg);

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {version as webVersion, available, channel as webChannel, working, note as updateNote, install, checkUpdate, hasBackup, releases, autoInstall as webAutoInstall, setWebAutoInstall} from "./webUpdate";
+import {latest as webTag, checkedAt, ready as webReady, version as webVersion, available, channel as webChannel, working, note as updateNote, install, checkUpdate, hasBackup, releases, autoInstall as webAutoInstall, setWebAutoInstall} from "./webUpdate";
 import { listReleases, type Release } from "./releases";
 import { selectFirmwareRelease, tagVersion, deviceFirmwareVersion } from "./updateSelection";
 import { isIdle } from "./activity";
@@ -329,7 +329,7 @@ async function fetchFirmware(selected?: Release) {
     }
     if (channel.value !== "main" && channel.value !== "pre")
       throw Error("请选择正式版或预览版固件");
-    const release = selected || selectFirmwareRelease(await listReleases(), channel.value);
+    const release = selected || selectFirmwareRelease(await listReleases(true), channel.value);
     if (!release) throw Error("该通道暂无固件");
     const asset = release.assets.find(a=>a.name==="firmware.bin");
     if (!asset || asset.size>0x1f0000 || !asset.digest?.startsWith("sha256:"))
@@ -355,7 +355,8 @@ async function fetchFirmware(selected?: Release) {
 }
 let fwCandidateTag = "", fwCandidateVersion = "", fwTriedTag = "";
 const autoFwAvailable = ref(false), autoUpgrading = ref("");
-let fwDetectBusy = false, autoFwBusy = false, autoInterval = 0;
+const fwDetectBusy = ref(false);
+let autoFwBusy = false, autoInterval = 0;
 let fwLastDetect = 0;
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const deviceFirmware = computed(() => deviceFirmwareVersion(state.value[10] || ""));
@@ -370,7 +371,7 @@ function setAutoFirmware(value: boolean) {
   if (value) void autoFirmwareTick();
 }
 async function detectFirmware() {
-  if (!localHost || fwDetectBusy || downloading.value || uploading.value || autoUpgrading.value) return;
+  if (!localHost || fwDetectBusy.value || downloading.value || uploading.value || autoUpgrading.value) return;
   fwLastDetect = Date.now();
   if (channel.value !== "main" && channel.value !== "pre") {
     autoFwAvailable.value = false;
@@ -384,9 +385,10 @@ async function detectFirmware() {
       : "连接设备后自动识别并拉取固件更新。";
     return;
   }
-  fwDetectBusy = true;
+  fwDetectBusy.value = true;
   try {
     const release = selectFirmwareRelease(await listReleases(), channel.value);
+    if (current !== deviceFirmware.value || !props.connected) return;
     if (!release) {
       autoFwAvailable.value = false;
       autoFwNote.value = "当前通道暂无可用固件。";
@@ -417,12 +419,12 @@ async function detectFirmware() {
     autoFwAvailable.value = false;
     autoFwNote.value = "自动检查固件失败：" + (e instanceof Error ? e.message : String(e));
   } finally {
-    fwDetectBusy = false;
+    fwDetectBusy.value = false;
   }
 }
 async function autoFirmwareTick() {
   if (autoFwBusy || !autoFirmware.value || !localHost || autoUpgrading.value ||
-      !props.connected || props.wireless || !paired.value || !autoFwAvailable.value ||
+      !props.connected || props.wireless || !deviceFirmware.value || deviceFirmware.value >= fwCandidateVersion || !paired.value || !autoFwAvailable.value ||
       !file.value || fileTag !== fwCandidateTag || fwTriedTag === fwCandidateTag ||
       props.transferring || uploading.value || flashing.value || downloading.value || blocked.value ||
       !isIdle(60_000)) return;
@@ -877,15 +879,15 @@ async function flashUsb() {
             </label>
             <div class="sourceRow">
               <label>固件来源
-                <select v-model="channel" @change="changeChannel" :disabled="uploading || downloading || !!autoUpgrading">
+                <select v-model="channel" @change="changeChannel" :disabled="fwDetectBusy || uploading || downloading || !!autoUpgrading">
                   <option value="main">正式版 · main</option>
                   <option value="pre">预览版 · pre</option>
                   <option v-if="localHost" value="bundle">随包固件 · 离线</option>
                   <option value="local">本地 BIN</option>
                 </select>
               </label>
-              <button v-if="channel !== 'local'" class="outline" :disabled="downloading || uploading || !!autoUpgrading" @click="fetchFirmware()">
-                {{ downloading ? "获取中…" : file ? "重新获取" : channel === "bundle" ? "读取随包固件" : "获取最新固件" }}
+              <button v-if="channel !== 'local'" class="outline" :disabled="fwDetectBusy || downloading || uploading || !!autoUpgrading" @click="fetchFirmware()">
+                {{ downloading ? "获取中…" : fwDetectBusy ? "检查中…" : file ? "重新获取" : channel === "bundle" ? "读取随包固件" : "获取最新固件" }}
               </button>
               <input v-else aria-label="本地 BIN" :disabled="uploading" type="file" accept=".bin"
                 @change="chooseLocalFirmware" />
@@ -930,26 +932,35 @@ async function flashUsb() {
       </div>
       <div v-show="tab==='web'">
         <section class="ota" data-section="web">
-            <h3><RefreshCw />WebUI 更新 · {{ webVersion }}</h3>
+            <h3><RefreshCw />WebUI 更新</h3>
+            <div class="versions">
+              <div><small>本机版本</small><strong>{{ webVersion }}</strong></div>
+              <div><small>{{ webTag.startsWith('firmware-pre-') ? '预览版' : '正式版' }} · 最新发布</small>
+                <strong>{{ webTag.slice(-6) || '—' }}</strong></div>
+              <div><small>上次成功检查</small><span>{{ checkedAt ? new Date(checkedAt).toLocaleString() : '尚未检查' }}</span></div>
+            </div>
             <template v-if="localHost">
               <div class="sourceRow">
                 <label>更新通道
-                  <select v-model="webChannel" :disabled="working" @change="checkUpdate">
+                  <select v-model="webChannel" :disabled="working" @change="checkUpdate(false)">
                     <option value="main">正式版 · main</option>
                     <option value="pre">预览版 · pre</option>
                   </select>
                 </label>
-                <button class="outline" :disabled="working" @click="checkUpdate">检查更新</button>
+                <button class="outline" :disabled="working" @click="checkUpdate(true)">{{ working ? "处理中…" : "检查更新" }}</button>
               </div>
-              <div role="status">{{ updateNote }}</div>
+              <progress v-if="working" aria-label="更新处理中" />
+              <div class="result" role="status">{{ updateNote }}</div>
+              <a v-if="webTag" :href="releases+'/tag/'+webTag" target="_blank" rel="noopener" style="color:var(--accent)">查看此版本的更新说明 ↗</a>
               <label class="auto"><input type="checkbox" :checked="webAutoInstall"
                 @change="setWebAutoInstall(($event.target as HTMLInputElement).checked)" />
-                自动检查并后台拉取；空闲且未连接设备时，自动安装并刷新</label>
+                自动安装已校验的页面更新（断开设备并空闲 60 秒后）</label>
               <small v-if="connected || uploading || flashing">自动安装会等待断开设备、停止烧录/投屏并保持空闲；也可手动更新。</small>
-              <button class="primary" v-if="available" :disabled="working || connected || busy || uploading || flashing" @click="install()">更新并刷新页面</button>
+              <button class="primary" v-if="available" :disabled="working || connected || busy || uploading || flashing" @click="install()">{{ webReady ? "安装并刷新" : "重试下载并安装" }}</button>
               <button v-if="hasBackup" :disabled="working || connected || busy || uploading || flashing" @click="install(true)">恢复上一版页面</button>
             </template>
             <small v-else>请在服务所在电脑通过 127.0.0.1 打开更新功能。</small>
+            <small>此处仅更新 WebUI。更新托盘、监控和烧录工具，请右键 PlugPet 托盘 → 桌面程序更新。旧版没有此入口时请下载完整包。</small>
             <a :href="releases" target="_blank" rel="noopener" style="color:var(--accent)">下载完整包（含服务程序） ↗</a>
           </section>
       </div>
@@ -1111,4 +1122,10 @@ svg {
   width: 18px;
   height: 18px;
 }
+.versions {display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px}
+.versions div {display:grid;align-content:start;gap:6px;padding:12px;background:var(--surface);border-radius:8px}
+.versions small {color:var(--quiet)}
+.versions strong {font-size:20px;font-variant-numeric:tabular-nums}
+.versions span {font-size:13px}
+[data-section=web] progress {width:100%;accent-color:var(--accent)}
 </style>

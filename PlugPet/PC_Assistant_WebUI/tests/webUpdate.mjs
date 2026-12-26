@@ -64,6 +64,23 @@ test("WebUI update checks, stages in background and applies without fetching aga
     assert.equal(applied, true);
     assert.equal(reloaded, true);
     assert.equal(polls, 2);
+    const fetchBefore = globalThis.fetch;
+    let tag = "firmware-pre-261206";
+    globalThis.fetch = async (url, opts) => String(url).startsWith("https://api.github.com/")
+      ? Response.json([{tag_name:tag,draft:false,prerelease:tag.startsWith("firmware-pre-"),
+          assets:[{name:"manifest.json",digest:"sha256:ok"}]}])
+      : fetchBefore(url,opts);
+    update.channel.value = "pre";
+    await update.checkUpdate(true);
+    assert.equal(update.ready.value,true);
+    assert.equal(update.latest.value,tag);
+    tag = "firmware-main-261204";
+    update.channel.value = "main";
+    await update.checkUpdate(true);
+    assert.equal(update.ready.value,false);
+    assert.equal(update.available.value,false);
+    assert.equal(update.latest.value,tag);
+    globalThis.fetch = fetchBefore;
   } finally {
     delete globalThis.window;
     delete globalThis.document;

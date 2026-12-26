@@ -370,7 +370,8 @@ class Host {
             return PageState();
         }
         if(action=="status") return PageState();
-        Require(SafeToReplace(),"请先断开串口，停止投屏并等待烧录完成");
+        if(action!="prepare" && action!="poll")
+            Require(SafeToReplace(),"请先断开串口，停止投屏并等待烧录完成");
         if(action=="rollback") {
             Require((download==null || download.IsCompleted) && File.Exists(htmlPath+".bak"),"没有可恢复的备份");
             download=null;
@@ -399,7 +400,7 @@ class Host {
             string tag=(string)b["tag"];
             Require(System.Text.RegularExpressions.Regex.IsMatch(tag,@"^firmware-(main|pre)-[0-9]{6}\z"),"无效发布编号");
             string version=tag.Substring(tag.Length-6);
-            if(action=="prepare" && stagingVersion==version) return new {done=true};
+            if(action=="prepare" && stagingVersion==version && stagingTag==tag) return new {done=true};
             ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
             downloadOnly=action=="prepare";
             downloadTag=tag;

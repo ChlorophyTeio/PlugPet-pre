@@ -2,7 +2,14 @@
 import appIcon from "../../PC_Assistant/app/plugpet.ico?inline";
 import { onMounted } from "vue";
 import { initUpdate, available, version as webVersion } from "./webUpdate";
-onMounted(() => initUpdate(() => connected.value || busy.value || transfer.value));
+onMounted(() => initUpdate(() => connected.value || busy.value || transfer.value || dirty.value || !!manager.value?.unsaved));
+onMounted(() => {
+  if (location.hash === "#updates") {
+    navigate("网络与系统");
+    nextTick(() => network.value?.jump("web"));
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+});
 import Network from "./Network.vue";
 import Storage from "./Storage.vue";
 import Cast from "./Cast.vue";

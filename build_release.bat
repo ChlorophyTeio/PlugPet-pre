@@ -84,6 +84,9 @@ xcopy "%ROOT%\release\sdcard\*" "%OUT%\sdcard" /E /I /Y /Q >nul
 if not "%ERRORLEVEL%"=="0" goto fail
 
 :done
+set "STEP=Refresh desktop release manifest"
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $out=$env:OUT; $m=Get-Content -Raw -LiteralPath (Join-Path $env:ROOT 'release\manifest.json')|ConvertFrom-Json; function Get-ReleaseDigest($file){$sha=[Security.Cryptography.SHA256]::Create(); try{[BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes((Join-Path $out $file)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}}; $m.htmlSha256=Get-ReleaseDigest 'PC_Assistant.html'; $m.hostSha256=Get-ReleaseDigest 'PlugPetWeb.exe'; $m.firmwareSha256=Get-ReleaseDigest 'ESP_Firmware\firmware.bin'; [IO.File]::WriteAllText((Join-Path $out 'manifest.json'),((($m|ConvertTo-Json) -replace [char]13,'' )+[char]10))"
+if errorlevel 1 goto fail
 echo [OK] Release assembled at "%OUT%"
 popd
 exit /b 0
