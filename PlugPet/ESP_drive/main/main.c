@@ -7024,6 +7024,34 @@ static int cfg_digit(char c)
 }
 
 /* Snapshot the active resource file once. Read sessions cannot commit writes. */
+// Separate TF snapshot for the Windows plugin manager. Never reload config.txt.
+#define PLUGINS_SLOT (-2)
+#define PLUGINS_FILE "plugins.txt"
+#define PLUGINS_PATH SD_MOUNT_POINT "/" PLUGINS_FILE
+
+static const char *cfg_install_plugins(void)
+{
+    static const char header[] = "PPPLUGIN1\n{";
+    if (cfg_used != cfg_size || img_crc32(cfg_text, cfg_size) != cfg_crc)
+        return "cfg:err,crc\n";
+    if (cfg_size < sizeof(header) || memcmp(cfg_text, header, sizeof(header)-1)
+        || cfg_text[cfg_size-1] != '}') return "cfg:err,invalid\n";
+    if (!sd_update_recover()) return "cfg:err,storage\n";
+    struct stat st;
+    if (cfg_replace ? !file_matches(PLUGINS_PATH, cfg_base_crc)
+                    : (stat(PLUGINS_PATH, &st) == 0 || errno != ENOENT))
+        return "cfg:err,changed\n";
+    FILE *fp = fopen(SYNC_NEW, "wb");
+    if (!fp) return "cfg:err,storage\n";
+    bool wrote = fwrite(cfg_text, 1, cfg_size, fp) == cfg_size;
+    if (!sd_update_close(fp) || !wrote || !file_matches(SYNC_NEW, cfg_crc) ||
+        !sd_update_commit(PLUGINS_PATH, PLUGINS_FILE)) {
+        sd_update_recover();
+        return "cfg:err,storage\n";
+    }
+    return sd_update_recover() ? "cfg:ok\n" : "cfg:err,cleanup\n";
+}
+
 static void cfg_read_chunk(unsigned offset, int ui)
 {
     if (!offset) {
@@ -7041,7 +7069,16 @@ static void cfg_read_chunk(unsigned offset, int ui)
             snprintf(path, sizeof(path), SD_MOUNT_POINT "/%s", rel);
         }
         cfg_ui = ui;
-        FILE *fp = s_sd_mounted ? fopen(ui >= 0 ? path : CFG_PATH, "rb") : NULL;
+        if (ui == PLUGINS_SLOT && (!s_sd_mounted || !s_sd_card)) {
+            sd_reply("cfg:err,card\n");
+            return;
+        }
+        FILE *fp = s_sd_mounted ? fopen(ui == PLUGINS_SLOT ? PLUGINS_PATH :
+                                       (ui >= 0 ? path : CFG_PATH), "rb") : NULL;
+        if (!fp && ui == PLUGINS_SLOT && errno == ENOENT) {
+            sd_reply("cfg:err,missing\n");
+            return;
+        }
         if (!fp) {
             sd_reply("cfg:err,open\n");
             return;
@@ -7201,11 +7238,24 @@ static void cfg_command(const char *line)
         cfg_read_chunk(read_offset, (int)ui);
         return;
     }
+    if (sscanf(line, "cfg:pluginread,%u%c", &read_offset, &extra) == 1) {
+        cfg_read_chunk(read_offset, PLUGINS_SLOT);
+        return;
+    }
+    char expected[9];
+    bool plugins = sscanf(line, "cfg:plugins,%u,%8x,%8[a-z0-9]%c", &size, &crc, expected, &extra) == 3;
     bool replace = sscanf(line, "cfg:web,%u,%8x,%u,%8x,%8x%c", &size, &crc, &ui, &base, &previous, &extra) == 5;
     bool web = replace || sscanf(line, "cfg:web,%u,%8x,%u,%8x%c", &size, &crc, &ui, &base, &extra) == 4;
-    if (web || sscanf(line, "cfg:begin,%u,%8x%c", &size, &crc, &extra) == 2) {
+    if (plugins || web || sscanf(line, "cfg:begin,%u,%8x%c", &size, &crc, &extra) == 2) {
         cfg_finish(NULL);
-        if (web) {
+        if (plugins) {
+            cfg_ui = PLUGINS_SLOT;
+            cfg_replace = strcmp(expected, "new") != 0;
+            if (cfg_replace && (strlen(expected) != 8 || sscanf(expected, "%8x%c", &cfg_base_crc, &extra) != 1)) {
+                sd_reply("cfg:err,invalid\n");
+                return;
+            }
+        } else if (web) {
             if (ui >= SYS_MAX_UIS) { sd_reply("cfg:err,slot\n"); return; }
             cfg_ui = (int)ui;
             cfg_replace = replace;
@@ -7227,7 +7277,8 @@ static void cfg_command(const char *line)
         sd_reply("cfg:err,session\n");
         return;
     } else if (!strcmp(line, "cfg:end")) {
-        cfg_finish(cfg_ui >= 0 ? cfg_install_ui() : cfg_install());
+        cfg_finish(cfg_ui == PLUGINS_SLOT ? cfg_install_plugins() :
+                   cfg_ui >= 0 ? cfg_install_ui() : cfg_install());
         return;
     } else {
         int pos = 0;
@@ -9078,7 +9129,7 @@ void app_main(void)
            SD_PIN_D2, SD_PIN_D3, SD_SDIO_FREQ_KHZ);
     network_printf("CFG  : " CFG_PATH " (read at boot; send sr to reload)\n");
     network_printf("CMD  : sa | sa:stop | sa:list | pl | ul | su | ml | ef | cn:ram/rtc | sr\n");
-    network_printf("       cfg:begin/data/end | cfg:web/webread/image (TF card text only)\n");
+    network_printf("       cfg:begin/data/end | cfg:web/webread/image | cfg:pluginread/plugins (TF text)\n");
     network_printf("==================================================\n\n");
 
     if (display_init() == ESP_OK) {
