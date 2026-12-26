@@ -21,3 +21,6 @@ int network_mirror(void);
 void network_default_mirror(int mask);
 
 int network_brightness(void);
+
+void network_gesture(bool revoke);
+void network_notice(char *out,size_t capacity);
