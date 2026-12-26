@@ -8,7 +8,10 @@ if not defined OUT set "OUT=%CD%\..\..\release"
 if errorlevel 1 goto fail
 windres -I. app.rc -O coff -o "%TEMP%\plugpet-tray.res"
 if errorlevel 1 goto fail
-g++ -std=c++17 -Os -s -mwindows -static -Wall main.cpp "%TEMP%\plugpet-tray.res" -o "%OUT%\PlugPet.exe" -lshell32 -luser32 -ladvapi32
+g++ -std=c++17 -Os -s -mwindows -static -Wall main.cpp "%TEMP%\plugpet-tray.res" -o "%OUT%\PlugPet.new.exe" -lshell32 -luser32 -ladvapi32
+if errorlevel 1 goto fail
+rem Replace the file with a fresh build inheriting the output directory label.
+move /y "%OUT%\PlugPet.new.exe" "%OUT%\PlugPet.exe" >nul
 if errorlevel 1 goto fail
 popd
 exit /b 0

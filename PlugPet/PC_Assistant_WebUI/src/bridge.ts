@@ -119,7 +119,7 @@ export async function deviceKey(ip: string) {
   )
     throw Error("请输入设备 IPv4 地址");
   const secret = localStorage.getItem("plugpet.ota.key");
-  if (!secret || !/^[a-f0-9]{64}$/.test(secret)) throw Error("请先用 USB 配对");
+  if (!secret || !/^[a-f0-9]{64}$/.test(secret)) throw Error("请先在网络与系统中进行屏幕配对或 USB 配对");
   if (!crypto.subtle) throw Error("请通过本机 127.0.0.1 打开 WebUI");
   const key = await crypto.subtle.importKey(
     "raw",
@@ -172,7 +172,7 @@ export async function channel(
       body: new Blob([iv, body], { type: "text/plain" }),
     }).catch(() => { throw Error(ip + " 无线应答中断，命令可能已执行，请先检查设备状态"); });
     if (response.status === 403)
-      throw Error("配对失效或其他窗口正在连接，请关闭其他连接或重新 USB 配对");
+      throw Error("配对失效或其他窗口正在连接，请关闭其他连接或重新配对");
     if (!response.ok) throw Error("设备忙或不支持此命令");
     const packet = await response.arrayBuffer();
     if (packet.byteLength < 28 || packet.byteLength > 16412)
@@ -193,7 +193,7 @@ export async function wirelessPort(ip: string) {
     if (data.length > 511 || /[\r\n\0]/.test(line))
       throw Error("无线指令限单行 511 字节");
     if (/^net:/.test(line) && !/^net:(status$|scan$|clock,|rotate,|mirror,|brightness,)/.test(line))
-      throw Error("配网和配对请使用 USB");
+      throw Error("此命令仅支持 USB，请使用网络与系统中的配对选项");
     return request(data);
   }
   await exchange("");

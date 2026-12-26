@@ -1408,8 +1408,10 @@ static void ui_tick_cb(void *arg)
 
 static int displayed_angle, displayed_mirror, displayed_level = 100;
 static lcd_gamma_t lcd_gamma;
+static bool notice_visible;
 static bool lcd_present(const uint16_t *pixels, const lv_area_t *dirty)
 {
+    if (notice_visible) return true;
     const int64_t start = esp_timer_get_time();
     const int angle = network_rotation(), mirror = network_mirror();
     const int n = LCD_H_RES;
@@ -7571,6 +7573,55 @@ static void sys_cmd_apply(const sys_cmd_t *cmd)
 
 /* ============================ 渲染任务 ============================ */
 
+// Keep transient pairing credentials out of composition snapshots.
+static void onboarding_screen(void)
+{
+    static char last[144];
+    static int64_t next;
+    int64_t now=esp_timer_get_time();
+    if (!s_lv_disp || now<next) return;
+    next=now+100000;
+    char message[144];
+    network_notice(message,sizeof(message));
+    if (!strcmp(last,message)) return;
+    if (!message[0]) {
+        notice_visible=false;
+        memset(last,0,sizeof(last));
+        display_pixels(s_lcd_fb);
+        return;
+    }
+    // Private temporary canvas, never put a credential in s_lcd_fb.
+    lv_color_t *pixels=heap_caps_malloc(LCD_DRAW_PIXELS*sizeof(*pixels),IMAGE_MEMORY_CAPS);
+    if (!pixels) return;
+    lv_obj_t *canvas=lv_canvas_create(lv_layer_top());
+    lv_obj_add_flag(canvas,LV_OBJ_FLAG_HIDDEN);
+    lv_canvas_set_buffer(canvas,pixels,LCD_H_RES,LCD_V_RES,LV_IMG_CF_TRUE_COLOR);
+    lv_canvas_fill_bg(canvas,lv_color_hex(0x101820),LV_OPA_COVER);
+    lv_draw_label_dsc_t label;
+    lv_draw_label_dsc_init(&label);
+    label.font=&lv_font_montserrat_16;
+    label.align=LV_TEXT_ALIGN_CENTER;
+    label.color=lv_color_hex(0x89E8FF);
+    label.line_space=6;
+    char *pin=!strncmp(message,"PAIR ",5) ? strrchr(message,'\n') : NULL;
+    if (pin) *pin=0;
+    lv_canvas_draw_text(canvas,4,42,LCD_H_RES-8,&label,message);
+    if (pin) {
+        *pin='\n';
+        label.font=&lv_font_montserrat_32;
+        label.color=lv_color_white();
+        lv_canvas_draw_text(canvas,4,134,LCD_H_RES-8,&label,pin+1);
+    }
+    notice_visible=false;
+    if (lcd_present((uint16_t*)pixels,NULL)) {
+        strlcpy(last,message,sizeof(last));
+        notice_visible=true;
+    }
+    lv_obj_del(canvas);
+    memset(pixels,0,LCD_DRAW_PIXELS*sizeof(*pixels));
+    free(pixels);
+}
+
 static void render_task(void *arg)
 {
     (void)arg;
@@ -7582,6 +7633,7 @@ static void render_task(void *arg)
     system_reload();
 
     while (true) {
+        onboarding_screen();
         if (network_cast(display_pixels)) {
             casting=true;
             render_alive=true;
@@ -7797,6 +7849,9 @@ static void touch_task(void *arg)
     uint32_t hist[EVT_BTN_COUNT][TOUCH_MEDIAN];
     int db[EVT_BTN_COUNT] = {0};
     bool pressed[EVT_BTN_COUNT] = {false};
+    int64_t chord_start=0;
+    int chord=0;
+    bool fired=false;
     touch_sample_t samples[EVT_BTN_COUNT] = {0};
 
     vTaskDelay(pdMS_TO_TICKS(800));
@@ -7873,6 +7928,16 @@ static void touch_task(void *arg)
         portENTER_CRITICAL(&s_touch_lock);
         memcpy(s_touch_snapshot, samples, sizeof(samples));
         portEXIT_CRITICAL(&s_touch_lock);
+        int mode=pressed[0] && pressed[2] ? (pressed[1]?2:1) : 0;
+        if (!mode) fired=false;
+        if (mode!=chord) {
+            chord=mode;
+            chord_start=esp_timer_get_time();
+        }
+        if (mode && !fired && esp_timer_get_time()-chord_start >= (mode==2?8000000:3000000)) {
+            fired=true;
+            network_gesture(mode==2);
+        }
         vTaskDelay(pdMS_TO_TICKS(TOUCH_POLL_MS));
     }
 }
