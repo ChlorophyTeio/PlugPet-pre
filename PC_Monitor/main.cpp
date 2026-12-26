@@ -557,6 +557,7 @@ void tray_fill_nid()
 
 bool tray_add_icon()
 {
+    if (FindWindowW(L"PlugPetControlCenter", nullptr)) return true;
     if (g_tray_icon_added) {
         return true;
     }
@@ -654,6 +655,11 @@ void show_tray_menu(HWND hwnd)
 
 LRESULT CALLBACK tray_wnd_proc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam)
 {
+    if (msg == WM_APP + 10) {
+        if (FindWindowW(L"PlugPetControlCenter", nullptr)) tray_remove();
+        else tray_add_icon();
+        return 0;
+    }
     if (msg == kTrayMessage) {
         switch (LOWORD(lParam)) {
         case WM_RBUTTONUP:

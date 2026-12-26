@@ -3,6 +3,10 @@ setlocal EnableExtensions DisableDelayedExpansion
 rem 0.0.0.0 = all interfaces (HTTP.sys wildcard); 127.0.0.1 = local only.
 set "WEBUI_HOST=0.0.0.0"
 set "WEBUI_PORT=8765"
+if exist "%~dp0webui.port" set /p WEBUI_PORT=<"%~dp0webui.port"
+if exist "%~dp0PlugPet.ini" (
+    findstr /i /x "Lan=0" "%~dp0PlugPet.ini" >nul && set "WEBUI_HOST=127.0.0.1"
+)
 
 title PlugPet WebUI
 set "WEBUI_NO_BROWSER="

@@ -401,6 +401,12 @@ class Host {
         try {
             int port=int.Parse(Environment.GetEnvironmentVariable("WEBUI_PORT")??"8765");
             string host=Environment.GetEnvironmentVariable("WEBUI_HOST")??"127.0.0.1";
+            bool stopRequested=false;
+            for(int i=0;i<args.Length;i++) {
+                if(args[i]=="--stop") stopRequested=true;
+                else if(args[i]=="--port" && i+1<args.Length) port=int.Parse(args[++i]);
+                else if(args[i]=="--host" && i+1<args.Length) host=args[++i];
+            }
             Require(port>0 && port<=65535 && (host=="127.0.0.1" || host=="0.0.0.0"),"Invalid WEBUI_HOST or WEBUI_PORT");
             origin="http://127.0.0.1:"+port;
             string id;
@@ -408,7 +414,7 @@ class Host {
                 id="PlugPet.Web."+BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(root.ToUpperInvariant()))).Replace("-","");
             bool created;
             using(var stop=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.ManualReset,id,out created)) {
-            if(args.Length==1 && args[0]=="--stop") {
+            if(stopRequested) {
                 if(created) { Console.WriteLine("No WebUI running from this directory."); return 0; }
                 stop.Set();
                 Console.WriteLine("Stopping PlugPet WebUI and releasing serial port.");
@@ -443,9 +449,20 @@ class Host {
         }
     }
     static int Listen(HttpListener server,System.Threading.EventWaitHandle stop,byte[] page,string host,int port) {
+        // A per-process endpoint for the native tray. Never expose a control URL.
+        string name="Local\\PlugPet.WebUI."+Process.GetCurrentProcess().Id;
+        using(var close=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,name+".stop"))
+        using(var map=System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(name,16))
+        using(var state=map.CreateViewAccessor()) {
+            state.Write(4,host=="0.0.0.0"?1:0);
+            state.Write(0,port);
+            return ServeLoop(server,stop,page,host,port,close);
+        }
+    }
+    static int ServeLoop(HttpListener server,System.Threading.EventWaitHandle stop,byte[] page,string host,int port,System.Threading.EventWaitHandle close) {
         Console.WriteLine("PlugPet WebUI: "+origin+"/");
         Console.WriteLine("Keep this window open. Press Enter here or close this window to stop WebUI.");
-        bool interactive=Environment.UserInteractive && !Console.IsInputRedirected;
+        bool interactive=Environment.GetEnvironmentVariable("PLUGPET_TRAY")!="1" && Environment.UserInteractive && !Console.IsInputRedirected;
         if(host=="0.0.0.0") foreach(var ip in Dns.GetHostAddresses(Dns.GetHostName()))
             if(ip.AddressFamily==AddressFamily.InterNetwork)Console.WriteLine("LAN editor: http://"+ip+":"+port+"/");
         if(String.IsNullOrEmpty(Environment.GetEnvironmentVariable("WEBUI_NO_BROWSER")))
@@ -456,10 +473,10 @@ class Host {
             while(!task.Wait(500)) {
                 CheckPage();
                 if(interactive && Console.KeyAvailable && Console.ReadKey(true).Key==ConsoleKey.Enter) return 0;
-                if(stop.WaitOne(0)) return 0;
+                if(stop.WaitOne(0) || (close.WaitOne(0) && lease==null && flashState!="running" && !BackgroundCast.Running && requested==null && (download==null || download.IsCompleted))) return 0;
                 if(lease!=null && (DateTime.UtcNow-last).TotalSeconds>90) Close();
             }
-            if(stop.WaitOne(0)) return 0;
+            if(stop.WaitOne(0) || (close.WaitOne(0) && lease==null && flashState!="running" && !BackgroundCast.Running && requested==null && (download==null || download.IsCompleted))) return 0;
             try {Serve(task.Result,page);} catch(HttpListenerException) {} catch(IOException) {}
         }
         return 0;

@@ -54,3 +54,6 @@ utils/.dl_sd_manifest.txt
 
 # Windows user-bound Monitor pairing
 **/wireless.dat*
+
+/release/PlugPet.ini
+/release/webui.port
