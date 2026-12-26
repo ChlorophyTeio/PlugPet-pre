@@ -73,7 +73,7 @@ static bool decode(const char *str, void *dst, size_t n) {
     return true;
 }
 
-// Possession of the USB-provisioned key authorizes exactly one image and nonce.
+// Possession of the paired device key authorizes exactly one image and nonce.
 // Verify before erasing the inactive slot, then hash the received bytes again.
 static esp_err_t update(httpd_req_t *r) {
     httpd_resp_set_hdr(r, "Access-Control-Allow-Origin", "*");
@@ -386,6 +386,10 @@ static esp_err_t receive_cast(httpd_req_t *r) {
 }
 
 static esp_err_t stream(httpd_req_t *r) {
+    xSemaphoreTake(key_lock,portMAX_DELAY);
+    bool enabled=paired();
+    xSemaphoreGive(key_lock);
+    if (!enabled) return ESP_FAIL;
     // Protect lifetime, but let DMA flush the previous frame during decode.
     xSemaphoreTake(cast_lock,portMAX_DELAY);
     decoding=true;
@@ -493,18 +497,28 @@ int network_printf(const char *fmt, ...) {
     return n;
 }
 
+static bool save(void);
+static bool radio(void);
+#include "onboarding.inc"
+
 static void serve(void) {
-    if (server || !paired()) return;
+    if (server) return;
 
     httpd_config_t opt = HTTPD_DEFAULT_CONFIG();
     // 10 lwIP sockets: 3 HTTPD internals, 1 UDP discovery, 1 spare.
     // Evict idle sessions before accept() runs out of descriptors.
     opt.max_open_sockets = 5;
-    opt.max_uri_handlers=10;
+    opt.max_uri_handlers=13;
     opt.stack_size = 8192;
     opt.recv_wait_timeout = 5;
     opt.lru_purge_enable = true;
     if (httpd_start(&server, &opt) != ESP_OK) { network_printf("net:error,http\n"); return; }
+    httpd_uri_t portal={.uri="/",.method=HTTP_GET,.handler=setup_http};
+    httpd_register_uri_handler(server,&portal);
+    portal.method=HTTP_POST;
+    httpd_register_uri_handler(server,&portal);
+    httpd_uri_t pair_route={.uri="/pair",.method=HTTP_POST,.handler=pair_http};
+    httpd_register_uri_handler(server,&pair_route);
     if (output_lock && inbox && output && reply_frame && frame && payload) {
         const char *paths[]={"/rpc","/monitor","/files"};
         for (int i=0;i<3;i++) {
@@ -604,9 +618,12 @@ static void command(char *s) {
     else if (!strcmp(s,"off") || !strcmp(s,"on") || !strcmp(s,"forget")) {
         if (!strcmp(s,"forget")) memset(cfg.profiles,0,sizeof(cfg.profiles));
         cfg.disabled = strcmp(s,"on") != 0;
+        pairing_after_join=false;
         save();
         reset_link();
-    } else if (!strncmp(s,"join,",5)) {
+    } else if (!strncmp(s,"join,",5) || !strncmp(s,"spot,",5)) {
+        bool from_portal=s[0]=='s';
+        if (from_portal && !setup_active) goto bad;
         char *pass = strchr(s+5, ',');
         if (!pass) goto bad;
         *pass++ = 0;
@@ -618,6 +635,8 @@ static void command(char *s) {
         while (idx<PROFILE_COUNT-1 && strcmp(cfg.profiles[idx].name,p.name)) ++idx;
         memmove(cfg.profiles+1, cfg.profiles, idx*sizeof(p));
         cfg.profiles[0] = p;
+        pairing_after_join=from_portal;
+        if (!from_portal && setup_active) end_setup();
         cfg.disabled = false;
         save();
         reset_link();
@@ -670,6 +689,8 @@ static void command(char *s) {
         uint8_t key[32];
         if (!decode(s+5,key,32)) goto bad;
         xSemaphoreTake(key_lock,portMAX_DELAY);
+        close_code();
+        pairing_after_join=false;
         memcpy(cfg.key,key,32);
         xSemaphoreGive(key_lock);
         if (output_lock) {
@@ -688,11 +709,14 @@ bad:
 static void network_task(void *arg) {
     char line[224];
     bool was_online = false;
+    if (!cfg.disabled && !cfg.profiles[0].name[0]) start_setup();
     for (;;) {
         if (xQueueReceive(commands,line,pdMS_TO_TICKS(500))) {
             command(line);
             memset(line,0,sizeof(line));
         }
+        onboarding_tick();
+        if (setup_active) serve();
         if (cfg.disabled && started) {
             if (ntp) {
                 esp_sntp_stop();

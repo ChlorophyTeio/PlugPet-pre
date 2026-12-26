@@ -15,7 +15,8 @@ const props = defineProps<{
   connected: boolean;
   send: (s: string) => Promise<void>;
 }>();
-defineEmits(["connect", "wireless", "disconnect"]);
+import { pairOverWifi } from "./pairing";
+const emit = defineEmits(["connect", "wireless", "disconnect"]);
 const searching = ref(false),
   devices = ref<{ ip: string; id: string }[]>([]);
 async function discover() {
@@ -46,6 +47,38 @@ const zone = ref(480),
 const progress = ref(0),
   uploading = ref(false),
   paired = ref(!!localStorage.getItem("plugpet.ota.key"));
+const wifiCode = ref("");
+const wifiPairing = ref(false);
+const pairOpen = ref(!paired.value);
+const reconnect = ref(localStorage.getItem("plugpet.reconnect")==="1");
+watch(reconnect, on=>localStorage.setItem("plugpet.reconnect",on?"1":"0"));
+onMounted(()=>{
+  if (reconnect.value && paired.value && ip.value && !props.connected && !props.busy && !props.transferring)
+    emit("wireless",ip.value);
+});
+watch(()=>props.connected, connected=>{
+  if (connected) { wifiCode.value=""; pairOpen.value=false; }
+});
+async function pairByCode() {
+  if (props.connected || props.busy || wifiPairing.value) return;
+  const target = ip.value;
+  wifiPairing.value=true;
+  message.value="";
+  try {
+    const key=await pairOverWifi(target,wifiCode.value);
+    if (props.connected || target!==ip.value) throw Error("连接目标已变化，请重新配对");
+    localStorage.setItem("plugpet.ota.key",key);
+    localStorage.setItem("plugpet.ota.ip",target);
+    if (localStorage.getItem("plugpet.reconnect")===null) reconnect.value=true;
+    paired.value=true;
+    pairOpen.value=false;
+    wifiCode.value="";
+    message.value="已保存无线配对";
+    if (!props.busy) emit("wireless",target);
+  } catch(e) {
+    message.value=e instanceof Error ? e.message : String(e);
+  } finally { wifiPairing.value=false; }
+}
 const encoder = new TextEncoder();
 const hex = (a: Uint8Array) =>
   Array.from(a, (b) => b.toString(16).padStart(2, "0")).join("");
@@ -491,7 +524,7 @@ watch([file, channel, ip, paired, downloading, () => props.wireless], () => {
 const blocked = computed(() => {
   if (flashing.value) return "请等待有线烧录完成";
   if (props.wireless) return "升级前请先断开无线会话，设备会保持联网";
-  if (!paired.value) return props.connected ? "请先点击 USB 配对" : "首次升级请连接 USB 并配对";
+  if (!paired.value) return props.connected ? "请先点击 USB 配对" : "请先在设备连接中无线配对，或连接 USB 配对";
   if (!/^(?:\d{1,3}\.){3}\d{1,3}$/.test(ip.value) || ip.value.split(".").some(n => Number(n)>255))
     return "请输入有效的设备 IPv4 地址";
   if (downloading.value) return "请等待固件校验完成";
@@ -653,11 +686,11 @@ async function flashUsb() {
               ? state[5] && state[5] !== "0"
                 ? "重连原因码 " + state[5]
                 : "等待网络信息"
-              : "连接 USB 进行配网和首次配对"
+              : "使用屏幕配对码，或通过 USB 连接"
           }}</span>
         </div>
         <button
-          :disabled="busy || transferring || flashing || uploading" class="primary"
+          :disabled="busy || transferring || flashing || uploading || wifiPairing" class="primary"
           @click="connected ? send('status') : $emit('connect')"
         >
           <RefreshCw v-if="connected" /><Usb v-else />{{ connected ? "刷新状态" : "连接 USB" }}
@@ -699,7 +732,7 @@ async function flashUsb() {
         </div>
         <template v-else>
           <div class="netRow" v-if="devices.length">
-            <button
+            <button :disabled="wifiPairing"
               v-for="item in devices"
               :key="item.ip"
               :class="{ primary: ip === item.ip }"
@@ -708,22 +741,32 @@ async function flashUsb() {
               PlugPet · {{ item.id }}　{{ item.ip }}
             </button>
           </div>
-          <form class="netRow" @submit.prevent="$emit('wireless', ip)">
-            <input
-              aria-label="无线设备 IPv4"
-              placeholder="输入设备 IP"
-              v-model.trim="ip"
-            />
-            <button class="primary" :disabled="!paired || !ip || busy">
+          <form class="netRow" @submit.prevent="paired && !wifiPairing && $emit('wireless', ip)">
+            <input aria-label="无线设备 IPv4" placeholder="输入设备 IP" v-model.trim="ip" :disabled="wifiPairing" />
+            <button v-if="paired" class="primary" :disabled="!ip || busy || wifiPairing">
               {{ busy ? "连接中…" : "无线连接" }}
             </button>
-            <span>{{
-              paired
-                ? "使用本浏览器保存的 USB 配对密钥"
-                : "首次使用，请先连接 USB 并配对"
-            }}</span>
+            <button v-if="paired" type="button" :disabled="busy || wifiPairing" @click="pairOpen=!pairOpen">
+              {{ pairOpen ? "收起配对" : "无线配对" }}
+            </button>
+          </form>
+          <form v-if="!paired || pairOpen" class="codePair" @submit.prevent="pairByCode">
+            <strong>屏幕配对</strong>
+            <p>同时按住桌宠左、右键 3 秒。核对屏幕 IP，输入 5 组配对码，2 分钟内有效。</p>
+            <div class="netRow">
+              <input v-model="wifiCode" aria-label="屏幕配对码" type="text" maxlength="32" autocomplete="off" autocapitalize="characters"
+                placeholder="XXXX XXXX XXXX XXXX XXXX" spellcheck="false" :disabled="wifiPairing" />
+              <button class="primary" :disabled="!ip || !wifiCode || busy || wifiPairing">{{ wifiPairing ? "正在验证…" : "配对并连接" }}</button>
+            </div>
+            <p v-if="paired">将替换本浏览器记住的设备，其他电脑仍可使用原配对。</p>
+            <details>
+              <summary>首次配网或换路由器</summary>
+              <p>需 261218 或更新固件。未保存网络时桌宠会开启 5 分钟热点，离线时可同时长按左右键 3 秒重开。手机或电脑连接屏幕上的 PlugPet 热点，输入屏幕密码，在浏览器打开 <a href="http://192.168.4.1/" target="_blank" rel="noopener noreferrer">192.168.4.1</a>，提交 2.4 GHz Wi-Fi。切回原网络后，再输入桌宠显示的配对码。</p>
+              <p>也可以连接 USB 配网、配对。要撤销所有电脑的授权，同时按住设备三个键 8 秒。</p>
+            </details>
           </form>
         </template>
+        <label v-if="paired" class="wifiAuto"><input type="checkbox" v-model="reconnect" />打开 WebUI 时自动连接上次的无线设备</label>
       </section>
       <section class="lan" v-if="localHost">
         <h3>
@@ -761,7 +804,7 @@ async function flashUsb() {
               <RefreshCw />{{ scanning ? "扫描中…" : "扫描" }}
             </button>
           </h3>
-          <p v-if="wireless">更换网络或重新配对请使用 USB。</p>
+          <p v-if="wireless">有线配网和重新配对请连接 USB，也可以断开后使用屏幕配对。</p>
           <p v-if="!connected">请先连接桌宠，再由 ESP32 扫描附近的 Wi-Fi。</p>
             <div class="list">
               <button
@@ -872,7 +915,7 @@ async function flashUsb() {
               </div>
               <button v-if="wireless" class="outline" :disabled="busy || uploading" @click="$emit('disconnect')">断开无线</button>
               <button v-else-if="connected" class="outline" :disabled="busy || uploading || flashing" @click="pair">{{ paired ? "重新配对" : "USB 配对" }}</button>
-              <button v-else-if="!paired" class="outline" :disabled="busy || flashing" @click="$emit('connect')">连接 USB</button>
+              <button v-else-if="!paired" class="outline" :disabled="busy || flashing" @click="jump('connect')">前往配对</button>
             </div>
             <label>设备 IP
               <input v-model.trim="ip" :readonly="wireless || uploading" placeholder="192.168.1.100" />
@@ -1018,6 +1061,12 @@ h3 {flex-wrap:wrap}
 @container (max-width:310px) { .sourceRow button {width:100%} }
 
 
+.codePair { margin-top:16px; padding:16px; border:1px solid var(--line); border-radius:10px; }
+.codePair p,.wifiAuto { font-size:13px; line-height:1.65; color:var(--quiet); }
+.codePair summary { cursor:pointer; font-size:13px; margin-top:14px; }
+.codePair .netRow input { flex:1 1 235px; min-width:0; max-width:340px; font-family:monospace; text-transform:uppercase; }
+.wifiAuto { display:flex; align-items:center; gap:8px; margin-top:12px; }
+.wifiAuto input { width:auto; }
 .netRow {
   display: flex;
   align-items: center;
