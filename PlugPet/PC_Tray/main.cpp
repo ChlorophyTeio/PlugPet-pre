@@ -12,7 +12,7 @@ constexpr auto mon=L"PC_Monitor\\PC_Monitor.exe";
 constexpr auto web=L"PlugPetWeb.exe";
 constexpr auto flash=L"PlugPetFlash.exe";
 enum Action { Open=1, Toggle, Restart, Copy, Port, Lan, AutoWeb, Monitor,
-              AutoMon, Log, Reload, Flash, Folder, Login, Exit, About, Updates, DesktopUpdates };
+              AutoMon, Log, Reload, Flash, Folder, Login, Exit, GitHub, Updates, DesktopUpdates };
 HWND window;
 NOTIFYICONDATAW icon{};
 wchar_t root[MAX_PATH], config[MAX_PATH], login[MAX_PATH+4];
@@ -261,7 +261,11 @@ void dispatch(int cmd) {
     }
     case DesktopUpdates: run(L"PlugPetUpdate.exe");break;
     case Updates: openWeb(false,true);break;
-    case About: MessageBoxW(window,L"PlugPet  ·  ESP32-S3\n双击托盘图标打开控制面板。\n关闭浏览器后仍可后台投屏。",L"关于 PlugPet",MB_OK);break;
+    case GitHub:
+        if(reinterpret_cast<INT_PTR>(ShellExecuteW(window,L"open",L"https://github.com/yukModule/PlugPet",
+                                                   nullptr,nullptr,SW_SHOWNORMAL))<=32)
+            warn(L"无法打开项目主页，请检查默认浏览器设置。");
+        break;
     }
 }
 void item(HMENU menu,int id,const wchar_t *label,bool checked=false,bool enabled=true) {
@@ -297,7 +301,7 @@ void menu() {
     item(main,Login,L"开机自启",autostart());
     item(main,DesktopUpdates,L"桌面程序更新…");
     item(main,Updates,L"WebUI 更新…");
-    item(main,About,L"关于 PlugPet");
+    item(main,GitHub,L"Github");
     item(main,Exit,L"退出 PlugPet");
     POINT pt;
     GetCursorPos(&pt);
