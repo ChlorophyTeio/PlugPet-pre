@@ -1,8 +1,9 @@
-import { listReleases } from "./releases";
+import { listReleases, lastReleaseCheck } from "./releases";
 import { ref } from "vue";
 import { bridge, localHost } from "./bridge";
 
 export const version = document.querySelector<HTMLMetaElement>('meta[name="plugpet-version"]')?.content || "dev";
+export const checkedAt = ref(0);
 export const latest = ref("");
 export const channel = ref("main");
 export const note = ref("");
@@ -14,21 +15,23 @@ type Entry = {tag_name:string; draft:boolean; prerelease:boolean; assets:{name:s
 type Result = {done:boolean; backup?:boolean};
 const update = (action:string, args={}) => bridge<Result>("webUpdate",{action,...args});
 
+const fromTray = location.hash === "#updates";
 export async function initUpdate() {
   if (!localHost) return;
   try {
     hasBackup.value = !!(await update("ready",{version})).backup;
-    await checkUpdate();
+    await checkUpdate(fromTray);
   } catch { note.value="请安装带有更新功能的完整包"; }
 }
-export async function checkUpdate() {
+export async function checkUpdate(force=false) {
   if (working.value) return;
   working.value=true;
   available.value=false;
   latest.value="";
   note.value="正在查询 GitHub Releases…";
   try {
-    const list:Entry[]=await listReleases();
+    const list:Entry[]=await listReleases(force);
+    checkedAt.value=lastReleaseCheck;
     const candidates=list.filter(r=>!r.draft && /^firmware-(pre|main)-[0-9]{6}$/.test(r.tag_name)
       && r.prerelease===r.tag_name.startsWith("firmware-pre-")
       && (!r.prerelease || channel.value==="pre")
@@ -36,6 +39,7 @@ export async function checkUpdate() {
     const entry=candidates.sort((a,b)=>b.tag_name.slice(-6).localeCompare(a.tag_name.slice(-6)) || Number(a.prerelease)-Number(b.prerelease))[0];
     if (!entry) {note.value="暂无支持在线更新的发布包";return;}
     const number=entry.tag_name.slice(-6);
+    latest.value=entry.tag_name;
     if (number<=version) {note.value="当前已是最新版本";return;}
     latest.value=entry.tag_name;
     note.value="可更新至 "+number+(entry.prerelease?" · 预览版":" · 正式版");

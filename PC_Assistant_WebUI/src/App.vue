@@ -3,6 +3,13 @@ import appIcon from "../../PC_Assistant/app/plugpet.ico?inline";
 import { onMounted } from "vue";
 import { initUpdate, available, version as webVersion } from "./webUpdate";
 onMounted(initUpdate);
+onMounted(() => {
+  if (location.hash === "#updates") {
+    navigate("网络与系统");
+    nextTick(() => network.value?.jump("web"));
+    history.replaceState(null, "", location.pathname + location.search);
+  }
+});
 import Network from "./Network.vue";
 import Cast from "./Cast.vue";
 import { PanelLeft, MonitorPlay, Wifi } from "lucide-vue-next";

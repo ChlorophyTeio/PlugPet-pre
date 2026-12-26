@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {version as webVersion, available, channel as webChannel, working, note as updateNote, install, checkUpdate, hasBackup, releases} from "./webUpdate";
+import {latest as webTag, checkedAt, version as webVersion, available, channel as webChannel, working, note as updateNote, install, checkUpdate, hasBackup, releases} from "./webUpdate";
 import Files from "./Files.vue";
 import { listReleases } from "./releases";
 import { bridge, localHost } from "./bridge";
@@ -301,7 +301,7 @@ async function fetchFirmware() {
       releaseNote.value = "随包固件 " + id + " · SHA-256 已验证，未查询线上版本";
       return;
     }
-    const releases = await listReleases();
+    const releases = await listReleases(true);
     const latest = (branch: string) => releases.filter(r => !r.draft && r.prerelease === (branch==="pre") &&
       r.tag_name.startsWith("firmware-"+branch+"-") && /^[a-zA-Z0-9._-]+$/.test(r.tag_name))
       .sort((a,b)=>b.published_at.localeCompare(a.published_at))[0];
@@ -789,23 +789,32 @@ async function flashUsb() {
       </div>
       <div v-show="tab==='web'">
         <section class="ota" data-section="web">
-            <h3><RefreshCw />WebUI 更新 · {{ webVersion }}</h3>
+            <h3><RefreshCw />WebUI 更新</h3>
+            <div class="versions">
+              <div><small>本机版本</small><strong>{{ webVersion }}</strong></div>
+              <div><small>{{ webTag.startsWith('firmware-pre-') ? '预览版' : '正式版' }} · 最新发布</small>
+                <strong>{{ webTag.slice(-6) || '—' }}</strong></div>
+              <div><small>上次成功检查</small><span>{{ checkedAt ? new Date(checkedAt).toLocaleString() : '尚未检查' }}</span></div>
+            </div>
             <template v-if="localHost">
               <div class="sourceRow">
                 <label>更新通道
-                  <select v-model="webChannel" :disabled="working" @change="checkUpdate">
+                  <select v-model="webChannel" :disabled="working" @change="checkUpdate(false)">
                     <option value="main">正式版 · main</option>
                     <option value="pre">预览版 · pre</option>
                   </select>
                 </label>
-                <button class="outline" :disabled="working" @click="checkUpdate">检查更新</button>
+                <button class="outline" :disabled="working" @click="checkUpdate(true)">{{ working ? "处理中…" : "检查更新" }}</button>
               </div>
-              <div role="status">{{ updateNote }}</div>
+              <progress v-if="working" aria-label="更新处理中" />
+              <div class="result" role="status">{{ updateNote }}</div>
+              <a v-if="webTag" :href="releases+'/tag/'+webTag" target="_blank" rel="noopener" style="color:var(--accent)">查看此版本的更新说明 ↗</a>
               <small v-if="connected || uploading || flashing">更新前请断开设备，等待升级结束。</small>
               <button class="primary" v-if="available" :disabled="working || connected || busy || uploading || flashing" @click="install()">更新并刷新页面</button>
               <button v-if="hasBackup" :disabled="working || connected || busy || uploading || flashing" @click="install(true)">恢复上一版页面</button>
             </template>
             <small v-else>请在服务所在电脑通过 127.0.0.1 打开更新功能。</small>
+            <small>此处仅更新 WebUI。托盘、监控和服务程序请下载 Windows 完整包，退出 PlugPet 后再替换，保留配置和素材。</small>
             <a :href="releases" target="_blank" rel="noopener" style="color:var(--accent)">下载完整包（含服务程序） ↗</a>
           </section>
       </div>
@@ -965,4 +974,10 @@ svg {
   width: 18px;
   height: 18px;
 }
+.versions {display:grid; grid-template-columns:repeat(auto-fit,minmax(130px,1fr)); gap:8px}
+.versions div {display:grid;align-content:start;gap:6px;padding:12px;background:var(--surface);border-radius:8px}
+.versions small {color:var(--quiet)}
+.versions strong {font-size:20px;font-variant-numeric:tabular-nums}
+.versions span {font-size:13px}
+[data-section=web] progress {width:100%;accent-color:var(--accent)}
 </style>

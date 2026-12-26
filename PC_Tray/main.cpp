@@ -12,7 +12,7 @@ constexpr auto mon=L"PC_Monitor\\PC_Monitor.exe";
 constexpr auto web=L"PlugPetWeb.exe";
 constexpr auto flash=L"PlugPetFlash.exe";
 enum Action { Open=1, Toggle, Restart, Copy, Port, Lan, AutoWeb, Monitor,
-              AutoMon, Log, Reload, Flash, Folder, Login, Exit, About };
+              AutoMon, Log, Reload, Flash, Folder, Login, Exit, About, Updates };
 HWND window;
 NOTIFYICONDATAW icon{};
 wchar_t root[MAX_PATH], config[MAX_PATH], login[MAX_PATH+4];
@@ -164,12 +164,13 @@ int startWeb(int desired,bool access) {
     else if(access && !bound) warn(L"局域网监听失败，当前仅允许本机访问。");
     return actual;
 }
-void openWeb(bool copy=false) {
+void openWeb(bool copy=false,bool updates=false) {
     int actual=status();
     if(!actual && !copy) actual=startWeb(port,lan);
     if(!actual) return;
     wchar_t url[64]{};
     swprintf(url,64,L"http://127.0.0.1:%d/",actual);
+    if(updates) lstrcatW(url,L"#updates");
     if(!copy) { ShellExecuteW(window,L"open",url,nullptr,nullptr,SW_SHOW);return; }
     if(!OpenClipboard(window)) return;
     HGLOBAL mem=GlobalAlloc(GMEM_MOVEABLE,sizeof(url));
@@ -258,6 +259,7 @@ void dispatch(int cmd) {
         DestroyWindow(window);
         break;
     }
+    case Updates: openWeb(false,true);break;
     case About: MessageBoxW(window,L"PlugPet  ·  ESP32-S3\n双击托盘图标打开控制面板。\n关闭浏览器后仍可后台投屏。",L"关于 PlugPet",MB_OK);break;
     }
 }
@@ -292,6 +294,7 @@ void menu() {
     item(main,Folder,L"打开资源目录");
     AppendMenuW(main,MF_SEPARATOR,0,nullptr);
     item(main,Login,L"开机自启",autostart());
+    item(main,Updates,L"检查更新…");
     item(main,About,L"关于 PlugPet");
     item(main,Exit,L"退出 PlugPet");
     POINT pt;
