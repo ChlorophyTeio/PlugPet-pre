@@ -15,7 +15,7 @@ const props = defineProps<{
   connected: boolean;
   send: (s: string) => Promise<void>;
 }>();
-import { pairOverWifi } from "./pairing";
+import { normalizeCode, pairOverWifi } from "./pairing";
 const emit = defineEmits(["backup", "connect", "wireless", "disconnect"]);
 const searching = ref(false),
   devices = ref<{ ip: string; id: string }[]>([]);
@@ -48,6 +48,11 @@ const progress = ref(0),
   uploading = ref(false),
   paired = ref(!!localStorage.getItem("plugpet.ota.key"));
 const wifiCode = ref("");
+const validPin = computed(() => /^\d{8}$/.test(normalizeCode(wifiCode.value)));
+function formatPin() {
+  const pin=normalizeCode(wifiCode.value);
+  if (validPin.value) wifiCode.value=pin.slice(0,4)+"-"+pin.slice(4);
+}
 const wifiPairing = ref(false);
 const pairOpen = ref(!paired.value);
 const reconnect = ref(localStorage.getItem("plugpet.reconnect")==="1");
@@ -592,16 +597,16 @@ async function flashUsb() {
           </form>
           <form v-if="!paired || pairOpen" class="codePair" @submit.prevent="pairByCode">
             <strong>屏幕配对</strong>
-            <p>同时按住桌宠左、右键 3 秒。核对屏幕 IP，输入 5 组配对码，2 分钟内有效。</p>
+            <p>同时按住桌宠左、右键 3 秒。核对屏幕 IP，输入 8 位数字，2 分钟内有效。</p>
             <div class="netRow">
-              <input v-model="wifiCode" aria-label="屏幕配对码" type="text" maxlength="32" autocomplete="off" autocapitalize="characters"
-                placeholder="XXXX XXXX XXXX XXXX XXXX" spellcheck="false" :disabled="wifiPairing" />
-              <button class="primary" :disabled="!ip || !wifiCode || busy || wifiPairing">{{ wifiPairing ? "正在验证…" : "配对并连接" }}</button>
+              <input v-model="wifiCode" aria-label="屏幕配对码" type="text" inputmode="numeric" autocomplete="one-time-code" @blur="formatPin"
+                placeholder="1234-5678" spellcheck="false" :disabled="wifiPairing" />
+              <button class="primary" :disabled="!ip || !validPin || busy || wifiPairing">{{ wifiPairing ? "正在验证…" : "配对并连接" }}</button>
             </div>
             <p v-if="paired">将替换本浏览器记住的设备，其他电脑仍可使用原配对。</p>
             <details>
               <summary>首次配网或换路由器</summary>
-              <p>需 261218 或更新固件。未保存网络时桌宠会开启 5 分钟热点，离线时可同时长按左右键 3 秒重开。手机或电脑连接屏幕上的 PlugPet 热点，输入屏幕密码，在浏览器打开 <a href="http://192.168.4.1/" target="_blank" rel="noopener noreferrer">192.168.4.1</a>，提交 2.4 GHz Wi-Fi。切回原网络后，再输入桌宠显示的配对码。</p>
+              <p>8 位配对码需要 261219 或更新固件。未保存网络时桌宠会开启 5 分钟热点，离线时可同时长按左右键 3 秒重开。手机或电脑连接屏幕上的 PlugPet 热点，输入屏幕密码，在浏览器打开 <a href="http://192.168.4.1/" target="_blank" rel="noopener noreferrer">192.168.4.1</a>，提交 2.4 GHz Wi-Fi。切回原网络后，再输入桌宠显示的配对码。</p>
               <p>也可以连接 USB 配网、配对。要撤销所有电脑的授权，同时按住设备三个键 8 秒。</p>
             </details>
           </form>
@@ -916,7 +921,7 @@ h3 {flex-wrap:wrap}
 .codePair { margin-top:16px; padding:16px; border:1px solid var(--line); border-radius:10px; }
 .codePair p,.wifiAuto { font-size:13px; line-height:1.65; color:var(--quiet); }
 .codePair summary { cursor:pointer; font-size:13px; margin-top:14px; }
-.codePair .netRow input { flex:1 1 235px; min-width:0; max-width:340px; font-family:monospace; text-transform:uppercase; }
+.codePair .netRow input { flex:0 1 170px; min-width:0; font:600 18px monospace; text-align:center; letter-spacing:0.1em; }
 .wifiAuto { display:flex; align-items:center; gap:8px; margin-top:12px; }
 .wifiAuto input { width:auto; }
 .netRow {
