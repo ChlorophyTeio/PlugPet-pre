@@ -7603,7 +7603,15 @@ static void onboarding_screen(void)
     label.align=LV_TEXT_ALIGN_CENTER;
     label.color=lv_color_hex(0x89E8FF);
     label.line_space=6;
+    char *pin=!strncmp(message,"PAIR ",5) ? strrchr(message,'\n') : NULL;
+    if (pin) *pin=0;
     lv_canvas_draw_text(canvas,4,42,LCD_H_RES-8,&label,message);
+    if (pin) {
+        *pin='\n';
+        label.font=&lv_font_montserrat_32;
+        label.color=lv_color_white();
+        lv_canvas_draw_text(canvas,4,134,LCD_H_RES-8,&label,pin+1);
+    }
     notice_visible=false;
     if (lcd_present((uint16_t*)pixels,NULL)) {
         strlcpy(last,message,sizeof(last));

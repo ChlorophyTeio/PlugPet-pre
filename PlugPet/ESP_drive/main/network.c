@@ -517,7 +517,7 @@ static void serve(void) {
     httpd_register_uri_handler(server,&portal);
     portal.method=HTTP_POST;
     httpd_register_uri_handler(server,&portal);
-    httpd_uri_t pair_route={.uri="/pair",.method=HTTP_POST,.handler=pair_http};
+    httpd_uri_t pair_route={.uri="/pair/pin",.method=HTTP_POST,.handler=pair_http};
     httpd_register_uri_handler(server,&pair_route);
     if (output_lock && inbox && output && reply_frame && frame && payload) {
         const char *paths[]={"/rpc","/monitor","/files"};
