@@ -2717,7 +2717,7 @@ async function connect(com = "", ip = "") {
       v-show="panel === '插件管理'"
       class="modal toolPage pluginsPage"
     >
-      <PluginManager v-if="localHost" ref="manager" :ask="ask" :connected="connected"
+      <PluginManager :visible="panel === '插件管理'" v-if="localHost" ref="manager" :ask="ask" :connected="connected"
         :link="shared || 'Web Serial'" :transferring="transfer || busy" @transfer="transfer = $event" />
       <div class="offlinePlugins" v-else>
         <Puzzle />

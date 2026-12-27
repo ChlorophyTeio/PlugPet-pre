@@ -200,3 +200,31 @@ export async function wirelessPort(ip: string) {
   localStorage.setItem("plugpet.ota.ip", ip);
   return streamPort(exchange, async () => {}, true);
 }
+
+/** Monitor opens its transport at startup, not during DLL reload. */
+export async function applyMonitorLink(ip:string, start:boolean) {
+  const key=localStorage.getItem("plugpet.ota.key");
+  if (ip && (localStorage.getItem("plugpet.ota.ip")!==ip || !/^[a-f0-9]{64}$/.test(key||"")))
+    throw Error("请先连接已配对的无线设备");
+  const running=async()=> (await bridge<{running:boolean}>("monitor")).running;
+  const active=await running();
+  const target=ip ? "Wi-Fi "+ip : "USB";
+  const action=active?"将重启 Monitor":start?"将启动 Monitor":"下次启动生效";
+  if (!confirm("将插件输出设置为 "+target+"？"+action+"，不会切换 WebUI 主连接。")) return;
+  await bridge("wifiProfile",ip?{enable:true,ip,key}:{enable:false});
+  if (active) {
+    let stopped=!(await bridge<{running:boolean}>("stop")).running;
+    for(let i=0; !stopped && i<12; i++){
+      await new Promise(resolve=>setTimeout(resolve,250));
+      stopped=!(await running());
+    }
+    if(!stopped) throw Error("连接方式已保存，但 Monitor 尚未退出，请稍后重启");
+  }
+  if (active || start) {
+    await bridge("start");
+    await new Promise(resolve=>setTimeout(resolve,500));
+    if (!await running()) throw Error("连接方式已保存，但 Monitor 启动失败");
+    return target+" 设置已保存，Monitor 已启动，请检查设备响应。";
+  }
+  return target+" 设置已保存，启动 Monitor 后生效。";
+}
