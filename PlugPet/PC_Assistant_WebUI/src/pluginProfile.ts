@@ -1,0 +1,78 @@
+// Only settings exposed by the plugin editor travel to the card. Never send
+// host paths, revisions, transport credentials or opaque plugin settings.
+type Plugin = { name: string; enabled: boolean; cooldown_ms?: number | null };
+export type State = {
+  running: boolean;
+  showTray?: boolean;
+  monitors: Plugin[];
+  executors: Plugin[];
+  links: { monitor: string; mode: string; exec: string }[];
+  always: string[];
+  modes: string[];
+  revision: string;
+};
+export type Params = {
+  name: string;
+  revision: string;
+  values: Record<string, number | boolean | string>;
+};
+
+const prefix = "PPPLUGIN1\n";
+function check(ok: unknown): asserts ok {
+  if (!ok) throw Error("插件配置不兼容或无效，请检查两端的插件、参数与连线");
+}
+export function profile(state: State, params: Params[], keys: string[]) {
+  const {monitors, executors, links, always} = state;
+  const groups = [...monitors, ...executors];
+  const parameters = params.map(({name, values}) => ({
+    name, values: Object.fromEntries(Object.entries(values).filter(([key]) => keys.includes(key))),
+  })).filter(p => Object.keys(p.values).length);
+  return prefix + JSON.stringify({
+    plugins: groups.map(({name,enabled,cooldown_ms}) => ({name,enabled,cooldown_ms})),
+    links: links.map(({monitor,mode,exec})=>({monitor,mode,exec})), always, parameters,
+  });
+}
+
+export function decodeProfile(text: string, local: State, files: Params[], keys: string[]) {
+  check(text.startsWith(prefix));
+  const data = JSON.parse(text.slice(prefix.length));
+  check(data && Array.isArray(data.plugins) && Array.isArray(data.parameters)
+    && Array.isArray(data.links) && Array.isArray(data.always)
+    && data.links.length <= 32 && data.always.length <= 8);
+  const next = structuredClone(local);
+  const plugins = [...next.monitors,...next.executors];
+  check(data.plugins.length === plugins.length);
+  for (const plugin of plugins) {
+    const item = data.plugins.find((p: Plugin)=>p.name === plugin.name);
+    check(item && typeof item.enabled === "boolean");
+    plugin.enabled = item.enabled;
+    if (plugin.cooldown_ms != null) {
+      check(Number.isInteger(item.cooldown_ms) && item.cooldown_ms >= 0 && item.cooldown_ms <= 3600000);
+      plugin.cooldown_ms = item.cooldown_ms;
+    }
+  }
+  const executors = next.executors.map(e=>e.name);
+  next.links = data.links.map(({monitor,mode,exec}: State["links"][number])=>{
+    check(next.monitors.some(m=>m.name === monitor) && next.modes.includes(mode) && executors.includes(exec));
+    return {monitor,mode,exec};
+  });
+  check(data.always.every((name:string)=>executors.includes(name)));
+  next.always = data.always;
+  const changes: Params[] = [];
+  const seen = new Set<string>();
+  for (const {name,values} of data.parameters) {
+    const file = files.find(p=>p.name===name);
+    check(file && !seen.has(name) && values && typeof values === "object" && !Array.isArray(values));
+    seen.add(name);
+    const patch: Params["values"] = {};
+    for (const [key,v] of Object.entries(values)) {
+      check(keys.includes(key) && typeof file.values[key] === typeof v);
+      check(typeof v === "boolean" ||
+        (typeof v === "string" && v.length<=1024 && !/[\r\n\0]/.test(v) && !/net:(join|pair),/i.test(v)) ||
+        (typeof v === "number" && Number.isInteger(v) && v>=0 && v<=(key.includes("prob")?100:3600000)));
+      if (v !== file.values[key]) patch[key] = v;
+    }
+    if (Object.keys(patch).length) changes.push({...file,values:patch});
+  }
+  return {next, changes};
+}

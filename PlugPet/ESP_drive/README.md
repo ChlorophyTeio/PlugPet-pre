@@ -306,3 +306,7 @@ ul:all             -> keep pinned anim 1/2, release non-pinned
 cn:esp -> bk:esp   ; cn esp -> bk esp (PC_Monitor 兼容)
 sr                 -> reload + re-pin always (播放中也可安全重建)
 ```
+
+## 插件配置快照 · 261220
+
+主通道 UART 或已配对的 Wi-Fi RPC 支持 cfg:pluginread,<offset> 分块读取 TF 卡根目录 plugins.txt。首次读取不存在时返回 cfg:err,missing。cfg:plugins,<size>,<crc32>,<new 或旧文件 CRC32> 发起写入，后续沿用 cfg:data 与 cfg:end。CRC32 使用 8 位小写十六进制，new 仅用于创建。正文为 PPPLUGIN1、一个 LF 及 UTF-8 JSON，合计最多 65536 字节。写入前校验旧版本和临时文件，复用 TF 事务恢复，不重载桌宠配置。插件参数和连线由上位机按本机插件校验。

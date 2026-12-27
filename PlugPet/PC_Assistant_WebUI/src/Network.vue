@@ -3,7 +3,7 @@ import {latest as webTag, checkedAt, ready as webReady, version as webVersion, a
 import { listReleases, type Release } from "./releases";
 import { selectFirmwareRelease, tagVersion, deviceFirmwareVersion } from "./updateSelection";
 import { isIdle } from "./activity";
-import { bridge, localHost } from "./bridge";
+import { applyMonitorLink, bridge, localHost } from "./bridge";
 import { ref, computed, watch, onUnmounted, onMounted } from "vue";
 import { Wifi, Monitor, ArrowUp, Clock3, UploadCloud, RefreshCw, Usb } from "lucide-vue-next";
 const props = defineProps<{
@@ -201,21 +201,13 @@ async function profile(enable?: boolean) {
   if (!localHost) return;
   profileBusy.value = true;
   try {
-    const result = await bridge<{ enabled: boolean }>(
-      "wifiProfile",
-      enable === undefined
-        ? {}
-        : enable
-          ? {
-              enable,
-              ip: ip.value,
-              key: localStorage.getItem("plugpet.ota.key"),
-            }
-          : { enable },
-    );
-    monitorWifi.value = result.enabled;
-    if (enable !== undefined)
-      message.value = "传输方式已保存。请在插件管理中退出并重新启动 Monitor。";
+    if (enable !== undefined) {
+      if (enable && !ip.value) throw Error("请先连接无线设备");
+      const result = await applyMonitorLink(enable ? ip.value : "", false);
+      if (!result) return;
+      message.value = result;
+    }
+    monitorWifi.value = (await bridge<{enabled:boolean}>("wifiProfile")).enabled;
   } catch (e) {
     message.value = String(e);
   } finally {
@@ -747,7 +739,8 @@ async function flashUsb() {
             </button>
           </div>
           <form class="netRow" @submit.prevent="paired && !wifiPairing && $emit('wireless', ip)">
-            <input aria-label="无线设备 IPv4" placeholder="输入设备 IP" v-model.trim="ip" :disabled="wifiPairing" />
+            <label for="wirelessIP">设备 IP</label>
+            <input id="wirelessIP" aria-label="无线设备 IPv4" placeholder="例如 192.168.1.100" v-model.trim="ip" :disabled="wifiPairing" />
             <button v-if="paired" class="primary" :disabled="!ip || busy || wifiPairing">
               {{ busy ? "连接中…" : "无线连接" }}
             </button>
@@ -793,7 +786,7 @@ async function flashUsb() {
             恢复 USB
           </button>
           <span
-            >保存到当前 Windows 用户，重启 Monitor 后生效，关闭 WebUI
+            >保存到当前 Windows 用户，运行中的 Monitor 将在确认后重启，关闭 WebUI
             后仍可运行。</span
           >
         </div>
@@ -1017,7 +1010,18 @@ async function flashUsb() {
 </template>
 <style scoped>
 .net {container-type:inline-size}
-.quickNav {display:flex;gap:4px;padding:5px;margin:14px 0 20px;background:var(--pane);border:1px solid var(--line);border-radius:12px;overflow:auto}
+.quickNav {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(142px, 1fr));
+  height: auto;
+  overflow: visible;
+  gap: 4px;
+  padding: 5px;
+  margin: 14px 0 20px;
+  background: var(--pane);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
 .quickNav button {flex:1;white-space:nowrap;background:transparent;color:var(--quiet);padding:12px 10px;border-radius:8px}
 .quickNav button:hover {background:var(--surface);color:inherit}
 .quickNav button[aria-pressed=true] {background:var(--wash);color:var(--accent);box-shadow:inset 0 -2px var(--accent)}
@@ -1038,7 +1042,7 @@ h3 {flex-wrap:wrap}
 @container (max-width: 790px) {
   .wrap .columns {grid-template-columns:minmax(0,1fr)}
   .wrap section,.wrap header {padding:16px}
-  .quickNav {flex-wrap:wrap}
+  .quickNav {grid-template-columns:repeat(2,minmax(0,1fr))}
   .quickNav button {font-size:13px}
 }
 
@@ -1066,10 +1070,36 @@ h3 {flex-wrap:wrap}
 @container (max-width:310px) { .sourceRow button {width:100%} }
 
 
-.codePair { margin-top:16px; padding:16px; border:1px solid var(--line); border-radius:10px; }
+.lan form.codePair {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 10px;
+  margin-top: 18px;
+  padding: 18px;
+  background: var(--surface);
+  border-radius: 12px;
+}
+.lan .codePair > * { margin: 0; }
+.lan .codePair strong { font-size: 15px; }
+.lan .codePair .netRow { display: grid; grid-template-columns: minmax(0,1fr) auto; }
+.lan .codePair .netRow input { width: 100%; max-width: none; height: 42px; }
+.lan .codePair .netRow button { min-height: 42px; }
+.lan .codePair details { border-top: 1px solid var(--line); margin-top: 6px; }
+.lan form.netRow input { max-width: none; flex: 1 1 170px; }
+.lan form.netRow { flex-wrap: wrap; gap: 8px; }
+.lan form.netRow :is(label,input), .lan .codePair .netRow input:not([type="checkbox"]) { margin: 0; }
+.lan { container-type: inline-size; }
+@container (max-width: 340px) {
+  .lan .codePair .netRow { grid-template-columns: minmax(0,1fr); }
+}
+.lan form.netRow label { font-size: 13px; color: var(--quiet); }
+@media (max-width: 1150px) {
+  .lan form.codePair { padding: 14px; }
+}
+
 .codePair p,.wifiAuto { font-size:13px; line-height:1.65; color:var(--quiet); }
 .codePair summary { cursor:pointer; font-size:13px; margin-top:14px; }
-.codePair .netRow input { flex:0 1 170px; min-width:0; font:600 18px monospace; text-align:center; letter-spacing:0.1em; }
+.codePair .netRow input { min-width:0; font:600 18px monospace; text-align:center; letter-spacing:0.1em; }
 .wifiAuto { display:flex; align-items:center; gap:8px; margin-top:12px; }
 .wifiAuto input { width:auto; }
 .netRow {
