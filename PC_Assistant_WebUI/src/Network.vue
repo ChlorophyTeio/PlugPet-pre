@@ -2,7 +2,7 @@
 import {latest as webTag, checkedAt, version as webVersion, available, channel as webChannel, working, note as updateNote, install, checkUpdate, hasBackup, releases} from "./webUpdate";
 import Files from "./Files.vue";
 import { listReleases } from "./releases";
-import { bridge, localHost } from "./bridge";
+import { applyMonitorLink, bridge, localHost } from "./bridge";
 import { ref, computed, watch, onUnmounted, onMounted } from "vue";
 import { Download, HardDrive, Wifi, Monitor, ArrowUp, Clock3, UploadCloud, RefreshCw, Usb } from "lucide-vue-next";
 const props = defineProps<{
@@ -201,21 +201,13 @@ async function profile(enable?: boolean) {
   if (!localHost) return;
   profileBusy.value = true;
   try {
-    const result = await bridge<{ enabled: boolean }>(
-      "wifiProfile",
-      enable === undefined
-        ? {}
-        : enable
-          ? {
-              enable,
-              ip: ip.value,
-              key: localStorage.getItem("plugpet.ota.key"),
-            }
-          : { enable },
-    );
-    monitorWifi.value = result.enabled;
-    if (enable !== undefined)
-      message.value = "传输方式已保存。请在插件管理中退出并重新启动 Monitor。";
+    if (enable !== undefined) {
+      if (enable && !ip.value) throw Error("请先连接无线设备");
+      const result = await applyMonitorLink(enable ? ip.value : "", false);
+      if (!result) return;
+      message.value = result;
+    }
+    monitorWifi.value = (await bridge<{enabled:boolean}>("wifiProfile")).enabled;
   } catch (e) {
     message.value = String(e);
   } finally {
@@ -634,7 +626,7 @@ async function flashUsb() {
             恢复 USB
           </button>
           <span
-            >保存到当前 Windows 用户，重启 Monitor 后生效，关闭 WebUI
+            >保存到当前 Windows 用户，运行中的 Monitor 将在确认后重启，关闭 WebUI
             后仍可运行。</span
           >
         </div>

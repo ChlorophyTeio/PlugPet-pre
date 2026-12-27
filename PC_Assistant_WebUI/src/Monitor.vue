@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { ref, onMounted, computed } from "vue";
-import { bridge } from "./bridge";
+import { ref, watch, computed } from "vue";
+import { bridge, applyMonitorLink } from "./bridge";
 import Graph from "./Graph.vue";
 import { ConfigDeviceError, readPlugins, writePlugins } from "./workspace";
 import { profile, decodeProfile, type State, type Params } from "./pluginProfile";
-const props = defineProps<{connected:boolean; link:string; transferring:boolean; ask:(line:string)=>Promise<string>}>();
+const props = defineProps<{visible:boolean; connected:boolean; link:string; transferring:boolean; ask:(line:string)=>Promise<string>}>();
 const emit = defineEmits<{transfer:[boolean]}>();
 const state = ref<State>(),
   snapshot = ref(""),
@@ -137,31 +137,53 @@ async function settings(name: string, save = false) {
 defineExpose({
   unsaved: computed(() => !!(busy.value || dirty.value || changed.value)),
 });
+async function saveAll() {
+  if (!state.value || busy.value || (!dirty.value && !changed.value)) return;
+  if (!confirm("保存已修改的插件参数和连线？运行中的 Monitor 将重新加载。")) return;
+  busy.value = true;
+  let savedParams = false;
+  try {
+    if (params.value && changed.value) {
+      const result = await bridge<Params>("update", params.value);
+      params.value = result;
+      original.value = JSON.stringify(result);
+      savedParams = true;
+    }
+    if (dirty.value) {
+      const result = await bridge<State>("save", state.value);
+      state.value = result;
+      snapshot.value = JSON.stringify(result);
+    }
+    status.value = "已保存，请启动 Monitor 运行插件。";
+    if (state.value.running) {
+      try {
+        await bridge("reload");
+        status.value = "已保存，已请求 Monitor 重载。";
+      } catch {
+        status.value = "已保存，未确认重载。请刷新 Monitor 状态或重新启动。";
+      }
+    }
+  } catch (e) {
+    status.value = (savedParams ? "参数已保存，连线未确认。" : "") + String(e);
+  } finally { busy.value = false; }
+}
 async function run(op: string) {
   if (busy.value) return;
   if (
-    op !== "save" &&
     (dirty.value || changed.value) &&
     !confirm("放弃未保存的修改并刷新？")
   )
     return;
   if (op === "stop" && !confirm("退出当前发布目录的 Monitor？常驻响应将停止。"))
     return;
-  if (
-    op === "save" &&
-    !confirm("备份并写入 PC_Monitor/config.json？运行中的 Monitor 将自动重载。")
-  )
-    return;
   busy.value = true;
   try {
-    const next = await bridge<State>(op, op === "save" ? state.value : {});
+    const next = await bridge<State>(op);
     state.value = next;
-    if (op !== "save") params.value = undefined;
+    params.value = undefined;
     snapshot.value = JSON.stringify(next);
     status.value =
-      op === "save"
-        ? "已保存，原配置备份为 config.json.webui.bak。"
-        : op === "reload"
+      op === "reload"
           ? "已请求重新加载。"
           : "M 识别行为，R 执行响应。常驻插件无需连线。";
   } catch (e) {
@@ -170,7 +192,36 @@ async function run(op: string) {
     busy.value = false;
   }
 }
-onMounted(() => run("monitor"));
+const wifi = ref<boolean>();
+const wireless = computed(()=>props.link.startsWith("Wi-Fi "));
+const mismatch = computed(()=>props.connected && wifi.value !== undefined && wireless.value !== wifi.value);
+async function refreshLink() {
+  try { wifi.value = (await bridge<{enabled:boolean}>("wifiProfile")).enabled; }
+  catch { wifi.value = undefined; }
+}
+async function useLink() {
+  if (busy.value || !props.connected || props.transferring || props.link==="Web Serial") return;
+  busy.value=true;
+  try {
+    const result=await applyMonitorLink(wireless.value ? props.link.slice(6) : "",true);
+    if (result) status.value=result;
+  } catch(e) { status.value=String(e); }
+  finally {
+    await refreshLink();
+    const actual=await bridge<State>("monitor").catch(()=>undefined);
+    if (actual && state.value) {
+      state.value.running=actual.running;
+      snapshot.value=JSON.stringify({...JSON.parse(snapshot.value),running:actual.running});
+    }
+    busy.value=false;
+  }
+}
+watch(()=>props.visible,visible=>{
+  if (visible) {
+    void refreshLink();
+    if (!dirty.value && !changed.value) void run("monitor");
+  }
+},{immediate:true});
 </script>
 <template>
   <fieldset :disabled="busy">
@@ -185,6 +236,16 @@ onMounted(() => run("monitor"));
         @click="run(state.running ? 'stop' : 'start')"
       >
         {{ state.running ? "退出 Monitor" : "启动 Monitor" }}
+      </button>
+    </div>
+    <div v-if="state" class="profileSync" :class="{ mismatch }">
+      <div><strong>插件输出 · {{ wifi === undefined ? '未知' : wifi ? 'Wi-Fi' : 'USB' }}</strong>
+        <small v-if="connected && link==='Web Serial'">直连独占串口，请断开并改用共享连接。</small>
+        <small v-else-if="mismatch">WebUI 已连接 {{ link }}，Monitor 的输出方式不同。</small>
+        <small v-else>{{ state.running ? '更换设备或重新配对后，请重新应用连接。' : '启动 Monitor 后，电脑端插件才会执行。' }}</small>
+      </div>
+      <button v-if="connected && link!=='Web Serial'" :class="mismatch?'primary':'outline'" :disabled="transferring" @click="useLink">
+        {{ wireless ? '应用当前 Wi-Fi' : '使用 USB' }}并{{ state.running ? '重启' : '启动' }}
       </button>
     </div>
     <div v-if="state" class="profileSync">
@@ -246,7 +307,7 @@ onMounted(() => run("monitor"));
     </template>
     <div class="tools">
       <span class="grow" />
-      <button class="primary" :disabled="!dirty" @click="run('save')">
+      <button class="primary" :disabled="!dirty && !changed" @click="saveAll">
         保存插件配置
       </button>
     </div>
@@ -254,6 +315,7 @@ onMounted(() => run("monitor"));
 </template>
 <style scoped>
 .profileSync { display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:16px; margin:16px 0; background:var(--surface); border-radius:12px; }
+.profileSync.mismatch { box-shadow: inset 3px 0 var(--accent); }
 .profileSync div { flex:1 1 230px; }
 .profileSync small { display:block; margin-top:6px; color:var(--quiet); background:none; padding:0; }
 
