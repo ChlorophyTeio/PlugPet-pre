@@ -1,5 +1,13 @@
 # PlugPet 发布编号与下载说明
 
+## 下载 261221 正式版
+
+[主仓库下载](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261221) · [镜像仓库下载](https://github.com/ChlorophyTeio/PlugPet-pre/releases/tag/firmware-main-261221)
+
+完整安装请选择 `PlugPet-Windows-x64-261221.zip`，解压后启动 `release/PlugPet.exe`。本版包含六个插件、打字机三行滚动和连线进入、退出动作。升级时请退出旧托盘、WebUI 和 Monitor，使用完整包或托盘桌面更新，保留原有配置及 TF 卡素材。已有同号本地测试版请手动更换完整包。
+
+已采用 ppnet 分区的设备可用本次附件 `firmware.bin` 做 OTA。首次刷写请用完整包中的 PlugPetFlash.exe。程序使用 `manifest.json` 校验更新，用户无需导入它。
+
 ## 下载 261220 预览版
 
 [预览版附件](https://github.com/yukModule/PlugPet/releases/tag/firmware-pre-261220) · [最新正式版](https://github.com/yukModule/PlugPet/releases/latest)
