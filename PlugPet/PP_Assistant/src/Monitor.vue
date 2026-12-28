@@ -3,9 +3,10 @@ import { ref, watch, computed } from "vue";
 import { bridge, applyMonitorLink } from "./bridge";
 import Graph from "./Graph.vue";
 import { ConfigDeviceError, readPlugins, writePlugins } from "./workspace";
-import { profile, decodeProfile, type State, type Params } from "./pluginProfile";
+import { pluginNames, profile, decodeProfile, type State, type Params } from "./pluginProfile";
 const props = defineProps<{visible:boolean; connected:boolean; link:string; transferring:boolean; ask:(line:string)=>Promise<string>}>();
 const emit = defineEmits<{transfer:[boolean]}>();
+const view = ref("响应连线");
 const state = ref<State>(),
   snapshot = ref(""),
   status = ref("正在读取 Monitor 配置…"),
@@ -114,6 +115,12 @@ async function syncPlugins(upload: boolean) {
     emit("transfer",false);
   }
 }
+function openTab(label: string) {
+  view.value = label;
+  if (label !== "插件参数" || params.value || !state.value) return;
+  const first = state.value.monitors[0] ?? state.value.executors[0];
+  if (first) void settings(first.name);
+}
 async function settings(name: string, save = false) {
   if (!save && changed.value && !confirm("放弃当前参数修改？")) return;
   if (save && !confirm("备份并更新 " + name + " 的独立配置？")) return;
@@ -135,6 +142,7 @@ async function settings(name: string, save = false) {
   }
 }
 defineExpose({
+  saveAll,
   unsaved: computed(() => !!(busy.value || dirty.value || changed.value)),
 });
 async function saveAll() {
@@ -224,7 +232,7 @@ watch(()=>props.visible,visible=>{
 },{immediate:true});
 </script>
 <template>
-  <fieldset :disabled="busy">
+  <fieldset class="pluginEditor" :disabled="busy">
     <div class="tools">
       <strong>PP_Monitor · {{ state?.running ? "运行中" : "未运行" }}</strong
       ><span class="grow" />
@@ -238,7 +246,12 @@ watch(()=>props.visible,visible=>{
         {{ state.running ? "退出 Monitor" : "启动 Monitor" }}
       </button>
     </div>
-    <div v-if="state" class="profileSync" :class="{ mismatch }">
+    <div class="pluginTabs" v-if="state" role="group" aria-label="插件设置">
+      <button v-for="label in ['响应连线','插件参数','输出与同步']" :key="label" :aria-pressed="view===label" @click="openTab(label)">{{ label }}<span v-if="(label==='响应连线' && dirty) || (label==='插件参数' && changed)"> *</span></button>
+      <span class="grow" />
+      <button class="output" @click="view='输出与同步'">输出 · {{wifi === undefined ? '未知' : wifi ? 'Wi-Fi' : 'USB'}}{{ mismatch ? ' · 与当前连接不同' : '' }}</button>
+    </div>
+    <div v-if="state" v-show="view==='输出与同步'" class="profileSync" :class="{ mismatch }">
       <div><strong>插件输出 · {{ wifi === undefined ? '未知' : wifi ? 'Wi-Fi' : 'USB' }}</strong>
         <small v-if="connected && link==='Web Serial'">直连独占串口，请断开并改用共享连接。</small>
         <small v-else-if="mismatch">WebUI 已连接 {{ link }}，Monitor 的输出方式不同。</small>
@@ -248,27 +261,29 @@ watch(()=>props.visible,visible=>{
         {{ wireless ? '应用当前 Wi-Fi' : '使用 USB' }}并{{ state.running ? '重启' : '启动' }}
       </button>
     </div>
-    <div v-if="state" class="profileSync">
+    <div v-if="state" v-show="view==='输出与同步'" class="profileSync">
       <div><strong>设备插件配置</strong><small>{{ connected ? link + ' · TF 卡 /plugins.txt' : '连接 USB 或 Wi-Fi 后同步' }} · DLL 在电脑运行</small></div>
       <button class="outline" :disabled="!connected || transferring" @click="syncPlugins(false)">从设备恢复</button>
       <button class="primary" :disabled="!connected || transferring" @click="syncPlugins(true)">上传到设备</button>
     </div>
-    <p role="status">{{ status }}</p>
+
     <template v-if="state">
-      <label v-if="state.showTray != null" class="tray"
+      <label v-if="state.showTray != null && view==='输出与同步'" class="tray"
         ><input type="checkbox" v-model="state.showTray" />显示托盘图标
         <small>保存后重启 Monitor 生效</small></label
       >
-      <Graph :key="snapshot" :state="state" :busy="busy" />
-      <details>
-        <summary>插件参数</summary>
+      <div v-show="view==='响应连线'"><Graph :key="snapshot" :state="state" :busy="busy" /></div>
+      <div v-show="view==='插件参数'" class="parameterPane">
+        <p v-if="!params">选择一个识别或响应插件，编辑它的运行参数。</p>
         <div class="tools" style="flex-wrap: wrap">
           <button
             v-for="plugin in [...state.monitors, ...state.executors]"
-            :class="{ primary: params?.name === plugin.name }"
+            :key="plugin.name"
+            :title="plugin.name"
+            :aria-pressed="params?.name === plugin.name"
             @click="settings(plugin.name)"
           >
-            {{ plugin.name }}
+            {{ pluginNames.get(plugin.name) ?? plugin.name }}
           </button>
         </div>
         <section v-if="params">
@@ -287,7 +302,7 @@ watch(()=>props.visible,visible=>{
               v-else-if="typeof v === 'number'"
               type="number"
               :value="v"
-              @change="
+              @input="
                 params.values[k] = Number(
                   ($event.target as HTMLInputElement).value,
                 )
@@ -300,30 +315,41 @@ watch(()=>props.visible,visible=>{
             :disabled="!changed"
             @click="settings(params.name, true)"
           >
-            保存 {{ params.name }} 参数
+            仅保存{{ pluginNames.get(params.name) ?? params.name }}参数
           </button>
         </section>
-      </details>
+      </div>
     </template>
-    <div class="tools">
-      <span class="grow" />
-      <button class="primary" :disabled="!dirty && !changed" @click="saveAll">
-        保存插件配置
+    <div class="tools pluginSave">
+      <p role="status">{{ status }}</p><span class="grow" />
+      <button class="primary" :disabled="!dirty && !changed" title="Ctrl + S" @click="saveAll">
+        保存全部修改
       </button>
     </div>
   </fieldset>
 </template>
 <style scoped>
-.profileSync { display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:16px; margin:16px 0; background:var(--surface); border-radius:12px; }
+.profileSync { display:flex; align-items:center; flex-wrap:wrap; gap:10px; padding:16px; margin:16px 0; background:var(--surface); border-radius:6px; }
 .profileSync.mismatch { box-shadow: inset 3px 0 var(--accent); }
 .profileSync div { flex:1 1 230px; }
 .profileSync small { display:block; margin-top:6px; color:var(--quiet); background:none; padding:0; }
 
-summary {
-  cursor: pointer;
-  font-weight: 600;
-  padding: 8px 0;
-}
+.pluginTabs {display:flex;gap:4px;align-items:center;flex-wrap:wrap;border-bottom:1px solid var(--line);margin:12px 0 16px}
+.pluginTabs button {padding:14px;color:var(--quiet)}
+.pluginTabs .output {font-size:13px}
+.pluginTabs button[aria-pressed=true] {border-radius:0;box-shadow:inset 0 -2px var(--accent);color:var(--accent)}
+.pluginEditor .pluginSave {background:var(--pane);padding:12px 0 0;border-top:1px solid var(--line);margin-top:18px}
+.pluginSave p {overflow-wrap:anywhere;color:var(--quiet)}
+.parameterPane {max-width:860px;margin:20px auto}
+.parameterPane section {background:var(--surface);border-radius:6px}
+.parameterPane .tools {margin-bottom:18px}
+.parameterPane .tools button {border:1px solid var(--line);padding:10px 15px}
+.parameterPane .tools button[aria-pressed=true] {color:var(--accent);background:var(--wash);border-color:var(--accent)}
+.parameterPane .param {margin:0;padding:10px 4px;border-bottom:1px solid var(--line);grid-template-columns:minmax(165px,1fr) minmax(140px,1.6fr);white-space:normal;overflow-wrap:anywhere}
+.parameterPane section > button {margin-top:14px}
+.parameterPane .param input[type=number] {width:125px}
+.pluginEditor .profileSync {padding:16px 0;border-bottom:1px solid var(--line);background:none;border-radius:0}
+.pluginEditor .mismatch {padding-left:14px}
 .param {
   display: grid;
   grid-template-columns: 165px 1fr;

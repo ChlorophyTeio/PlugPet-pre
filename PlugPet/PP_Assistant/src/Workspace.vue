@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed } from "vue";
 import Media from "./Media.vue";
+import appIcon from "../plugpet.ico?inline";
 import { Settings2 } from "lucide-vue-next";
 import { readSystem, setSystem } from "./system";
 const system = ref(false);
@@ -86,11 +87,26 @@ const emit = defineEmits<{
   use: [string];
 }>();
 const local = "plugpet.config.v1";
-const landing = computed(() => !system.value && !media.value && !tuning.value && !text.value && !manualMode.value);
+const landing = computed(() => !media.value && !tuning.value && !text.value && (system.value || !manualMode.value));
+const initialStatus = "打开本地 config.txt，或连接 ESP32 后读取设备配置。";
 const text = ref(""),
-  status = ref("打开本地 config.txt，或连接 ESP32 后读取设备配置。"),
+  status = ref(initialStatus),
   source = ref("未加载");
-let original = "";
+const original = ref("");
+const pane = ref<HTMLElement>();
+watch([system, tuning, media], () => { if (pane.value) pane.value.scrollTop = 0; });
+function selectTrigger(i: number) {
+  if (i === index.value || !discardCommand()) return;
+  index.value = i;
+  reset();
+  if (pane.value) pane.value.scrollTop = 0;
+}
+function enterColor(input: HTMLInputElement) {
+  const hex = input.value.trim().replace(/^#/, "").toUpperCase();
+  if (/^[0-9A-F]{6}$/.test(hex)) changeSystem("bg", hex);
+  else status.value = "请输入 6 位十六进制颜色，例如 FF8800。";
+  input.value = sys.value.bg;
+}
 const pending = ref(false);
 const link = computed(() => props.wifiIp ? "Wi-Fi · " + props.wifiIp : "UART");
 const writingMedia = ref(false);
@@ -137,7 +153,7 @@ try {
     text.value = draft;
     source.value = "浏览器草稿";
     status.value = "已恢复上次工作区。写卡前会核对设备原配置。";
-    original = localStorage.getItem(local + ".base") || "";
+    original.value = localStorage.getItem(local + ".base") || "";
   }
 } catch {}
 const cfg = computed(() => parseConfig(text.value || "[event]"));
@@ -208,7 +224,7 @@ function editThresholds() {
 }
 function persist() {
   try {
-    localStorage.setItem(local + ".base", original);
+    localStorage.setItem(local + ".base", original.value);
     localStorage.setItem(local, text.value);
   } catch {
     status.value = "无法写入浏览器草稿，请下载配置备份";
@@ -289,12 +305,11 @@ onUnmounted(() => {
 function replace(raw: string, name: string, files?: File[]) {
   parseConfig(raw);
   if (
-    text.value &&
-    raw !== text.value &&
-    !confirm("替换工作区配置？未下载的事件修改会被覆盖。")
+    (cmd.value || (text.value && raw !== text.value)) &&
+    !confirm("替换工作区配置？未保存的系统、事件和阈值修改会被覆盖。")
   )
     return;
-  original = raw;
+  original.value = raw;
   const indexed = files
     ? autoIndexResources(raw, files.map((file) => file.webkitRelativePath.split("/").slice(1).join("/")))
     : { text: raw, added: [] };
@@ -389,7 +404,11 @@ function store(list: string[]) {
 function syncDraft() {
   draft.value = parseCommand(cmd.value)?.draft ?? null;
 }
+function discardCommand() {
+  return !cmd.value || cmd.value === actions.value[edit.value] || confirm("当前指令尚未应用，放弃修改？");
+}
 function editAction(i: number, line: string) {
+  if (!discardCommand()) return;
   edit.value = i;
   cmd.value = line;
   syncDraft();
@@ -417,12 +436,14 @@ function updateNumber(
 }
 watch(
   draft,
-  (value) => {
-    if (value) cmd.value = buildCommand(value);
+  (value, previous) => {
+    // Parsing an existing command must preserve omitted fields until a control changes.
+    if (value && value === previous) cmd.value = buildCommand(value);
   },
   { deep: true },
 );
 function change(i: number, d: number) {
+  if (!discardCommand()) return;
   const list = actions.value.slice();
   const [s] = list.splice(i, 1);
   if (d) list.splice(i + d, 0, s);
@@ -466,6 +487,15 @@ async function run(line: string) {
     status.value = String(err);
   }
 }
+defineExpose({saveLocal});
+function saveLocal() {
+  if (writingMedia.value || pending.value || props.transferring) return;
+  if (!text.value) { status.value = "请先读取或打开配置。"; return; }
+  if (thresholdError.value) { status.value = thresholdError.value; return; }
+  if (cmd.value) { status.value = "当前指令未应用，请先添加到事件或清空。"; selectEvents(); return; }
+  download(text.value);
+  status.value = "已请求下载 config.txt，设备配置未改变。";
+}
 function download(raw: string, name = "config.txt") {
   props.download(new Blob([raw], { type: "text/plain" }), name);
 }
@@ -483,7 +513,7 @@ async function transfer(write: boolean) {
       replace(remote, "ESP32");
       return;
     }
-    if (remote !== original && remote !== text.value) {
+    if (remote !== original.value && remote !== text.value) {
       throw Error(
         "设备配置与工作区来源不一致，已停止写入。可手动备份设备配置，保存草稿后再读取设备。",
       );
@@ -505,7 +535,7 @@ async function transfer(write: boolean) {
       props.ask,
       (n) => (status.value = "发送配置 " + n + "%"),
     );
-    original = text.value;
+    original.value = text.value;
     if (inspection.value === "素材已校验 · 配置待写入") inspection.value = "素材与配置已写入";
     status.value = "设备已确认写入并重载。可用设备测试检查事件。";
     persist();
@@ -571,44 +601,22 @@ watch(
         />
         <button @click="folder?.click()"><Folder />打开目录</button>
         <button @click="input?.click()"><FolderOpen />打开配置</button>
-        <button :disabled="!text || !!thresholdError" @click="download(text)">
-          <Download />保存配置
-        </button>
-        <button :disabled="!text" @click="emit('use', text)">
-          <FileOutput />用于界面导出
-        </button>
+        <button :disabled="!connected" @click="transfer(false)" title="从设备读回 config.txt"><ArrowDownToLine />读取配置</button>
       </div>
     </div>
     <div class="desk">
-      <div class="bar" v-show="!landing" :inert="writingMedia">
-        <button v-if="manualMode && !text && !system && !tuning && !media" @click="manualMode = false">选择配置来源</button>
-        <div class="device"><i :class="{online:connected}" />{{connected ? link + " 已连接" : "设备未连接"}}</div><span class="grow" />
-        <button @click="emit('connect')">
-          <Usb />{{ connected ? "断开" : "连接设备" }}
-        </button>
-        <button :disabled="!connected" @click="emit('backup')" title="读取设备当前配置并下载 device-backup.txt">
-          <Download />备份设备配置
-        </button>
-        <button :disabled="!connected" @click="transfer(false)">
-          <ArrowDownToLine />读取配置
-        </button>
-        <button
-          class="primary"
-          :disabled="!connected || !text || !!cmd || !!thresholdError"
-          @click="transfer(true)"
-        >
-          <Upload />写入配置
-        </button>
+      <div class="summaryLine" v-if="!landing && !media" :inert="writingMedia">
+        <button v-if="!text" @click="manualMode = false; selectEvents()">选择配置来源</button>
+        <template v-else>
+          <b :title="source">{{ source }}</b>
+          <span>{{ cfg.resources.filter(r => r.kind === 'anim').length }} 动画 · {{ cfg.resources.filter(r => r.kind === 'img').length }} 图片 · {{ cfg.resources.filter(r => r.kind === 'ui').length }} 界面</span>
+          <span v-if="inspection">{{ inspection }}</span>
+          <span class="grow"></span>
+          <button v-if="connected" @click="emit('backup')" title="从设备下载原配置"><Download />备份设备配置</button>
+          <button :disabled="!!thresholdError || !!cmd" @click="emit('use', text)"><FileOutput />用于界面导出</button>
+        </template>
       </div>
-      <div class="summaryLine" v-show="!landing">
-        <b :title="source">{{ source }}</b><span>
-          {{ cfg.resources.filter((r) => r.kind === "anim").length }} 个动画 ·
-          {{ cfg.resources.filter((r) => r.kind === "img").length }} 张图片 ·
-          {{ cfg.resources.filter((r) => r.kind === "ui").length }}
-          个界面 </span
-        ><span v-if="inspection">{{ inspection }}</span>
-      </div>
-      <div class="bodyPane">
+      <div ref="pane" class="bodyPane">
         <div v-show="media">
         <Media
           :active="media && visible"
@@ -619,22 +627,31 @@ watch(
           @add="addResource"
         />
         </div>
-        <section v-if="system" class="sysPanel">
-          <h3>系统配置 · [system]</h3>
-          <p v-if="!text">请先打开 TF 卡中的 config.txt，或点击「读取配置」。</p>
-          <template v-else>
-            <label>屏幕底色
-              <input type="color" :value="'#' + sys.bg" @input="changeSystem('bg', ($event.target as HTMLInputElement).value.slice(1).toUpperCase())" />
-              <code>#{{ sys.bg }}</code>
-            </label>
+        <section v-if="system && text" class="sysPanel">
+          <div class="sample">
+            <div class="screenMock" :style="{background:'#' + sys.bg}">
+              <div :style="{transform:'scale(' + (sys.mirror.includes('x') ? -1 : 1) + ',' + (sys.mirror.includes('y') ? -1 : 1) + ')'}">
+                <img :src="appIcon" width="55" height="55" alt="" />
+                <strong>PlugPet</strong>
+              </div>
+            </div>
+            <span>方向示意 · 240 × 240</span>
+          </div>
+          <div class="screenSettings">
+            <h3>屏幕底色</h3>
+            <div class="colors">
+              <input type="color" aria-label="选择底色" :value="'#' + sys.bg" @input="changeSystem('bg', ($event.target as HTMLInputElement).value.slice(1).toUpperCase())" />
+              <label>#<input aria-label="十六进制底色" maxlength="7" :value="sys.bg" @change="enterColor($event.target as HTMLInputElement)" @keydown.enter="($event.target as HTMLInputElement).blur()" /></label>
+              <button v-for="color in ['000000','FFFFFF','232323','007398']" :key="color" :style="{background:'#'+color}" :title="'#'+color" :aria-label="'底色 #'+color" :aria-pressed="color===sys.bg" @click="changeSystem('bg',color)"></button>
+            </div>
+            <h3>屏幕镜像</h3>
             <div class="mirrorOptions" role="group" aria-label="屏幕镜像">
-              <span>屏幕镜像</span>
               <button v-for="(label, i) in ['不镜像', '水平 X', '垂直 Y', '双向 XY']" :key="i"
                 :aria-pressed="sys.mirror === ['', 'x', 'y', 'xy'][i]"
                 @click="changeSystem('mirror', ['', 'x', 'y', 'xy'][i])">{{ label }}</button>
             </div>
-            <p>修改整块屏幕的显示方向，不改变动画和界面素材。写入配置后生效。</p>
-          </template>
+            <p>改变整屏方向，原始素材保持不变。写入配置后在设备上生效。</p>
+          </div>
         </section>
         <div v-if="tuning">
           <p>
@@ -755,8 +772,8 @@ watch(
         </div>
         <p v-if="thresholdError" class="warning">{{ thresholdError }}</p>
         <section class="workStart" v-if="landing">
-          <h2>设置触摸事件</h2>
-          <p>选择配置来源，为开机和三个触摸键分配动作。</p>
+          <h2>打开工作区配置</h2>
+          <p>从设备读取 config.txt，或在电脑上打开文件。</p>
           <div class="workSources">
             <button @click="connected ? transfer(false) : emit('connect')">
               <Wifi v-if="connected && wifiIp" /><Usb v-else /><strong>{{ connected ? "读取设备配置" : "连接 USB" }}</strong>
@@ -768,12 +785,12 @@ watch(
             </button>
             <button @click="input?.click()">
               <FolderOpen /><strong>打开配置</strong>
-              <span>选择本地 config.txt，离线编辑事件</span>
+              <span>仅编辑 config.txt，不加载素材</span>
             </button>
           </div>
           <div class="startActions">
             <button v-if="!connected" class="outline" @click="emit('network')"><Wifi />无线连接</button>
-            <button @click="manualMode = true">直接编辑指令</button>
+            <button v-if="!system" @click="manualMode = true">直接编辑指令</button>
             <button v-if="connected" @click="emit('backup')"><Download />备份设备配置</button>
             <button v-if="connected" @click="emit('connect')">断开连接</button>
           </div>
@@ -781,29 +798,31 @@ watch(
         <div class="columns" v-show="!system && !media && !tuning && !landing">
           <div class="events">
             <h4>选择事件</h4>
-            <button
-              v-for="(e, i) in events"
-              :class="{ active: i === index }"
-              @click="
-                index = i;
-                reset();
-              "
-            >
-              {{ e.label }}<small>{{ cfg.actions(e.key).length }} / 4</small>
-            </button>
+            <button :aria-pressed="index === 0" @click="selectTrigger(0)">开机动作 <small>{{ cfg.actions(events[0].key).length }} / 4</small></button>
+            <div class="triggerGrid">
+              <div v-for="(name,k) in ['左键','中键','右键']" :key="name">
+                <strong>{{ name }}</strong>
+                <button v-for="(e,j) in events.slice(1+k*4,5+k*4)" :key="e.key"
+                  :aria-label="e.label" :title="e.label+' · '+info[e.id % 4]" :aria-pressed="e.key===event.key"
+                  @click="selectTrigger(1+k*4+j)">
+                  {{ e.label.slice(2) }}<small>{{ cfg.actions(e.key).length || '–' }}</small>
+                </button>
+              </div>
+            </div>
+            <p>数字为已配置的指令数，每个事件最多 4 条。</p>
           </div>
           <div class="editor">
             <div class="tools">
               <b>{{ event.label }} · ev:{{ event.id }}</b
               ><span class="grow"></span
-              ><button :disabled="!connected" @click="run('ev:' + event.id)">
-                <Play />设备测试
+              ><button title="执行设备上已保存的事件，不包含待写入的修改" :disabled="!connected" @click="run('ev:' + event.id)">
+                <Play />测试卡上事件
               </button>
             </div>
             <p>
               {{
                 event.id === 12 ? "开机首次加载成功后执行" : info[event.id % 4]
-              }}。设备测试执行卡上的配置。
+              }}。
             </p>
             <div
               class="tools action"
@@ -871,7 +890,7 @@ watch(
                 {{ option[1] }}
               </button>
             </div>
-            <p class="clearHint">
+            <p v-if="draft?.kind === 'clear'" class="clearHint">
               仅隐藏当前显示内容，保留素材缓存和动态组件，可立即重新显示。
             </p>
             <div v-if="draft && draft.kind === 'clear'" class="commandNote">
@@ -981,11 +1000,12 @@ watch(
               placeholder="例如 sa:0 或 su:0"
               v-model="cmd"
               @input="draft = null"
-              @change="syncDraft"
               @keydown.enter.prevent="cmd && text && apply()"
             />
             <div class="tools bottom">
-              <button @click="reset">清空</button><span class="grow"></span>
+              <button :disabled="!cmd" @click="reset">{{ edit === -1 ? "清空" : "取消编辑" }}</button>
+              <button v-if="!draft && cmd && parseCommand(cmd)?.draft" @click="syncDraft">编辑参数</button>
+              <span class="grow"></span>
               <button
                 :disabled="!cmd || !connected || !!cmdError"
                 @click="run(cmd)"
@@ -1003,54 +1023,37 @@ watch(
           </div>
         </div>
       </div>
-      <div class="feedback" role="status">{{ status }}</div>
+      <div class="feedback" v-show="!landing || pending || status !== initialStatus" :inert="writingMedia">
+        <span role="status">{{ status }}</span>
+        <button v-if="cmd && (system || tuning || media)" @click="selectEvents">返回未应用的指令</button>
+        <template v-if="!landing && text">
+          <b v-if="text !== original">已修改</b>
+          <button class="outline" :disabled="!!thresholdError" @click="saveLocal" title="下载 config.txt 到电脑 (Ctrl + S)"><Download />保存到电脑</button>
+          <button v-if="connected" class="primary" :disabled="!!cmd || !!thresholdError" @click="transfer(true)"><Upload />写入配置</button>
+          <button v-else class="primary" @click="emit('connect')"><Usb />连接设备</button>
+        </template>
+      </div>
     </div>
   </fieldset>
 </template>
 <style scoped>
+.sysPanel,.workStart {border:0;padding:0}
 .workStart {
-  padding: 0;
-  border: none;
-  max-width: 960px;
-  margin: clamp(24px, 9vh, 100px) auto 0;
+  margin:clamp(24px,8vh,96px) auto;
+  max-width:630px;
 }
-.workStart h2 { margin: 0; font-size: 26px; }
-.workStart p { color: var(--quiet); margin: 10px 0 24px; }
-.workSources {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: clamp(10px, 1.5vw, 20px);
-}
+.workStart h2 {font-size:22px;margin:0}
+.workStart p,.events p,.sysPanel p {color:var(--sub); font-size:13px; line-height:1.65}
+.workSources {margin:24px 0 12px;border-block:1px solid var(--line)}
 .workSources button {
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-start;
-  flex-direction: column;
-  padding: clamp(14px, 2vw, 28px);
-  background: var(--pane);
-  border: 1px solid var(--line);
-  border-radius: 14px;
-  text-align: left;
-  white-space: normal;
+  width:100%;display:grid;grid-template-columns:28px minmax(120px,1fr) 2fr 14px;
+  padding:20px 14px;gap:10px;text-align:left;white-space:normal;
 }
-.workSources button:is(:hover,:focus-visible) { border-color: var(--accent); }
-.workSources svg {
-  width: 44px;
-  height: 44px;
-  padding: 10px;
-  color: var(--accent);
-  background: var(--wash);
-  border-radius: 12px;
-  margin-bottom: 20px;
-}
-.workSources strong { font-size: 17px; }
-.workSources span { font-size: 13px; color: var(--quiet); line-height: 1.7; overflow-wrap: anywhere; }
-.startActions { display: flex; align-items: center; gap: 10px; margin-top: 24px; flex-wrap: wrap; }
-@media (max-height: 650px) {
-  .workStart { margin-top: 16px; }
-  .workSources svg { margin-bottom: 4px; }
-}
-
+.workSources button+button {border-top:1px solid var(--line)}
+.workSources button::after {content:"›";font:22px/1 sans-serif;color:var(--sub)}
+.workSources svg {color:var(--accent);width:21px;height:21px}
+.workSources span {font-size:13px;color:var(--sub)}
+.startActions {display:flex;gap:8px;flex-wrap:wrap}
 .reading {
   --signal: #067da5;
   font-variant-numeric: tabular-nums;
@@ -1174,7 +1177,8 @@ watch(
 .resources button,
 .action {
   background: #f2f7f9;
-  font-size: 12px;
+  font-size: 13px;
+  min-height: 35px;
 }
 .action {
   margin-bottom: 5px;
@@ -1241,23 +1245,36 @@ h4 {
  padding:12px clamp(14px,2vw,32px);
  border-bottom:1px solid var(--line);
 }
-.sysPanel { max-width:760px; padding:20px; border:1px solid var(--line); border-radius:14px; background:var(--surface) }
-.sysPanel h3 { margin:0 0 20px }
-.sysPanel label,.mirrorOptions { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin:16px 0 }
-.sysPanel input[type=color] { width:64px; height:38px; padding:3px; cursor:pointer }
-.sysPanel p { color:var(--sub) }
-.mirrorOptions button[aria-pressed=true] { background:var(--soft); color:var(--accent); box-shadow:inset 0 0 0 1px currentColor }
-.sections,.files { flex-wrap:wrap }
-.sections{
- background:var(--bg);
- border-radius:10px;
- padding:4px;
+.sysPanel {
+  display:grid;grid-template-columns:minmax(245px, 1fr) minmax(320px,1.4fr);
+  gap:clamp(20px,4vw,60px);align-items:center;
+  max-width:960px;margin:clamp(22px,7vh,80px) auto;
 }
+.sample {display:grid;justify-items:center;gap:22px;color:var(--sub);font-size:13px}
+.screenMock {width:min(100%,290px,40vh);aspect-ratio:1;display:grid;place-items:center;
+ border:8px solid #292929;outline:1px solid #515151;border-radius:16px}
+.screenMock div {display:grid;justify-items:center;gap:10px;color:white;text-shadow:0 1px 4px #000;font-size:20px}
+.screenSettings h3 {font-size:16px;margin:0 0 16px}
+.colors,.mirrorOptions,.colors label {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.colors {padding:0 0 24px;margin:0 0 24px;border-bottom:1px solid var(--line)}
+.colors input[type=color] {width:48px;height:38px;padding:2px;cursor:pointer}
+.colors label {gap:6px;margin-right:6px}
+.colors label input {width:86px;font:15px Consolas,monospace}
+.colors button {width:24px;height:24px;border:1px solid #8887}
+.colors button[aria-pressed=true] {outline:2px solid var(--accent);outline-offset:2px}
+.mirrorOptions {gap:4px}
+.mirrorOptions button {background:var(--surface);border:1px solid var(--line);flex:1;min-height:40px}
+.mirrorOptions button[aria-pressed=true] {background:var(--soft);color:var(--accent);border-color:var(--accent)}
+.sections,.files {flex-wrap:wrap}
+.rail {padding-block:0; min-height:54px}
+.rail .sections {padding:0;gap:0;background:none}
+.rail .sections button {height:52px;padding:0 14px;border-radius:0;color:var(--sub)}
 .rail button{padding:9px 12px;font-size:13px}
 .sections button[aria-pressed=true] {
-  background:var(--soft);
+  background:none;
   color:var(--accent);
-  font-weight:650;
+  box-shadow:inset 0 -2px var(--accent);
+  font-weight:600;
 }
 .device{color:var(--sub);font-size:13px}
 @media(max-width:1100px){.rail button{padding:8px}.files,.sections{gap:2px}}
@@ -1266,47 +1283,23 @@ h4 {
   .rail button {padding:7px 5px;gap:4px}
   .files svg {display:none}
 }
-.device i {
-  height: 8px;
-  width: 8px;
-  background: #8499a1;
-  border-radius: 50%;
-}
-.device .online {
-  background: #16bd89;
-}
 .desk {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
-.bar {
-  flex-wrap: wrap;
-  background: none;
-  padding:16px clamp(16px,2vw,32px) 0;
-  gap: 6px;
-}
-.bar strong {
-  font-size: 21px;
-}
-
 .bodyPane {
   overflow: auto;
-  padding: 0 clamp(16px, 2vw, 32px) 24px;
+  padding: 16px clamp(16px, 2vw, 32px) 24px;
   flex: 1;
   scrollbar-width: thin;
 }
 .work .summaryLine {
-  margin: 0;
-  padding: 12px clamp(16px, 2vw, 32px) 18px;
-  font-size: 13px;
-  max-height: 90px;
-  overflow: auto;
-  background: none;
-  color: var(--sub);
-  flex-wrap: wrap;
-  gap: 8px 18px;
+  margin:0;min-height:46px;padding:4px clamp(16px,2vw,32px);
+  color:var(--sub);font-size:13px;gap:12px;flex-wrap:wrap;
+  max-height:90px;overflow:auto;border-bottom:1px solid var(--line);
 }
+.summaryLine button {padding:6px}
 .summaryLine b {
   max-width: 45%;
   overflow: hidden;
@@ -1318,38 +1311,37 @@ h4 {
   overflow-wrap: anywhere;
 }
 .feedback {
-  border-top: 1px solid var(--line);
-  padding: 14px 24px;
-  color: var(--sub);
-  font-size: 13px;
-  overflow-wrap: anywhere;
-  max-height: 95px;
-  overflow: auto;
+  display:flex;gap:10px;align-items:center;border-top:1px solid var(--line);
+  padding:11px clamp(14px,2vw,32px);font-size:13px;
 }
-.events,
-.editor,
-.sensors > div {
-  border: 1px solid var(--line);
-  border-radius: 14px;
-}
-.events {
-  width: clamp(158px, 15vw, 210px);
-  padding: 12px;
-}
-.events h4 {
-  margin: 6px 10px 12px;
-}
-.events button {
-  padding: 8px 10px;
-  height: 34px;
-}
-.events button:nth-of-type(4n + 2) {
-  margin-top: 8px;
-}
-.events button.active {
-  background: var(--soft);
-  color: var(--accent);
-  font-weight: bold;
+.feedback span {flex:1;min-width:0;max-height:58px;overflow:auto;overflow-wrap:anywhere;color:var(--sub)}
+.feedback b {color:var(--accent);font-weight:500}
+.feedback button {min-height:36px}
+.work .columns {max-width:1300px;margin:auto;align-items:flex-start}
+.work .events,.editor,.sensors > div {border:1px solid var(--line);border-radius:8px}
+.work .events {width:clamp(244px,23vw,315px);padding:16px;position:sticky;top:0}
+.work .events h4 {margin:0 0 17px;font-size:15px}
+.work .events button {transition:none;height:40px; margin:0; padding:0 10px; background:var(--bg);border:1px solid transparent}
+.work .events button:hover {border-color:var(--sub)}
+.work .events button[aria-pressed=true] {background:var(--soft);border-color:var(--accent);color:var(--accent)}
+.triggerGrid {display:grid;grid-template-columns:repeat(3,1fr);gap:6px;text-align:center}
+.triggerGrid strong {display:block;font-size:13px;margin:20px 0 12px}
+.work .triggerGrid button {padding:0 6px;margin-bottom:6px;justify-content:space-evenly}
+.studio .work .events small {color:inherit;background:transparent;padding:0;opacity:.8}
+.events p {margin-bottom:0}
+@media(max-height:650px),(max-width:880px){.work .events{position:static}}
+@media(max-width:880px){
+  .work .columns {flex-direction:column}
+  .work .events,.editor {width:100%}
+  .triggerGrid {grid-template-columns:1fr}
+  .triggerGrid > div {display:flex;gap:6px;align-items:center}
+  .triggerGrid strong {flex:none;margin:0 8px}
+  .work .triggerGrid button {margin:4px 0;height:32px}
+  .rail .sections button {padding:0 8px;height:40px}
+  .feedback {flex-wrap:wrap;gap:5px}
+  .feedback span {flex-basis:100%;max-height:36px}
+  .sysPanel {grid-template-columns:minmax(190px,1fr) minmax(310px,1.5fr)}
+  .mirrorOptions button {padding-inline:5px}
 }
 .editor {
   padding: clamp(16px, 2vw, 28px);
@@ -1411,21 +1403,9 @@ h4 {
   .work .columns {
     gap: 10px;
   }
-  .events {
-    padding: 8px;
-    width: 142px;
-  }
-  .events button {
-    padding: 6px;
-  }
+
   .sensors {
     gap: 8px;
-  }
-  .bar {
-    padding: 12px;
-  }
-  .bar button {
-    padding: 8px;
   }
   .bodyPane {
     padding-inline: 12px;
@@ -1436,18 +1416,8 @@ h4 {
 }
 
 @media (max-height: 800px) {
-  .events button {
-    height: 29px;
-  }
-  .events button:nth-of-type(4n + 2) {
-    margin-top: 4px;
-  }
-  .events h4 {
-    margin: 2px 8px 8px;
-  }
-  .work .summaryLine {
-    padding-block: 10px;
-  }
+
+
   .feedback {
     padding-block: 10px;
   }
@@ -1455,11 +1425,7 @@ h4 {
     padding-bottom: 12px;
   }
 }
-@media (max-height: 700px) {
-  .events button {
-    height: 27px;
-  }
-}
+
 .resources button {
   max-width: 100%;
   white-space: normal;
@@ -1500,7 +1466,7 @@ h4 {
   border-radius: 7px;
   color: var(--sub);
   background: var(--bg);
-  font-size: 11px;
+  font-size: 13px;
   cursor: pointer;
 }
 .clearBar button:hover {

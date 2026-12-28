@@ -76,3 +76,11 @@ export function decodeProfile(text: string, local: State, files: Params[], keys:
   }
   return {next, changes};
 }
+
+export const pluginNames = new Map(Object.entries({
+  activity: "活动监控",
+  watching: "全屏观影",
+  letter_rain: "字母雨",
+  coin_rain: "金币雨",
+  response: "通用响应",
+}));

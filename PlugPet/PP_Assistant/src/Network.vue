@@ -671,9 +671,14 @@ async function flashUsb() {
 <template>
   <div ref="root" class="modal toolPage net">
     <div class="wrap">
-      <header data-section="connect">
+      <nav class="quickNav" aria-label="网络与系统分区">
+        <button v-for="item in tabs" :key="item.id" :aria-pressed="tab===item.id"
+          :disabled="transferring" @click="jump(item.id)">
+          <component :is="item.icon" />{{ item.title }}
+        </button>
+      </nav>
+      <header v-if="tab==='connect'" data-section="connect">
         <div>
-          <small>ESP32-S3　/　2.4 GHz</small>
           <h2>{{ name || "无线网络" }} · {{ label }}</h2>
           <span v-if="state[1] === 'online'"
             >{{ state[3] }}　{{ state[4] }} dBm</span
@@ -683,28 +688,23 @@ async function flashUsb() {
               ? state[5] && state[5] !== "0"
                 ? "重连原因码 " + state[5]
                 : "等待网络信息"
-              : "使用屏幕配对码，或通过 USB 连接"
+              : "桌宠已联网可直接配对，首次设置 Wi-Fi 请连接 USB。"
           }}</span>
         </div>
         <button
-          :disabled="busy || transferring || flashing || uploading || wifiPairing" class="primary"
-          @click="connected ? send('status') : $emit('connect')"
+          v-if="connected" :disabled="busy || transferring || flashing || uploading || wifiPairing" class="outline"
+          @click="send('status')"
         >
-          <RefreshCw v-if="connected" /><Usb v-else />{{ connected ? "刷新状态" : "连接 USB" }}
+          <RefreshCw />刷新状态
         </button>
       </header>
-      <nav class="quickNav" aria-label="网络与系统分区">
-        <button v-for="item in tabs" :key="item.id" :aria-pressed="tab===item.id"
-          :disabled="transferring" @click="jump(item.id)">
-          <component :is="item.icon" />{{ item.title }}
-        </button>
-      </nav>
+
       <p v-if="message && (tab==='connect' || tab==='ota' || tab==='display')" role="status" class="notice">{{ message }}</p>
       <div v-show="tab==='connect'" class="columns">
         <div class="stack">
         <section class="lan">
         <h3>
-          <Wifi />局域网连接 <small v-if="state[10]">{{firmwareLabel(state[10])}}</small>
+          <Wifi />连接已联网的桌宠 <small v-if="state[10]">{{firmwareLabel(state[10])}}</small>
           <button
             v-if="localHost && !connected"
             :disabled="searching || busy"
@@ -757,11 +757,7 @@ async function flashUsb() {
               <button class="primary" :disabled="!ip || !validPin || busy || wifiPairing">{{ wifiPairing ? "正在验证…" : "配对并连接" }}</button>
             </div>
             <p v-if="paired">将替换本浏览器记住的设备，其他电脑仍可使用原配对。</p>
-            <details>
-              <summary>首次配网或换路由器</summary>
-              <p>8 位配对码需要 261219 或更新固件。未保存网络时桌宠会开启 5 分钟热点，离线时可同时长按左右键 3 秒重开。手机或电脑连接屏幕上的 PlugPet 热点，输入屏幕密码，在浏览器打开 <a href="http://192.168.4.1/" target="_blank" rel="noopener noreferrer">192.168.4.1</a>，提交 2.4 GHz Wi-Fi。切回原网络后，再输入桌宠显示的配对码。</p>
-              <p>也可以连接 USB 配网、配对。要撤销所有电脑的授权，同时按住设备三个键 8 秒。</p>
-            </details>
+
           </form>
         </template>
         <label v-if="paired" class="wifiAuto"><input type="checkbox" v-model="reconnect" />打开 WebUI 时自动连接上次的无线设备</label>
@@ -794,16 +790,25 @@ async function flashUsb() {
         </div>
         <section>
           <h3>
-            <Wifi />Wi-Fi
+            <Wifi />设置桌宠 Wi-Fi
             <button
-              :disabled="!connected || busy || uploading || scanning"
+              v-if="connected" :disabled="busy || uploading || scanning"
               @click="scan"
             >
               <RefreshCw />{{ scanning ? "扫描中…" : "扫描" }}
             </button>
           </h3>
-          <p v-if="wireless">有线配网和重新配对请连接 USB，也可以断开后使用屏幕配对。</p>
-          <p v-if="!connected">请先连接桌宠，再由 ESP32 扫描附近的 Wi-Fi。</p>
+          <p v-if="wireless">已通过 Wi-Fi 连接。更换网络前，请断开无线连接并使用 USB。</p>
+          <template v-else-if="!connected">
+            <p>首次使用或更换路由器时，通过 USB 将 2.4 GHz 网络信息发送到桌宠。</p>
+            <button class="outline" :disabled="busy || transferring || flashing || uploading || wifiPairing" @click="$emit('connect')"><Usb />连接 USB 配网</button>
+          </template>
+            <details v-if="!connected">
+              <summary>没有 USB 线？通过热点配网</summary>
+              <p>8 位配对码需要 261219 或更新固件。未保存网络时桌宠会开启 5 分钟热点，离线时可同时长按左右键 3 秒重开。手机或电脑连接屏幕上的 PlugPet 热点，输入屏幕密码，在浏览器打开 <a href="http://192.168.4.1/" target="_blank" rel="noopener noreferrer">192.168.4.1</a>，提交 2.4 GHz Wi-Fi。切回原网络后，再输入桌宠显示的配对码。</p>
+              <p>也可以连接 USB 配网、配对。要撤销所有电脑的授权，同时按住设备三个键 8 秒。</p>
+            </details>
+          <template v-if="connected">
             <div class="list">
               <button
                 v-for="ap in aps" :disabled="wireless || uploading"
@@ -818,7 +823,7 @@ async function flashUsb() {
                 >
               </button>
             </div>
-          <fieldset :disabled="!connected || wireless || uploading">
+          <fieldset v-if="!wireless" :disabled="uploading">
             <label
               >网络名称<input v-model="ssid" placeholder="扫描选择或手动输入"
             /></label>
@@ -842,6 +847,7 @@ async function flashUsb() {
             </button>
             <button @click="forget">忘记全部网络</button>
           </fieldset>
+          </template>
         </section>
       </div>
       <div v-show="tab==='display'" class="columns">
@@ -1011,29 +1017,38 @@ async function flashUsb() {
 <style scoped>
 .net {container-type:inline-size}
 .quickNav {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(142px, 1fr));
-  height: auto;
-  overflow: visible;
-  gap: 4px;
-  padding: 5px;
-  margin: 14px 0 20px;
-  background: var(--pane);
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  display:flex;
+  flex-wrap:wrap;
+  height:auto;
+  overflow:visible;
+  padding:0;
+  gap:0;
+  margin:0 0 18px;
+  background:none;
+  border:0;
+  border-bottom:1px solid var(--line);
 }
-.quickNav button {flex:1;white-space:nowrap;background:transparent;color:var(--quiet);padding:12px 10px;border-radius:8px}
-.quickNav button:hover {background:var(--surface);color:inherit}
-.quickNav button[aria-pressed=true] {background:var(--wash);color:var(--accent);box-shadow:inset 0 -2px var(--accent)}
+.net .quickNav button {border-radius:0; color:var(--quiet); padding:14px 18px}
+.net .quickNav button[aria-pressed=true] {color:var(--accent);box-shadow:inset 0 -2px currentColor}
 .stack {display:grid;gap:16px;min-width:0}
 .backup {display:flex;align-items:center;gap:22px;flex-wrap:wrap}
 .backup div {flex:1 1 360px}
 .notice {padding:10px 16px;background:var(--wash);border-radius:10px}
 .auto {display:flex;align-items:flex-start;gap:8px;margin:10px 0;color:var(--quiet);font-size:13px}
 .auto input {width:auto;flex:none;margin-top:2px}
-header h2 {overflow-wrap:anywhere;font-size:22px}
+header h2 {overflow-wrap:anywhere;font-size:16px}
+.net .wrap header {background:none;border:0;padding:0;margin:0 0 18px}
+.net header > div {display:flex;align-items:center;gap:6px 16px;flex-wrap:wrap;flex:1}
+.net header span {color:var(--quiet);font-size:13px}
+.net .wrap section {border-radius:8px;padding:20px}
+.net .columns {align-items:start}
+.net .wrap .columns h3 {font-size:16px;margin-bottom:12px}
+.net .wrap .columns p {color:var(--quiet);line-height:1.65}
+.net .wrap .columns p[role=status] {color:var(--accent)}
+.net .wrap .columns .codePair {background:none;padding:0;margin-top:16px}
+
 header > div,section {min-width:0}
-header {background:linear-gradient(105deg,var(--wash),var(--pane) 68%)}
+
 h3 {flex-wrap:wrap}
 .net .list button {margin:3px 0;background:var(--surface)}
 .net .list small {white-space:nowrap}
@@ -1042,7 +1057,7 @@ h3 {flex-wrap:wrap}
 @container (max-width: 790px) {
   .wrap .columns {grid-template-columns:minmax(0,1fr)}
   .wrap section,.wrap header {padding:16px}
-  .quickNav {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .net .quickNav button {padding:12px 9px}
   .quickNav button {font-size:13px}
 }
 

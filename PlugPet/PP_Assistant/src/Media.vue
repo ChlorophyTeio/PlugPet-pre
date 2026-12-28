@@ -416,7 +416,10 @@ async function save(target: "zip" | "card" | "wifi") {
 <template>
   <fieldset :disabled="busy">
     <section>
-      <div class="stage"><canvas ref="canvas" @pointerdown="drag" /></div>
+      <div class="stage">
+        <canvas ref="canvas" @pointerdown="drag" />
+        <button v-if="!ready && !isText" class="importHere" @click="picker?.click()"><FolderOpen />{{ anim ? "打开 GIF 或图片序列" : "打开图片" }}</button>
+      </div>
       <div v-if="anim" class="line">
         <button
           class="outline"
@@ -438,10 +441,10 @@ async function save(target: "zip" | "card" | "wifi") {
       </div>
     </section>
     <section>
-      <div class="line">
+      <div class="line modes">
         <button
           v-for="m in ['动画', '图片', '文字贴图']"
-          :class="{ primary: mode === m }"
+          :aria-pressed="mode === m"
           @click="mode = m"
         >
           {{ m }}
@@ -472,8 +475,8 @@ async function save(target: "zip" | "card" | "wifi") {
           :multiple="anim"
           @change="load"
         />
-        <button class="outline" @click="picker?.click()">
-          <FolderOpen />{{ anim ? "导入 GIF 或图片序列" : "导入图片" }}
+        <button v-if="ready" class="outline" @click="picker?.click()">
+          <FolderOpen />{{ anim ? "更换 GIF 或图片序列" : "更换图片" }}
         </button>
         <div class="line">
           <button @click="fit()">适应</button
@@ -512,11 +515,11 @@ async function save(target: "zip" | "card" | "wifi") {
         ><button @click="center">居中</button>
       </div>
       <div class="line">
-        <input v-model="name" aria-label="资源名称" maxlength="24" />
+        <label class="resourceName">资源名称<input v-model="name" aria-label="资源名称" maxlength="24" /></label>
       </div>
       <div class="line">
-        <button :disabled="!ready || !base" @click="save('card')">电脑写卡</button>
-        <button class="primary" :disabled="!ready || !base || !wifiIp" @click="save('wifi')">Wi-Fi 写卡</button>
+        <button :class="{primary:base && !wifiIp}" :disabled="!ready || !base" @click="save('card')">电脑写卡</button>
+        <button :class="{primary:!!wifiIp}" :disabled="!ready || !base || !wifiIp" @click="save('wifi')">Wi-Fi 写卡</button>
         <button :disabled="!ready" @click="save('zip')">
           <Download />导出增量包
         </button>
@@ -524,7 +527,7 @@ async function save(target: "zip" | "card" | "wifi") {
       <small>{{ !base ? "直接写卡前，请读取配置或打开 config.txt。" :
         wifiIp ? "目标设备 " + wifiIp + " · 素材校验后再写入配置" :
         "电脑写卡请选择 TF 卡根目录。无线写卡请先在「网络与系统」连接设备。" }}</small>
-      <small :class="{ warn: bytes > 8 * 1024 * 1024 }"
+      <small v-if="ready" :class="{ warn: bytes > 8 * 1024 * 1024 }"
         >像素数据 {{ (bytes / 1048576).toFixed(2) }} MiB ·
         {{
           bytes > 8 * 1024 * 1024
@@ -540,27 +543,36 @@ async function save(target: "zip" | "card" | "wifi") {
 </template>
 <style scoped>
 fieldset {
-  margin: 12px 0 0;
+  margin: 0 auto;
+  max-width:1180px;
   padding: 0;
   border: none;
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0,1fr) minmax(356px, .85fr);
   gap: 14px 24px;
 }
 section {
+  border:0;
+  padding:0;
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
 }
+.modes button { flex:1; background:var(--surface); min-height:38px }
+.modes button[aria-pressed=true] { background:var(--wash); color:var(--accent); box-shadow:inset 0 -2px var(--accent) }
+.stage { position:relative }
+.stage .importHere { position:absolute;background:var(--pane);border:1px solid var(--line);color:var(--accent);padding:12px 18px }
+.resourceName { width:100%;border-top:1px solid var(--line);padding-top:16px }
+.line label { margin-block:3px }
 .dark .stage { background: #1c1c1c; }
 .dark canvas { background: repeating-conic-gradient(#363636 0 25%, #2c2c2c 0 50%) 0/20px 20px; }
 .stage {
   background: #192126;
   display: grid;
   place-items: center;
-  height: 300px;
-  border-radius: 12px;
+  height: clamp(260px,48vh,540px);
+  border-radius: 6px;
 }
 canvas {
   background: repeating-conic-gradient(#324147 0 25%, #2b373c 0 50%) 0/20px 20px;
@@ -595,7 +607,9 @@ input[type="color"] {
   border-radius: 8px;
 }
 small {
-  color: #536873;
+  color: var(--quiet);
+  font-size:13px;
+  line-height:1.6;
 }
 .warn {
   color: #ab4312;
@@ -609,5 +623,9 @@ small {
 .timeline small {
   display: block;
   margin-top: 6px;
+}
+@media(max-width:880px){
+  fieldset {grid-template-columns:1fr}
+  .stage {height:265px}
 }
 </style>

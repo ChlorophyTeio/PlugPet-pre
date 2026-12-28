@@ -1,15 +1,16 @@
 # PlugPet 发布编号与下载说明
 
-## 下载 261203
+## 下载 261220 预览版
 
-打开 [正式版 Assets](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261203)，按用途选择一个附件。
+[预览版附件](https://github.com/yukModule/PlugPet/releases/tag/firmware-pre-261220) · [最新正式版](https://github.com/yukModule/PlugPet/releases/latest)
 
 | 文件 | 用途 |
 | --- | --- |
-| PlugPet-Windows-x64-261203.zip | 首次安装或更新上位机。完整解压后运行 release/Start_WebUI.bat。首次刷机请用有线烧录。 |
-| firmware.bin | 已使用 ppnet 分区的 ESP32-S3 N16R8 可直接使用此应用镜像升级。 |
+| PlugPet-Windows-x64-261220.zip | 完整解压到新目录，运行 release/PlugPet.exe。仅启动 WebUI 可以运行 release/Start_WebUI.bat。 |
+| firmware.bin | 已使用 ppnet 分区的 ESP32-S3 N16R8 可用此应用镜像升级。首次刷机使用完整包中的 PlugPetFlash.exe。 |
+| manifest.json | 供程序校验版本和文件摘要，无需手动导入。 |
 
-GitHub 自动生成的 Source code 是源码。更新前备份自定义配置和 TF 卡资源。
+从旧版迁移时请先退出旧托盘、Monitor 和 WebUI。此次宿主与目录结构有变化，首次迁移请使用完整包。将原监控目录的 config.json、插件参数和自定义 DLL 复制到 PP_Monitor 对应位置，并保留自己的 sdcard、PlugPet.ini 和 webui.port。GitHub 自动生成的 Source code 为源码。
 
 ## 版本号
 

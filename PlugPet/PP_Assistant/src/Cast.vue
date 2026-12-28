@@ -505,15 +505,6 @@ onBeforeUnmount(() => {
 <template>
   <div class="modal toolPage cast" @dragover.prevent @drop.prevent="dropFile">
     <div class="wrap">
-      <header>
-        <div>
-          <h2>无线投屏</h2>
-          <p>240 × 240 · 自动抗锯齿缩放 · 临时播放，不写入 TF 卡或 Flash</p>
-        </div>
-        <button :class="targetValid ? 'outline' : 'primary'" @click="$emit('network')">
-          {{ targetValid ? "Wi-Fi · " + target : "连接无线设备" }}
-        </button>
-      </header>
       <p v-if="problem" role="status">{{ problem }}</p>
       <section class="castTarget">
         <div class="castRow">
@@ -524,13 +515,14 @@ onBeforeUnmount(() => {
           <button v-if="localHost" :disabled="finding || active || job?.running" @click="findDevices">
             <RefreshCw :size="16" />{{ finding ? "正在查找…" : "查找设备" }}
           </button>
+          <button class="outline" @click="$emit('network')">网络设置</button>
         </div>
         <div v-if="targets.length" class="castTargets">
           <button v-for="item in targets" :key="item.ip" @click="chooseTarget(item.ip)">
             {{ item.id }} · {{ item.ip }}
           </button>
         </div>
-        <p>{{ scanNote || "投屏使用 Wi-Fi，串口控制连接可以保持；填写或查找目标后直接开始投屏。" }}</p>
+        <p v-if="scanNote">{{ scanNote }}</p>
       </section>
       <div class="sources">
         <label class="choose" :class="{selected:sourceKind==='picture'}"><ImageIcon />图片 / GIF
@@ -538,7 +530,7 @@ onBeforeUnmount(() => {
             accept="image/png,image/jpeg,image/webp,image/bmp,image/avif,image/gif,.png,.jpg,.jpeg,.webp,.bmp,.avif,.gif"
             @change="chooseFile" />
         </label>
-        <label class="choose" :class="{selected:sourceKind==='video'}"><Film />选择视频
+        <label class="choose" :class="{selected:sourceKind==='video'}"><Film />视频
           <input type="file" aria-label="选择视频" :disabled="switching || pending"
             accept="video/*,.mp4,.m4v,.mov,.webm,.mkv,.avi" @change="chooseFile" />
         </label>
@@ -655,7 +647,7 @@ onBeforeUnmount(() => {
             {{
               message ||
               (!targetValid
-                ? "当前仅本地预览。请填写或查找投屏设备的 Wi-Fi IP；串口可保持连接。"
+                ? "仅本机预览。填入桌宠 IP 后可投屏，无需断开 USB。"
                 : "音频在电脑播放，离开本页将停止投屏。")
             }}
           </p>
@@ -745,9 +737,19 @@ onBeforeUnmount(() => {
 .chroma button[aria-pressed=true] {color:var(--accent);background:var(--wash)}
 .chroma .castRow {margin:6px 0}
 .chroma p {color:var(--quiet)}
-.cast header {height:auto;background:transparent;border:0;padding:0}
-.cast header p {margin:6px 0 0;color:var(--quiet)}
-.castTarget {margin:12px 0;padding:12px 16px;border-radius:12px}
+.cast .castTarget {margin:0 0 16px;padding:0;background:none;border:0}
+.castTarget label {font-size:14px}
+.cast .castTarget input {max-width:340px;margin:0}
+.cast .castTarget .castRow {align-items:center}
+.cast .grid>section {padding:18px}
+.cast .grid>section:first-child .castRow {margin:10px 0}
+.cast .grid>section:first-child .bar {margin-bottom:8px}
+.cast .grid>section:first-child strong {max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.cast .sources {gap:6px}
+.cast .sources :is(button,.choose) {border-radius:5px}
+@media(min-width:951px) and (min-height:680px) {
+ .cast .grid > section:first-child {position:sticky;top:0}
+}
 .castTarget .castRow {margin:0;align-items:stretch}
 .castTarget label {display:flex;align-items:center;gap:8px;flex:1;min-width:200px}
 .castTarget input {flex:1;min-width:120px}
@@ -778,8 +780,7 @@ onBeforeUnmount(() => {
   max-width: 1100px;
   margin: auto;
 }
-header,
-.bar,
+ .bar,
 .castRow,
 h3 {
   display: flex;
@@ -787,8 +788,7 @@ h3 {
   gap: 10px;
   flex-wrap: wrap;
 }
-header,
-.bar {
+ .bar {
   justify-content: space-between;
   margin-bottom: 16px;
 }
@@ -805,7 +805,7 @@ section {
   padding: 22px;
   background: var(--pane);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 8px;
   min-width: 0;
 }
 .screen {
@@ -814,9 +814,9 @@ section {
   background: #0b0b0b;
   color: #aab6c6;
   text-align: center;
-  width: min(100%, clamp(240px, 45vh, 440px));
+  width: min(100%, clamp(210px, calc(100dvh - 445px), 460px));
   aspect-ratio: 1;
-  margin: 0 auto 20px;
+  margin: 0 auto 12px;
   border-radius: 12px;
   overflow: hidden;
 }

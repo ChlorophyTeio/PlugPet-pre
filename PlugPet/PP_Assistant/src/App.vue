@@ -817,6 +817,7 @@ function menuKey(e: KeyboardEvent) {
             : i - 1;
   buttons[dest]?.focus();
 }
+const workPage = ref<InstanceType<typeof Workspace>>();
 const manager = ref<InstanceType<typeof PluginManager>>();
 const network = ref<InstanceType<typeof Network>>();
 const ntpActive = ref(false);
@@ -1058,6 +1059,18 @@ window.onkeydown = (e) => {
   if (gesture.value) return;
   if (e.isComposing) return;
   if (e.key === "Escape" && menu.value) return dismiss();
+  if (toolPage.value) {
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "s") {
+      if (panel.value === "工作区" || panel.value === "插件管理") {
+        e.preventDefault();
+        if (transfer.value) return;
+        if (panel.value === "工作区") workPage.value?.saveLocal();
+        else void manager.value?.saveAll();
+      }
+    }
+    // Escape belongs to the active tool (e.g. graph, search, colour picker).
+    return;
+  }
   if (e.key === "Escape") return closePanel();
   if (panel.value) return;
   if (
@@ -1731,6 +1744,32 @@ function log(s: string) {
   if (s.includes("cfg:file,") || s.startsWith("→ cfg:data,")) return;
   lines.value = [...lines.value.slice(-149), s];
 }
+const terminalInput = ref<HTMLInputElement>();
+const recentCommands: string[] = [];
+let historyAt = 0, unsent = "";
+function recall(step: number) {
+  if (!recentCommands.length) return;
+  if (historyAt === recentCommands.length) unsent = command.value;
+  historyAt = Math.max(0, Math.min(recentCommands.length, historyAt + step));
+  command.value = recentCommands[historyAt] ?? unsent;
+}
+function fillCommand(line: string) {
+  command.value = line;
+  historyAt = recentCommands.length;
+  terminalInput.value?.focus();
+}
+async function submitLine() {
+  const line = command.value.trim();
+  if (!line || !connected.value) return;
+  await send(line);
+  // Keep terminal history in memory only. Skip provisioning and credential commands.
+  if (/^(?:cn|sa|su|pl|ul|ev|sd|ml|clr):/i.test(line) && recentCommands[recentCommands.length - 1] !== line) {
+    recentCommands.push(line);
+    if (recentCommands.length > 50) recentCommands.shift();
+  }
+  historyAt = recentCommands.length;
+  if (command.value.trim() === line) terminalInput.value?.select();
+}
 async function send(s: string) {
   if (!connected.value || !s.trim()) return;
   const writer = port.writable.getWriter();
@@ -1808,7 +1847,7 @@ async function connect(com = "", ip = "") {
       ><img :src="appIcon" width="34" height="34" alt="" /> PlugPet</b
     >
     <div v-if="toolPage" class="pageName">
-      <component :is="toolPage.icon" />{{ toolPage.label }}
+      {{ toolPage.label }}
     </div>
     <div v-show="!toolPage" class="projectTools">
       <button title="空白工程" aria-label="空白工程" @click="newProject">
@@ -1871,11 +1910,11 @@ async function connect(com = "", ip = "") {
       <Sun v-if="dark" /><Moon v-else />
     </button>
     <button
-      v-if="panel !== '工作区' && panel !== '设备串口'"
+      v-if="panel !== '设备串口'"
       class="deviceBadge"
       :class="{ linked: connected }"
       :disabled="transfer"
-      @click="navigate('设备串口')"
+      @click="connected ? navigate('设备串口') : requestConnection()"
       :title="connected ? '打开串口终端' : '连接 ESP32'"
     >
       <i /><span>{{ connected ? shared || "Web Serial" : "连接设备" }}</span>
@@ -1895,10 +1934,6 @@ async function connect(com = "", ip = "") {
   </header>
   <div class="studioFrame" :class="{collapsed}">
     <div class="destinations" role="navigation" aria-label="主导航">
-      <button :aria-label="connected ? '当前设备 · ' + (shared || 'Web Serial') : '连接 ESP32-S3'" class="deviceTile" :class="{linked: connected}" :disabled="transfer" :title="connected ? '当前连接 · ' + (shared || 'Web Serial') : '连接设备'" @click="navigate('设备串口')">
-        <span class="miniDisplay" aria-hidden="true"><span></span><b></b></span>
-        <span class="deviceText">ESP32-S3<small :class="{online:connected}">{{connected ? shared || 'Web Serial' : '未连接'}}</small></span>
-      </button>
       <template v-for="(d, index) in destinations" :key="d.key">
       <span v-if="index===0 || index===3" class="groupName">{{index===0?'设计与配置':'设备与连接'}}</span>
       <button class="route" :title="d.label"
@@ -1915,7 +1950,7 @@ async function connect(com = "", ip = "") {
       </button>
       </template>
       <div class="grow"></div>
-      <button class="boardMark" title="检查 WebUI 更新" :disabled="transfer" @click="navigate('网络与系统'); nextTick(() => network?.jump('web'))"><Cpu /><span>WebUI · {{ webVersion }}</span></button>
+      <button class="boardMark" title="检查 WebUI 更新" :disabled="transfer" @click="navigate('网络与系统'); nextTick(() => network?.jump('web'))"><Cpu /><span>WebUI {{ webVersion }}</span></button>
     </div>
     <main v-show="!toolPage" :class="{ showProperties }">
       <div class="inspectorSwitch" role="group" aria-label="编辑面板">
@@ -2693,7 +2728,7 @@ async function connect(com = "", ip = "") {
       class="modal studio toolPage"
       aria-label="设备工作区"
     >
-      <Workspace
+      <Workspace ref="workPage"
         :transferring="transfer" @backup="backupDevice"
         :wifi-ip="shared.startsWith('Wi-Fi ') ? shared.slice(6) : ''"
         :visible="panel === '工作区'"
@@ -2741,8 +2776,7 @@ async function connect(com = "", ip = "") {
           <strong>{{ connected ? shared || "Web Serial" : "未连接" }}</strong>
           <span>{{ connected ? identified ? "ESP32 已应答" : "等待设备握手" : "选择串口或连接已配对的设备" }}</span>
         </div>
-        <button v-if="!connected" class="wirelessShortcut" :disabled="busy"
-          @click="navigate('网络与系统'); nextTick(() => network?.jump('connect'))"><Wifi />无线连接</button>
+
         <template v-if="localHost && !connected">
           <div class="actions" style="margin-top: 14px">
             <select
@@ -2750,11 +2784,12 @@ async function connect(com = "", ip = "") {
               style="flex: 1"
               v-model="selectedPort"
             >
+              <option v-if="!ports.length" value="" disabled>未检测到串口</option>
               <option v-for="p in ports" :value="p.name">
                 {{ p.name }}{{ p.name === verifiedPort ? " · 上次连接" : "" }}{{ p.shared ? " · 已共享" : "" }}
               </option>
             </select>
-            <button @click="scan" :disabled="busy">刷新</button>
+            <button @click="scan" :disabled="busy">刷新串口</button>
             <button
               class="primary"
               @click="connect(selectedPort)"
@@ -2764,10 +2799,12 @@ async function connect(com = "", ip = "") {
             </button>
           </div>
           <p>
-            {{ bridgeStatus || "可与 Monitor 共用串口，请先断开旧版上位机。" }}
+            {{ bridgeStatus || "推荐使用共享连接，可与 PP_Monitor 同时运行。" }}
           </p>
         </template>
 
+        <button v-if="!connected" class="wirelessShortcut" :disabled="busy"
+          @click="navigate('网络与系统'); nextTick(() => network?.jump('connect'))"><Wifi />无线连接</button>
         <button v-if="connected && !ntpActive" :disabled="syncing || transfer" @click="syncClock">
           {{ syncing ? "同步中…" : "同步电脑时间" }}
         </button>
@@ -2807,14 +2844,14 @@ async function connect(com = "", ip = "") {
         <pre class="logView" tabindex="0" aria-label="日志内容"><span v-if="!visibleLines.length">{{ logFilter ? "没有匹配的日志" : frozen ? "已暂停显示，仍在接收数据" : "等待设备返回数据…" }}</span><span v-for="(line,i) in visibleLines" :key="i" :class="{outgoing:line.startsWith('→')}">{{ line }}</span></pre>
         <div class="actions">
           <button
-            v-for="cmd in ['cn:esp', 'sa:list', 'sa:stop', 'ev:12']"
-            @click="command = cmd"
+            v-for="(title, cmd) in {'cn:esp':'握手', 'sa:list':'动画列表', 'sa:stop':'停止动画', 'ev:12':'开机事件'}"
+            :title="cmd" @click="fillCommand(cmd)"
           >
-            {{ cmd }}
+            {{ title }} <code>{{ cmd }}</code>
           </button>
         </div>
-        <form class="sendLine" @submit.prevent="command.trim() && send(command)">
-          <input aria-label="串口指令" placeholder="输入指令，按 Enter 发送" v-model="command" /><button
+        <form class="sendLine" @submit.prevent="submitLine">
+          <input ref="terminalInput" aria-label="串口指令" placeholder="Enter 发送，↑ ↓ 切换历史指令" title="↑ ↓ 切换历史指令" v-model="command" @keydown.up.prevent="recall(-1)" @keydown.down.prevent="recall(1)" @input="historyAt = recentCommands.length" /><button
             class="primary"
             :disabled="!connected || !command.trim()"
           >

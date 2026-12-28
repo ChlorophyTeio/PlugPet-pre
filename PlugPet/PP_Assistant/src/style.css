@@ -800,7 +800,7 @@ footer {
 }
 /* Persistent device navigation and full-size tool pages */
 .studioFrame {
-  --rail-width: 202px;
+  --rail-width: 174px;
   --pane: #fff;
   --surface: #f3f7f9;
   --quiet: #58717e;
@@ -808,7 +808,7 @@ footer {
   display: grid;
   grid-template-columns: var(--rail-width) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
-  height: calc(100dvh - 64px);
+  height: calc(100dvh - 56px);
   min-height: 390px;
 }
 .dark .studioFrame {
@@ -850,12 +850,21 @@ footer {
 .deviceBadge.linked i {
   background: #16bd89;
 }
-/* Studio navigation */
+/* Shared application frame */
+.topbar { height:56px; padding:0 16px; gap:6px }
+.topbar .brand { font-size:19px; gap:9px; padding-right:18px; margin-right:8px; border-right:1px solid var(--line) }
+.topbar .brand img { width:29px; height:29px }
+.topbar .pageName { border:0; padding-left:4px }
+.topbar .projectTools { gap:2px }
+.topbar button { min-height:34px; border-radius:5px; padding-block:7px }
+.topbar .deviceBadge { max-width:22vw; font-weight:500; gap:9px }
+.deviceBadge span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.deviceBadge i { flex:none }
 .destinations {
   display:flex;
   flex-direction:column;
-  gap:5px;
-  padding:18px 12px 12px;
+  gap:3px;
+  padding:10px;
   background:var(--pane);
   border-right:1px solid var(--line);
   overflow:auto;
@@ -865,109 +874,52 @@ footer {
   position:relative;
   flex:none;
   justify-content:flex-start;
-  gap:13px;
+  gap:12px;
   color:var(--quiet);
-  padding:0 15px;
-  height:46px;
-  border-radius:9px;
+  padding:0 12px;
+  height:42px;
+  border-radius:5px;
 }
-.destinations button svg {width:19px;height:19px}
-.destinations .route[aria-current] {
-  color:var(--accent);
-  background:var(--wash);
-  font-weight:650;
+.destinations button svg {width:18px;height:18px}
+.destinations .route[aria-current] { background:var(--wash); color:var(--accent); font-weight:600 }
+.route[aria-current]::before {
+  content:""; position:absolute; left:-10px; height:24px;
+  width:3px; background:var(--accent); border-radius:0 3px 3px 0;
 }
-.destinations .route[aria-current]::before {
-  content:"";
-  background:var(--accent);
-  width:3px;height:18px;
-  position:absolute;left:0;border-radius:2px;
-}
-.groupName {
-  margin:19px 0 5px 14px;
-  color:var(--quiet);
-  font-size:11px;
-  font-weight:600;
-  letter-spacing:1.2px;
-}
-.destinations i {position:absolute;top:10px;right:10px;background:#ed9032}
-.destinations .deviceTile {
-  height:70px;
-  padding:10px;
-  border:1px solid var(--line);
-  background:var(--surface);
-  color:inherit;
-  text-align:left;
-  gap:10px;
-}
-.deviceText {font-weight:650;min-width:0}
-.deviceText small {
-  display:block;overflow:hidden;text-overflow:ellipsis;
-  font:12px "Segoe UI","Microsoft YaHei",sans-serif;
-  color:var(--quiet);margin-top:4px;padding:0;background:none;
-}
-.deviceText small::before {
-  content:"";display:inline-block;width:6px;height:6px;
-  background:currentColor;border-radius:50%;margin:0 6px 2px 0;
-}
-.deviceText small.online{color:#19af81}
-.miniDisplay {
-  flex:none;display:grid;place-items:center;width:38px;height:38px;
-  border:3px solid #505050;border-radius:10px;background:#101010;
-  box-shadow:0 2px 0 #121212;
-}
-.miniDisplay span {
-  width:4px;height:11px;background:#68d6ff;border-radius:3px;
-  box-shadow:12px 0 #68d6ff;transform:translateX(-6px);
-}
-.boardMark {
-  color:var(--quiet);display:flex;align-items:center;justify-content:center;
-  border-top:1px solid var(--line);padding:16px 0 5px;gap:7px;
-  font-size:12px;letter-spacing:.25px;
-}
-.topbar .brand {padding-right:22px;margin-right:6px;border-right:1px solid var(--line)}
-.topbar .pageName {padding-left:6px;border:0}
-.topbar .projectTools {
-  gap: 2px;
-  padding: 3px;
-  border-radius: 10px;
-  background: color-mix(in srgb, currentColor 5%, transparent);
-}
-.topbar .deviceBadge {border-radius:20px; max-width: 19vw}
-.deviceBadge span {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.deviceBadge i {flex:none}
-.topbar .deviceBadge.linked {background:#17bb8612;border-color:#17bb8644}
+.groupName { margin:18px 12px 8px; font-size:12px; color:var(--quiet) }
+.groupName:first-child { margin-top:10px }
+.destinations i {position:absolute;top:8px;right:8px;background:#ed9032}
+.destinations .boardMark {font-size:12px;border-top:1px solid var(--line);border-radius:0}
 .studioFrame.collapsed {--rail-width:76px}
-.collapsed .destinations button {justify-content:center;padding:0}
-.collapsed .deviceTile {border:none;height:46px;background:none}
-.collapsed :is(.deviceText,.boardMark span) {display:none}
-.collapsed .destinations .route {flex-direction:column;gap:4px;font-size:11px;height:54px}
-.collapsed .destinations {padding-inline:6px}
-.collapsed .groupName {font-size:0;margin:8px 5px;border-bottom:1px solid var(--line)}
-@media(max-width:1250px){
-  .studioFrame {--rail-width:76px}
-  .destinations {padding-inline:7px}
-  .destinations button {justify-content:center;flex-direction:column;padding:5px 0;height:58px;font-size:11px;gap:5px}
-  .destinations .deviceTile {height:50px;border:none;background:none}
-  .deviceText,.boardMark span,.topbar .fold {display:none}
-  .groupName {font-size:0;margin:4px 8px;border-bottom:1px solid var(--line)}
+.collapsed .destinations {padding-inline:5px}
+.collapsed .destinations button {justify-content:center;flex-direction:column;padding:0;gap:5px;height:56px;font-size:11px}
+.collapsed .boardMark span {font-size:10px}
+.collapsed .groupName {font-size:0;margin:6px;border-bottom:1px solid var(--line)}
+.collapsed .groupName:first-child { display:none }
+.collapsed .route[aria-current]::before { left:-5px }
+@media(max-width:1150px) {
+  .topbar .fold,.groupName:first-child { display:none }
+  .destinations {padding-inline:5px}
+  .destinations .boardMark span {font-size:10px}
+  .destinations button {justify-content:center;flex-direction:column;padding:0;gap:5px;height:56px;font-size:11px}
+  .groupName {font-size:0;margin:6px;border-bottom:1px solid var(--line)}
+  .route[aria-current]::before {left:-5px}
 }
-@media(max-height:720px){
-  .destinations{padding-block:8px;gap:3px}
-  .destinations .route{height:48px}
-  .groupName{margin-block:6px 4px}
+@media(max-height:650px) {
+  .studioFrame .destinations { padding-block:4px; gap:2px }
+  .studioFrame .destinations button { height:44px }
 }
 .studioFrame main {
   height: 100%;
   min-width: 0;
-  background: var(--surface);
-  padding: 12px;
-  gap: 12px;
+  padding: 0;
+  gap: 1px;
+  background: var(--line);
 }
 .studioFrame main > :is(aside, article) {
   background: var(--pane);
-  border: 1px solid var(--line);
-  border-radius: 14px;
+  border: 0;
+  border-radius: 0;
   min-width: 0;
 }
 .studioFrame main > aside > h3 {
@@ -975,23 +927,9 @@ footer {
   font-size: 15px;
   letter-spacing: .3px;
 }
-.studioFrame main > .propertyPanel {
-  background:var(--surface);
-  border:0;
-}
-.propertyPanel > h3 {
-  position:sticky;
-  top:0;
-  z-index:1;
-  background:var(--surface);
-}
-.propertyPanel section {
-  margin-bottom:9px;
-  padding:14px;
-  background:var(--pane);
-  border:1px solid var(--line);
-  border-radius:12px;
-}
+.studioFrame main > .propertyPanel { padding:0; background:var(--pane) }
+.propertyPanel > h3 {position:sticky;top:0;z-index:1;background:var(--pane);padding-inline:16px}
+.propertyPanel section { margin:0; padding:16px; border:0; border-bottom:1px solid var(--line) }
 main > aside > h3 > svg, .studioFrame .row.active svg {color:var(--accent)}
 main > article > nav {
   gap: 3px;
@@ -1005,19 +943,6 @@ main > article > nav button[aria-pressed=true],
   background: var(--wash);
 }
 .inspectorSwitch {display:none}
-.studioFrame .deviceTile:enabled:hover {border-color: var(--accent)}
-.miniDisplay {position:relative}
-.deviceTile.linked .miniDisplay::after {
-  content:"";
-  position:absolute;
-  bottom:-4px;
-  right:-4px;
-  border:2px solid var(--pane);
-  width:8px;
-  height:8px;
-  background:#16bd89;
-  border-radius:50%;
-}
 .studioFrame .toolPage {
   width: auto;
   max-height: none;
@@ -1295,11 +1220,11 @@ main > article > nav button[aria-pressed=true],
 .studioFrame article>.workspace:not(.preview) .canvas {box-shadow:0 0 0 2px #101010}
 .studioFrame .tile:not(.assetTile) {
   border:1px solid var(--line);
-  box-shadow:0 2px 0 var(--line);
+  box-shadow:none;
 }
 .studioFrame .tile:hover {border-color:var(--accent)}
 @media (max-width: 1150px), (max-height: 650px) {
-  .studioFrame main {gap: 7px; padding: 7px}
+
   main > article > nav {height:42px; gap:1px; padding-inline:5px}
   main > article > nav button {padding:6px}
   main > article > footer {height:34px; padding-inline:8px}
@@ -1339,10 +1264,10 @@ main > article > nav button[aria-pressed=true],
   .studioFrame .destinations .route {height:39px;gap:1px}
   .studioFrame .destinations .groupName {margin-block:2px}
   .studioFrame .destinations .boardMark {height:30px}
-  .studioFrame .destinations .deviceTile {height:44px}
+
 }
-.dark .studioFrame .deviceText small:not(.online){color:var(--quiet)}
-.dark .studioFrame .deviceText small {background:transparent}
+
+
 .dark .studioFrame button.primary {color:#ffffff;background:var(--primary-fill)}
 .dark .studioFrame button.primary:enabled:hover {background:var(--primary-hover)}
 button:focus-visible {outline:2px solid var(--accent);outline-offset:2px}
@@ -1646,81 +1571,6 @@ button:active:not(:disabled) {filter:brightness(.93)}
   background: #3b2320;
 }
 
-/* Device rail and tool hierarchy. Reuse the active theme throughout. */
-.topbar { border-bottom: 1px solid var(--line); }
-.topbar .brand { gap: 10px; letter-spacing: -.4px; }
-.topbar .projectTools { gap: 4px; }
-.topbar .deviceBadge { border-radius: 9px; }
-.destinations .route { font-weight: 550; }
-.destinations .route[aria-current] {
-  background: var(--wash);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
-}
-.destinations .route[aria-current]::before { height: 22px; width: 4px; }
-.destinations .boardMark { border-radius: 0; font-variant-numeric: tabular-nums; }
-.destinations .miniDisplay {
-  position: relative;
-  border: 1px solid #505050;
-  background: linear-gradient(145deg, #373737, #191919);
-  border-radius: 11px;
-  box-shadow: inset 0 1px 1px #ffffff38, 0 3px 0 #101010, 0 4px 8px #0003;
-}
-.miniDisplay::before {
-  content: "";
-  position: absolute;
-  inset: 4px 4px 7px;
-  border-radius: 7px;
-  background: #101010;
-}
-.destinations .miniDisplay span {
-  position: relative;
-  width: 3px;
-  height: 9px;
-  transform: translate(-6px,-2px);
-}
-.miniDisplay b {
-  position: absolute;
-  bottom: 3px;
-  width: 4px;
-  height: 2px;
-  border-radius: 2px;
-  background: #68d6ff;
-  box-shadow: 7px 0 #aaaaaa, -7px 0 #aaaaaa;
-}
-.destinations .deviceTile.linked { border-color: var(--accent); }
-@media (min-width: 1251px) {
-  .studioFrame:not(.collapsed) .groupName {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 15px 6px 5px;
-    font-size: 12px;
-  }
-  .groupName::after { content: ""; flex: 1; height: 1px; background: var(--line); }
-  .studioFrame:not(.collapsed) .deviceTile {
-    padding: 12px;
-    gap: 14px;
-    border-radius: 13px;
-  }
-  .studioFrame:not(.collapsed) .deviceTile .miniDisplay {
-    width: 46px;
-    height: 46px;
-  }
-  .studioFrame:not(.collapsed) .deviceText { font-size: 15px; }
-  .studioFrame:not(.collapsed) .destinations .route[aria-current]::after {
-    content: "";
-    width: 6px;
-    height: 6px;
-    margin-left: auto;
-    border-top: 2px solid;
-    border-right: 2px solid;
-    transform: rotate(45deg);
-  }
-}
-@media (min-width:1251px) and (min-height:780px) {
-  .studioFrame:not(.collapsed) .deviceTile { height: 86px; }
-  .studioFrame:not(.collapsed) .destinations { gap: 7px; padding-top: 14px; }
-}
 .studioFrame .library .tile {
   justify-content: flex-start;
   padding-inline: clamp(6px, .8vw, 14px);
@@ -1733,10 +1583,7 @@ button:active:not(:disabled) {filter:brightness(.93)}
   color: var(--accent);
   box-shadow: inset 3px 0 var(--accent);
 }
-.studioFrame .propertyPanel section > h3:first-child {
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--line);
-}
+.studioFrame .propertyPanel section > h3:first-child {margin:0 0 12px; padding:0; border:0}
 .studioFrame .workspace:not(.preview) {
   background-image: radial-gradient(var(--line) 1px, transparent 1px);
   background-size: 20px 20px;
@@ -1746,25 +1593,16 @@ button:active:not(:disabled) {filter:brightness(.93)}
   padding-bottom: 14px;
   border-bottom: 1px solid var(--line);
 }
-.studioFrame .cast .sources :is(.choose,button) {
-  border-radius: 11px;
-  gap: 10px;
-  font-weight: 600;
-  min-height: 54px;
-}
+
 .cast .sources svg { width: 19px; height: 19px; color: var(--accent); }
 .studioFrame .cast .slider { font-variant-numeric: tabular-nums; }
-.studioFrame .work .sections :is(.chosen,[aria-pressed=true]) {
-  background: var(--wash);
-  color: var(--accent);
-  box-shadow: inset 0 -2px var(--accent);
-}
+
 @media (prefers-reduced-motion: no-preference) {
   :is(.destinations,.workSources,.sources) :is(button,.choose) {
     transition: background-color .14s, border-color .14s, color .14s;
   }
-  .deviceTile .miniDisplay { transition: transform .18s; }
-  .deviceTile:enabled:hover .miniDisplay { transform: translateY(-2px); }
+
+
 }
 
 .serialPage .linkState {
@@ -1801,3 +1639,14 @@ button:active:not(:disabled) {filter:brightness(.93)}
   .serialPage { grid-template-columns: minmax(0,1fr); grid-template-rows: auto minmax(500px,70vh); }
   .portCard .actions select { flex-basis: 45% !important; }
 }
+
+/* Common control sizes across the full-page tools */
+:where(button,input,select,summary,[tabindex]):focus-visible { outline:2px solid var(--accent); outline-offset:2px }
+.studioFrame .toolPage :is(button,input:not([type=range],[type=checkbox],[type=radio]),select) {border-radius:5px}
+.studioFrame .toolPage :is(.portCard,.logCard,.offlinePlugins,.backup,.notReady,.wrap > section) { border-radius:8px }
+.studioFrame .toolPage :is(.logCard,.portCard) { padding:18px }
+.logCard .actions { flex-wrap:wrap }
+.logCard .actions code {font-size:12px; color:var(--quiet)}
+.logCard .sendLine input { font-family:Consolas,monospace; padding:11px }
+.logCard .logView { font:14px/1.65 Consolas,monospace; border:1px solid var(--line); border-radius:5px }
+@media(max-width:1200px) { .logCard .actions code {display:none} }

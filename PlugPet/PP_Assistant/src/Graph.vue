@@ -14,15 +14,7 @@ const props = defineProps<{
     always: string[];
   };
 }>();
-const names = new Map(
-  Object.entries({
-    activity: "活动监控",
-    watching: "全屏观影",
-    letter_rain: "字母雨",
-    coin_rain: "金币雨",
-    response: "通用响应",
-  }),
-);
+import { pluginNames as names } from "./pluginProfile";
 const labels = new Map(
   Object.entries({
     typing: "打字",
@@ -398,10 +390,10 @@ function end(e: PointerEvent) {
   margin-right: auto;
 }
 .viewport {
-  max-height: max(260px, calc(100dvh - 354px));
+  max-height: max(260px, calc(100dvh - 405px));
   overflow: auto;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 6px;
   background:
     radial-gradient(
         circle,
