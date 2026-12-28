@@ -961,7 +961,7 @@ static bool lcd_color_trans_done_cb(esp_lcd_panel_io_handle_t panel_io,
     return woken == pdTRUE;
 }
 
-static esp_err_t display_init(void)
+static esp_err_t backlight_init_off(void)
 {
     gpio_config_t bl_cfg = {
         .pin_bit_mask = 1ULL << LCD_PIN_BL,
@@ -971,8 +971,11 @@ static esp_err_t display_init(void)
         .intr_type = GPIO_INTR_DISABLE,
     };
     ESP_RETURN_ON_ERROR(gpio_config(&bl_cfg), TAG, "backlight gpio init failed");
-    gpio_set_level(LCD_PIN_BL, 0);
+    return gpio_set_level(LCD_PIN_BL, 0);
+}
 
+static esp_err_t display_init(void)
+{
     spi_bus_config_t bus_cfg = {
         .sclk_io_num = LCD_PIN_SCLK,
         .mosi_io_num = LCD_PIN_MOSI,
@@ -1044,7 +1047,6 @@ static esp_err_t display_init(void)
              s_lcd_alt ? 2 : 1, (unsigned)(LCD_H_RES * LCD_DMA_ROWS * 2));
     memset(s_lcd_fb, 0, LCD_DRAW_PIXELS * sizeof(uint16_t));
 
-    gpio_set_level(LCD_PIN_BL, 1);
     ESP_LOGI(TAG, "LCD ready: ST7789 %dx%d, SPI %d Hz",
              LCD_H_RES, LCD_V_RES, LCD_PIXEL_CLOCK_HZ);
     return ESP_OK;
@@ -1409,6 +1411,7 @@ static void ui_tick_cb(void *arg)
 static int displayed_angle, displayed_mirror, displayed_level = 100;
 static lcd_gamma_t lcd_gamma;
 static bool notice_visible;
+static bool backlight_on;
 static bool lcd_present(const uint16_t *pixels, const lv_area_t *dirty)
 {
     if (notice_visible) return true;
@@ -1417,7 +1420,7 @@ static bool lcd_present(const uint16_t *pixels, const lv_area_t *dirty)
     const int n = LCD_H_RES;
     int level = network_brightness();
     lcd_gamma_set(&lcd_gamma, level);
-    if (level != displayed_level || angle != displayed_angle || mirror != displayed_mirror) dirty = NULL;
+    if (!backlight_on || level != displayed_level || angle != displayed_angle || mirror != displayed_mirror) dirty = NULL;
     lcd_region_t rect = dirty
         ? lcd_region(n, dirty->x1, dirty->y1, dirty->x2+1, dirty->y2+1, angle, mirror)
         : lcd_region(n, 0, 0, n, n, angle, mirror);
@@ -1453,6 +1456,11 @@ static bool lcd_present(const uint16_t *pixels, const lv_area_t *dirty)
         if (stream) lcd_streaming = false;
         ESP_LOGE(TAG, "LCD draw failed: %s", esp_err_to_name(err));
         return false;
+    }
+    // Keep panel RAM hidden until the first complete frame has drained.
+    if (!backlight_on) {
+        if (gpio_set_level(LCD_PIN_BL, 1) != ESP_OK) return false;
+        backlight_on = true;
     }
     lcd_windows = stream ? 1 : (rect.y1-rect.y0+capacity-1)/capacity;
     displayed_level = level;
@@ -3646,9 +3654,8 @@ static void ui_init(void)
         esp_timer_start_periodic(s_lv_tick_timer, 5000);
     }
 
+    // splash_show() forces the first refresh with the logo already in place.
     lv_obj_invalidate(lv_scr_act());
-    ui_refresh();
-
     ESP_LOGI(TAG, "LVGL %d.%d.%d ready", LVGL_VERSION_MAJOR,
              LVGL_VERSION_MINOR, LVGL_VERSION_PATCH);
 }
@@ -6803,6 +6810,17 @@ static bool sd_update_commit(const char *path, const char *rel)
 
 /* ============================ 系统动作 ============================ */
 
+static void system_read_config(void)
+{
+    if (!sys_config_load()) {
+        touch_set_thresholds(s_touch_defaults);
+        sys_config_free_timelines(&s_cfg);
+        memset(&s_cfg, 0, sizeof(s_cfg));
+    }
+    network_default_mirror((s_cfg.mirror_x ? 1 : 0) | (s_cfg.mirror_y ? 2 : 0));
+}
+
+static bool system_apply_config(void);
 static bool system_reload(void)
 {
     anim_job_abort(false);
@@ -6816,13 +6834,15 @@ static bool system_reload(void)
     sys_config_free_timelines(&s_cfg);
     ui_delete_dynamic();
 
-    if (!sys_config_load()) {
+    system_read_config();
+    return system_apply_config();
+}
+
+static bool system_apply_config(void)
+{
+    if (!s_cfg.loaded) {
         splash_close();
-        touch_set_thresholds(s_touch_defaults);
         ESP_LOGE(TAG, "config not loaded; showing background only");
-        memset(&s_cfg, 0, sizeof(s_cfg));
-        s_cfg.loaded = false;
-        network_default_mirror(0);
         if (s_lv_disp != NULL) {
             ui_set_screen_style();
             lv_obj_invalidate(lv_scr_act());
@@ -6831,8 +6851,6 @@ static bool system_reload(void)
         print_config_list();
         return false;
     }
-
-    network_default_mirror((s_cfg.mirror_x ? 1 : 0) | (s_cfg.mirror_y ? 2 : 0));
 
     memset(s_btn_state, 0, sizeof(s_btn_state));
     ui_build_from_config();
@@ -7681,7 +7699,7 @@ static void render_task(void *arg)
     splash_show();
     bool casting=false;
     boot_reader_start();
-    system_reload();
+    system_apply_config();
 
     while (true) {
         onboarding_screen();
@@ -9107,6 +9125,7 @@ static void input_task(void *arg)
 void app_main(void)
 {
     s_app_start_us = esp_timer_get_time();
+    esp_err_t bl_status = backlight_init_off();
     setvbuf(stdout, NULL, _IONBF, 0);
     img_crc32_init();
 
@@ -9132,7 +9151,10 @@ void app_main(void)
     network_printf("       cfg:begin/data/end | cfg:web/webread/image | cfg:pluginread/plugins (TF text)\n");
     network_printf("==================================================\n\n");
 
-    if (display_init() == ESP_OK) {
+    // Read TF defaults and saved overrides before LVGL can submit the splash.
+    system_read_config();
+    network_load_settings();
+    if (bl_status == ESP_OK && display_init() == ESP_OK) {
         ui_init();
         xTaskCreatePinnedToCore(render_task, "sys_render", 8192, NULL, 3, NULL,
                                 CONFIG_FREERTOS_NUMBER_OF_CORES - 1);
@@ -9144,12 +9166,6 @@ void app_main(void)
         }
     } else {
         ESP_LOGE(TAG, "display init FAILED");
-    }
-
-    if (sd_mount()) {
-        ESP_LOGI(TAG, "Resource storage ready");
-    } else {
-        ESP_LOGW(TAG, "Resource storage unavailable (render task will retry)");
     }
 
     network_start();

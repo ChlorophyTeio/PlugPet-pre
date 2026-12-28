@@ -20,17 +20,27 @@ enum { LCD_H_RES=240, LCD_DMA_ROWS=16, LCD_X_GAP=0, LCD_Y_GAP=0,
 #define ESP_LOGE(...)
 #define esp_timer_get_time() 0
 #define network_rotation() 0
-#define network_mirror() 0
+static int mirror=2, lights;
+static int network_mirror(void) { return mirror; }
+#define LCD_PIN_BL 3
 #define xSemaphoreTake(a,b) complete()
 static uint16_t pixels[57600], a[3840], b[3840], *s_lcd_dma=a,*s_lcd_alt;
 static unsigned lcd_pending,lcd_errors,lcd_windows,lcd_pixels,lcd_last_us,lcd_frames;
 static bool lcd_streaming,timeout;
 static int pos,depth,peak,commands,fail_at=-1;
+static int gpio_set_level(int pin,int level) {
+    assert(pin==LCD_PIN_BL && level==1 && !depth && !lcd_pending && pos==57600);
+    assert(++lights==1);
+    return ESP_OK;
+}
 static struct { const uint16_t *ptr; int start,len; } q[2];
 static int complete(void) {
     assert(depth>0);
     if (timeout) return 0;
-    for(int i=0;i<q[0].len;i++) assert(q[0].ptr[i]==pixels[q[0].start+i]);
+    for(int i=0;i<q[0].len;i++) {
+        int p=q[0].start+i;
+        assert(q[0].ptr[i]==pixels[mirror ? (239-p/240)*240+p%240 : p]);
+    }
     q[0]=q[1];
     depth--;
     return 1;
@@ -84,6 +94,13 @@ int main(void) {
         }
     }
     for(int i=0;i<57600;i++) pixels[i]=i;
+    lv_area_t partial={0,0,7,7};
+    fail_at=3840;
+    assert(!lcd_present(pixels,&partial) && !lights);
+    pos=0;
+    fail_at=-1;
+    assert(lcd_present(pixels,&partial) && lights==1 && displayed_mirror==2);
+    mirror=0;
     for(int fast=0;fast<2;fast++) for(int dual=0;dual<2;dual++) {
         lcd_streaming=fast;
         s_lcd_alt=dual?b:NULL;
@@ -102,7 +119,7 @@ int main(void) {
     assert(!lcd_present(pixels,NULL) && depth==1);
     timeout=false;
     pos=0;
-    assert(lcd_present(pixels,NULL) && !depth && lcd_errors==3 && lcd_frames==5);
+    assert(lcd_present(pixels,NULL) && !depth && lcd_errors==4 && lcd_frames==6);
     puts("DMA queue, compatibility, error and timeout recovery passed");
 }
 '''

@@ -1,5 +1,6 @@
 #pragma once
 #include <stdbool.h>
+void network_load_settings(void);
 void network_start(void);
 void network_command(const char *line);
 bool network_time_valid(void);

@@ -765,10 +765,9 @@ void network_command(const char *line) {
         network_printf("net:error,busy\n");
 }
 static bool ready;
-void network_start(void) {
+void network_load_settings(void) {
     size_t n = sizeof(cfg);
-    key_lock = xSemaphoreCreateMutex();
-    if (!key_lock || nvs_flash_init() || nvs_open("plugnet",NVS_READWRITE,&store)) goto failed;
+    if (nvs_flash_init() || nvs_open("plugnet",NVS_READWRITE,&store)) return;
     uint8_t mode;
     uint8_t level;
     if (nvs_get_u8(store,"brightness",&level)==ESP_OK && level>=30 && level<=200) brightness=level;
@@ -780,6 +779,11 @@ void network_start(void) {
     if (nvs_get_blob(store,"settings",&cfg,&n) != ESP_OK || n != sizeof(cfg))
         cfg = (settings_t){.zone=480};
     timezone_apply();
+}
+
+void network_start(void) {
+    key_lock = xSemaphoreCreateMutex();
+    if (!store || !key_lock) goto failed;
     if (esp_netif_init() || esp_event_loop_create_default()) goto failed;
     iface = esp_netif_create_default_wifi_sta();
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
