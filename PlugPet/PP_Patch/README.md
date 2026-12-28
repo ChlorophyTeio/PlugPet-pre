@@ -194,3 +194,7 @@ PP_Monitor.exe --plugin-selftest
 流程：3 个按键 → 分析出 typing → 启用 letter_rain → 冷却后无 typing 停用 →
 模拟全屏 → watching → 启用 coin_rain（生成金币）→ 销毁。
 期望 `letter>0 coin>0 kill>0` / `PASS`。
+
+## 向插件管理页提供参数
+
+内置插件在构建时用 windres 将源码目录的默认参数 JSON 作为名为 `PP_CONFIG` 的 RCDATA 资源链接到 DLL，示例见 `R_patch/Response/config.rc`。模板只放可公开的默认值，不要嵌入用户配置。自定义 DLL 也可使用同名资源，参数以顶层整数、布尔或单行字符串表示。WebUI 宿主按数据文件读取资源，不执行 DLL 代码。ABI v4 和 Monitor 的运行时配置优先级不变。

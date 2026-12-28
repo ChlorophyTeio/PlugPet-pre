@@ -115,7 +115,7 @@ const wires = computed(() =>
   props.state.links.map((l, i) => {
     const m = nodes.value.find((n) => n.left && n.plugin.name === l.monitor),
       r = nodes.value.find((n) => !n.left && n.plugin.name === l.exec);
-    const title = "断开 " + l.monitor + " → " + l.exec + " · " + l.mode;
+    const title = "编辑激活动作 · " + l.monitor + " → " + l.exec + " · " + l.mode;
     if (!m || !r || !r.modes.includes(l.mode)) return { title, i };
     const a = output(m),
       b = { x: r.x, y: r.y + 56 + 28 * r.modes.indexOf(l.mode) };
@@ -142,8 +142,9 @@ function select(name: string) {
   cancel();
   if (old !== name) source.value = name;
 }
-function unlink(i: number) {
-  props.state.links.splice(i, 1);
+const emit = defineEmits<{ edit: [index: number] }>();
+function edit(i: number) {
+  emit("edit", i);
   cancel();
 }
 function connect(exec: string, mode: string) {
@@ -152,10 +153,10 @@ function connect(exec: string, mode: string) {
   const matches = links.filter((l) => l.exec === exec && l.mode === mode);
   cancel();
   if (!monitor) {
-    if (matches.length === 1) unlink(links.indexOf(matches[0]));
+    if (matches.length === 1) edit(links.indexOf(matches[0]));
     else
       tip.value = matches.length
-        ? "点击具体连线断开连接"
+        ? "点击具体连线编辑"
         : "请先选择 M 的模式输出";
     return;
   }
@@ -247,11 +248,11 @@ function end(e: PointerEvent) {
           <g
             v-if="w.path"
             :class="{ inactive: w.inactive }"
-            @click="unlink(w.i)"
+            @click="edit(w.i)"
             tabindex="0"
             role="button"
             :aria-label="w.title"
-            @keydown.enter.prevent="unlink(w.i)"
+            @keydown.enter.prevent="edit(w.i)" @keydown.space.prevent="edit(w.i)"
           >
             <title>{{ w.title }}</title>
             <path :d="w.path" stroke="transparent" stroke-width="15" />
@@ -359,7 +360,7 @@ function end(e: PointerEvent) {
   <button
     v-for="w in wires.filter((w) => !w.path)"
     :key="w.i"
-    @click="unlink(w.i)"
+    @click="edit(w.i)"
   >
     {{ w.title }}（端口缺失）
   </button>
@@ -368,7 +369,7 @@ function end(e: PointerEvent) {
       tip ||
       (source
         ? source + " → 选择右侧输入端口，点击空白取消"
-        : "从 M 模式输出拖到 R 输入，或依次点击两端 · 点击连线断开 · 拖动标题移动节点")
+        : "从 M 模式输出拖到 R 输入，或依次点击两端 · 点击连线编辑动作或断开 · 拖动标题移动节点")
     }}
   </div>
 </template>
@@ -431,7 +432,7 @@ g.inactive {
 }
 g:hover,
 g:focus {
-  color: #ef6156;
+  color: var(--accent);
 }
 article {
   overflow: visible;

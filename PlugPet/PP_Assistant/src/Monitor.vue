@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref, watch, computed } from "vue";
 import { bridge, applyMonitorLink } from "./bridge";
+import BehaviorEditor from "./BehaviorEditor.vue";
 import Graph from "./Graph.vue";
 import { ConfigDeviceError, readPlugins, writePlugins } from "./workspace";
-import { pluginNames, profile, decodeProfile, type State, type Params } from "./pluginProfile";
+import { pluginNames, profile, decodeProfile, type Action, type State, type Params } from "./pluginProfile";
 const props = defineProps<{visible:boolean; connected:boolean; link:string; transferring:boolean; ask:(line:string)=>Promise<string>}>();
 const emit = defineEmits<{transfer:[boolean]}>();
 const view = ref("响应连线");
@@ -19,6 +20,31 @@ const params = ref<Params>(),
 const changed = computed(
   () => params.value && JSON.stringify(params.value) !== original.value,
 );
+const selected = ref(-1);
+const wire = computed(()=>state.value?.links[selected.value]);
+function editWire(index:number) {
+  if (!state.value?.behaviors) {
+    status.value="请退出旧版托盘和服务，再启动配套的 PlugPet.exe。";
+    return;
+  }
+  selected.value=index;
+}
+function removeWire() {
+  if (!wire.value || !confirm("断开这条连线？识别插件的共用动作会保留。")) return;
+  state.value!.links.splice(selected.value,1);
+  selected.value=-1;
+}
+function applyActions(actions:Action[], openParams:boolean) {
+  if (!wire.value || !state.value?.behaviors) return;
+  const {monitor,exec}=wire.value;
+  if (actions.length || state.value.behaviors[monitor]) state.value.behaviors[monitor]=actions;
+  selected.value=-1;
+  status.value="已应用进入动作，请保存全部修改。";
+  if (openParams) {
+    view.value="插件参数";
+    if (params.value?.name!==exec) void settings(exec);
+  }
+}
 const titles: Record<string, string> = {
   typing_min_keys: "最少按键数",
   typing_window_ms: "统计窗口 (ms)",
@@ -72,7 +98,7 @@ async function syncPlugins(upload: boolean) {
     if (upload) {
       if (old !== null && !old.startsWith("PPPLUGIN1\n")) throw Error("卡上 plugins.txt 已被其他文件占用");
       decodeProfile(current,local,files,keys);
-      if (!confirm("将本机已保存的插件开关、连线、常驻设置和支持的参数写入设备 TF 卡 plugins.txt？\n" +
+      if (!confirm("将本机已保存的插件开关、连线、进入动作、常驻设置和支持的参数写入设备 TF 卡 plugins.txt？\n" +
           (old === null ? "首次写入。" : "将替换卡上现有的插件配置。") + "不上传 DLL。")) {
         status.value="已取消上传。"; return;
       }
@@ -82,7 +108,7 @@ async function syncPlugins(upload: boolean) {
     }
     if (old === null) throw Error("卡上没有插件配置，请先上传");
     const {next,changes} = decodeProfile(old,local,files,keys);
-    const details = changes.map(p=>p.name + " · " + JSON.stringify(p.values)).join("\n");
+    const details = (JSON.stringify(next.behaviors)!==JSON.stringify(local.behaviors) ? "进入动作："+JSON.stringify(next.behaviors)+"\n" : "") + changes.map(p=>p.name + " · " + JSON.stringify(p.values)).join("\n");
     if (!confirm("从可信设备恢复到本机？将覆盖插件开关、冷却时间、常驻和 " + next.links.length +
         " 条连线，运行中的 Monitor 会重载。\n参数变更（请核对响应指令）\n" + (details || "无"))) {
       status.value="已取消恢复。"; return;
@@ -123,7 +149,8 @@ function openTab(label: string) {
 }
 async function settings(name: string, save = false) {
   if (!save && changed.value && !confirm("放弃当前参数修改？")) return;
-  if (save && !confirm("备份并更新 " + name + " 的独立配置？")) return;
+  if (!save) params.value=undefined;
+  if (save && !confirm("更新 " + name + " 的独立配置？")) return;
   busy.value = true;
   try {
     const result = await bridge<Params>(
@@ -134,7 +161,7 @@ async function settings(name: string, save = false) {
     original.value = JSON.stringify(result);
     status.value = save
       ? "参数已保存，Monitor 将自动重载。"
-      : "参数单独保存，不改变插件连线。";
+      : "独立保存参数，或点击「保存全部修改」同时保存连线与动作。";
   } catch (e) {
     status.value = String(e);
   } finally {
@@ -186,6 +213,7 @@ async function run(op: string) {
     return;
   busy.value = true;
   try {
+    const currentName = params.value?.name;
     const next = await bridge<State>(op);
     state.value = next;
     params.value = undefined;
@@ -194,6 +222,11 @@ async function run(op: string) {
       op === "reload"
           ? "已请求重新加载。"
           : "M 识别行为，R 执行响应。常驻插件无需连线。";
+    if (view.value==="插件参数") {
+      const plugins=[...next.monitors,...next.executors];
+      const current=plugins.find(p=>p.name===currentName) ?? plugins[0];
+      if (current) await settings(current.name);
+    }
   } catch (e) {
     status.value = String(e);
   } finally {
@@ -272,7 +305,10 @@ watch(()=>props.visible,visible=>{
         ><input type="checkbox" v-model="state.showTray" />显示托盘图标
         <small>保存后重启 Monitor 生效</small></label
       >
-      <div v-show="view==='响应连线'"><Graph :key="snapshot" :state="state" :busy="busy" /></div>
+      <div v-show="view==='响应连线'"><Graph :key="snapshot" :state="state" :busy="busy" @edit="editWire" /></div>
+      <BehaviorEditor v-if="wire" :link="wire" :actions="state.behaviors?.[wire.monitor] ?? []"
+        :shared="state.links.filter(l=>l.monitor===wire?.monitor).length"
+        @close="selected=-1" @remove="removeWire" @apply="applyActions" />
       <div v-show="view==='插件参数'" class="parameterPane">
         <p v-if="!params">选择一个识别或响应插件，编辑它的运行参数。</p>
         <div class="tools" style="flex-wrap: wrap">
@@ -287,7 +323,12 @@ watch(()=>props.visible,visible=>{
           </button>
         </div>
         <section v-if="params">
+          <strong>{{ params.dll || params.name }}</strong>
+          <p>{{ params.source }} {{ params.template ? ' · 已读取 DLL 参数模板' : '' }}</p>
+          <p v-if="!Object.keys(params.values).length">没有可编辑参数。请检查 DLL 是否提供 PP_CONFIG 或同目录的 {{ params.name }}_config.json。</p>
+          <p v-if="params.name==='response'">进入指令必填。延迟指令从进入成功后开始计时，退出指令在插件停用时发送。</p>
           <label
+            :key="params.name + k"
             class="param"
             v-for="(v, k) in params.values"
             :title="String(k)"

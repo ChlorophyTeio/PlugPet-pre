@@ -1,7 +1,25 @@
 // Only settings exposed by the plugin editor travel to the card. Never send
 // host paths, revisions, transport credentials or opaque plugin settings.
 type Plugin = { name: string; enabled: boolean; cooldown_ms?: number | null };
+export type Action =
+  | { type: "serial"; cmd: string }
+  | { type: "delay"; ms: number }
+  | { type: "wait_serial"; match: string; timeout_ms: number }
+  | { type: "log"; text: string };
+export function validAction(a: Action) {
+  const time = (n:number) => Number.isInteger(n) && n >= 0 && n <= 600000;
+  const text = (v:string, limit=255) => typeof v==="string" && !!v.trim() &&
+    !/[\r\n\0]/.test(v) && new TextEncoder().encode(v).length<=limit;
+  switch(a?.type) {
+    case "serial": return text(a.cmd);
+    case "delay": return time(a.ms);
+    case "wait_serial": return text(a.match,127) && time(a.timeout_ms);
+    case "log": return text(a.text);
+    default: return false;
+  }
+}
 export type State = {
+  behaviors?: Record<string,Action[]>;
   running: boolean;
   showTray?: boolean;
   monitors: Plugin[];
@@ -12,6 +30,9 @@ export type State = {
   revision: string;
 };
 export type Params = {
+  dll?: string;
+  source?: string;
+  template?: boolean;
   name: string;
   revision: string;
   values: Record<string, number | boolean | string>;
@@ -28,6 +49,7 @@ export function profile(state: State, params: Params[], keys: string[]) {
     name, values: Object.fromEntries(Object.entries(values).filter(([key]) => keys.includes(key))),
   })).filter(p => Object.keys(p.values).length);
   return prefix + JSON.stringify({
+    behaviors: state.behaviors && Object.fromEntries(monitors.map(({name})=>[name,state.behaviors?.[name] ?? []])),
     plugins: groups.map(({name,enabled,cooldown_ms}) => ({name,enabled,cooldown_ms})),
     links: links.map(({monitor,mode,exec})=>({monitor,mode,exec})), always, parameters,
   });
@@ -58,6 +80,18 @@ export function decodeProfile(text: string, local: State, files: Params[], keys:
   });
   check(data.always.every((name:string)=>executors.includes(name)));
   next.always = data.always;
+  if (data.behaviors !== undefined) {
+    check(next.behaviors && data.behaviors && typeof data.behaviors==="object" && !Array.isArray(data.behaviors));
+    for (const [name,list] of Object.entries(data.behaviors)) {
+      check(next.monitors.some(m=>m.name===name) && Array.isArray(list) && list.length<=16);
+      for (const action of list) {
+        check(validAction(action) && !/net:(join|pair),/i.test(JSON.stringify(action)));
+        const fields = {serial:["cmd"],delay:["ms"],wait_serial:["match","timeout_ms"],log:["text"]}[action.type as Action["type"]];
+        check(Object.keys(action).every(k=>k==="type" || fields.includes(k)));
+      }
+      next.behaviors[name]=list;
+    }
+  }
   const changes: Params[] = [];
   const seen = new Set<string>();
   for (const {name,values} of data.parameters) {

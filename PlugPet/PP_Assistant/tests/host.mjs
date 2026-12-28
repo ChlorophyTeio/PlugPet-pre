@@ -38,6 +38,16 @@ test(
         new URL("../../../release/" + file, import.meta.url),
         join(root, file),
       );
+    const builtins = {
+      activity:"M_patch/activity/m_activity", watching:"M_patch/watching/m_watching",
+      response:"R_patch/response/response", coin_rain:"R_patch/coin_rain/coin_rain",
+      letter_rain:"R_patch/letter_rain/letter_rain"
+    };
+    for (const dll of Object.values(builtins)) {
+      const path="PP_Monitor/"+dll+".dll";
+      mkdirSync(join(root,path,".."),{recursive:true});
+      copyFileSync(new URL("../../../release/"+path,import.meta.url),join(root,path));
+    }
     const cfg = join(root, "PP_Monitor", "config.json");
     const before = readFileSync(cfg, "utf8");
     const proc = spawn(join(root, "PlugPet.exe"), ["--web"], {
@@ -83,7 +93,7 @@ test(
       const bin = await bundle();
       assert.equal(bin.status,200);
       assert.deepEqual(Buffer.from(await bin.arrayBuffer()),readFileSync(join(root,"PP_Firmware/firmware.bin")));
-      assert.equal(JSON.parse(readFileSync(join(root,"manifest.json"),"utf8")).hostApi,4);
+      assert.equal(JSON.parse(readFileSync(join(root,"manifest.json"),"utf8")).hostApi,5);
       mkdirSync(join(root,"sdcard/anim/a"),{recursive:true});
       writeFileSync(join(root,"sdcard/config.txt"),"# test");
       writeFileSync(join(root,"sdcard/anim/a/1.espimg"),"123456789");
@@ -117,6 +127,28 @@ test(
       const params = await (
         await post({ op: "parameters", name: "activity" })
       ).json();
+      for(const name of Object.keys(builtins)) {
+        const p=await (await post({op:"parameters",name})).json();
+        assert.equal(p.template,true,JSON.stringify(p));
+        assert.ok(Object.keys(p.values).length>0);
+        if(name==="response") {
+          assert.equal((await post({...p,op:"update",values:{enter:""}})).status,400);
+          p.values.enter="sa:3";
+          assert.equal((await post({...p,op:"update"})).status,200);
+          const read=await (await post({op:"parameters",name})).json();
+          assert.equal(read.values.enter,"sa:3");
+          assert.match(read.source,/response_config.json/);
+        }
+      }
+      const originalConfig=JSON.parse(before);
+      originalConfig.monitors.find(m=>m.name==="watching").config={prob_browser:71, flag:true};
+      writeFileSync(cfg,JSON.stringify(originalConfig));
+      const inline=await (await post({op:"parameters",name:"watching"})).json();
+      assert.equal(inline.values.flag,true);
+      assert.equal(inline.values.prob_browser,71);
+      assert.equal(inline.values.prob_player,95);
+      writeFileSync(cfg,before);
+      assert.equal((await post({...inline,op:"update"})).status,400);
       params.values.typing_prob = 73;
       const change = { ...params, op: "update" };
       assert.equal((await post(change)).status, 200);
@@ -139,15 +171,21 @@ test(
       state.showTray = !state.showTray;
       state.monitors[0].enabled = !state.monitors[0].enabled;
       state.executors[0].dll = "untrusted";
+      const steps=[{type:"serial",cmd:"sa:3"},{type:"delay",ms:50},
+        {type:"wait_serial",match:"bk:esp",timeout_ms:2000},{type:"log",text:"完成"}];
+      for(const bad of [Array(17).fill(steps[0]),[{type:"delay",ms:-1}],[{type:"serial",cmd:"a\nb"}]])
+        assert.equal((await post({...state,op:"save",behaviors:{activity:bad}})).status,400);
+      state.behaviors.activity=steps;
       const edit = { ...state, op: "save" };
       const saved = await post(edit);
       assert.equal(saved.status, 200, await saved.text());
       assert.equal(readFileSync(cfg + ".webui.bak", "utf8"), before);
       const next = JSON.parse(readFileSync(cfg, "utf8"));
+      assert.deepEqual(next.behaviors.activity,steps);
       assert.equal(next.hidden_start, !state.showTray);
       assert.equal(next.monitors[0].enabled, state.monitors[0].enabled);
       assert.deepEqual(next.executors, JSON.parse(before).executors);
-      assert.deepEqual(next.behaviors, JSON.parse(before).behaviors);
+      assert.deepEqual(next.behaviors, {...JSON.parse(before).behaviors,activity:steps});
       assert.equal((await post(edit)).status, 400);
       const latest = await (await post({ op: "monitor" })).json();
       assert.equal(

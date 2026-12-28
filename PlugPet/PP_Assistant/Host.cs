@@ -56,6 +56,23 @@ class Host {
             .Where(s=>s!="always").Distinct().ToArray();
     }
     static void Require(bool ok,string msg) { if(!ok) throw new InvalidDataException(msg); }
+    static Map Behaviors(Map cfg) {
+        var source=cfg.ContainsKey("behaviors")?(Map)cfg["behaviors"]:new Map();
+        return Items(cfg,"monitors").Where(m=>source.ContainsKey(Name(m)))
+            .ToDictionary(Name,m=>source[Name(m)]);
+    }
+    static void CheckAction(Map a) {
+        string type=(string)a["type"];
+        Require(new[]{"serial","delay","wait_serial","log"}.Contains(type),"无效的进入动作");
+        if(type=="delay" || type=="wait_serial") {
+            int ms=(int)a[type=="delay"?"ms":"timeout_ms"];
+            Require(ms>=0 && ms<=600000,"时间范围 0–600000 ms");
+        }
+        if(type=="delay") return;
+        string text=(string)a[type=="serial"?"cmd":type=="log"?"text":"match"];
+        Require(!String.IsNullOrWhiteSpace(text) && text.IndexOfAny(new[]{'\r','\n','\0'})<0 &&
+            utf.GetByteCount(text)<(type=="wait_serial"?128:256),"指令或文本为空、过长或包含换行");
+    }
     static void Save(Map cfg,Map body,string revision) {
         Require((string)body["revision"]==revision,"配置已变更，请刷新后再编辑");
         foreach(string group in new[]{"monitors","executors"}) {
@@ -86,6 +103,19 @@ class Host {
         Require(links.Length<=32 && always.Length<=8 && always.All(executors.Contains),"连线或常驻插件超限");
         bindings["always"]=always;
         cfg["links"]=links;
+        if(body.ContainsKey("behaviors")) {
+            var source=cfg.ContainsKey("behaviors")?(Map)cfg["behaviors"]:new Map();
+            foreach(var pair in (Map)body["behaviors"]) {
+                Require(monitors.Contains(pair.Key),"未知识别插件");
+                if(source.ContainsKey(pair.Key) && json.Serialize(source[pair.Key])==json.Serialize(pair.Value)) continue;
+                var actions=(object[])pair.Value;
+                Require(actions.Length<=16,"最多 16 个进入动作");
+                foreach(Map action in actions) CheckAction(action);
+                if(actions.Length==0) source.Remove(pair.Key);
+                else source[pair.Key]=actions;
+            }
+            if(source.Count>0) cfg["behaviors"]=source;
+        }
         foreach(var mode in modes) {
             if(previous.Where(l=>(string)l["mode"]==mode).SequenceEqual(links.Where(l=>(string)l["mode"]==mode))) continue;
             var targets=links.Where(l=>(string)l["mode"]==mode).Select(l=>(string)l["exec"]).Distinct().ToArray();
@@ -102,18 +132,51 @@ class Host {
             File.Replace(tmp,path,path+".webui.bak");
         } finally { if(File.Exists(tmp)) File.Delete(tmp); }
     }
+    // Map as data only. Opening the editor must never run plugin code or resolve its imports.
+    [DllImport("kernel32",CharSet=CharSet.Unicode)] static extern IntPtr LoadLibraryEx(string path,IntPtr file,uint flags);
+    [DllImport("kernel32",CharSet=CharSet.Unicode)] static extern IntPtr FindResource(IntPtr module,string name,IntPtr type);
+    [DllImport("kernel32")] static extern int SizeofResource(IntPtr module,IntPtr resource);
+    [DllImport("kernel32")] static extern IntPtr LoadResource(IntPtr module,IntPtr resource);
+    [DllImport("kernel32")] static extern IntPtr LockResource(IntPtr data);
+    [DllImport("kernel32")] static extern bool FreeLibrary(IntPtr module);
+    static Map Defaults(string path) {
+        if(!File.Exists(path)) return new Map();
+        var module=LoadLibraryEx(path,IntPtr.Zero,2); // LOAD_LIBRARY_AS_DATAFILE
+        if(module==IntPtr.Zero) return new Map();
+        try {
+            var resource=FindResource(module,"PP_CONFIG",new IntPtr(10)); // RT_RCDATA
+            if(resource==IntPtr.Zero) return new Map();
+            int size=SizeofResource(module,resource);
+            Require(size>0 && size<=65536,"插件参数模板大小异常");
+            var data=LockResource(LoadResource(module,resource));
+            Require(data!=IntPtr.Zero,"无法读取插件参数模板");
+            var bytes=new byte[size];
+            Marshal.Copy(data,bytes,0,size);
+            return (Map)json.DeserializeObject(utf.GetString(bytes).TrimStart('\uFEFF'));
+        } finally { FreeLibrary(module); }
+    }
     static object Parameters(Map body,bool write) {
         var cfg=(Map)json.DeserializeObject(File.ReadAllText(config,utf));
         var plugin=Items(cfg,"monitors").Concat(Items(cfg,"executors")).Single(m=>Name(m)==(string)body["name"]);
         string name=Name(plugin);
         Require(System.Text.RegularExpressions.Regex.IsMatch(name,@"^[a-zA-Z0-9_-]+$"),"无效插件名");
-        string folder=Path.GetDirectoryName(Path.GetFullPath(Path.Combine(dir,(string)plugin["dll"])));
-        Require(folder.Equals(dir,StringComparison.OrdinalIgnoreCase)||folder.StartsWith(dir+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase),"仅支持发布目录内插件");
-        string path=Path.Combine(folder,name+"_config.json");
-        if(!File.Exists(path))path=Path.Combine(dir,name+"_config.json");
-        Require(File.Exists(path),"该插件没有独立配置文件");
-        var raw=File.ReadAllBytes(path);
-        var values=(Map)json.DeserializeObject(utf.GetString(raw).TrimStart('\uFEFF'));
+        string dll=(string)plugin["dll"];
+        string full=Path.GetFullPath(Path.Combine(dir,dll));
+        Require(full.StartsWith(dir+Path.DirectorySeparatorChar,StringComparison.OrdinalIgnoreCase)
+            && full.EndsWith(".dll",StringComparison.OrdinalIgnoreCase),"仅支持发布目录内插件");
+        string path=Path.Combine(Path.GetDirectoryName(full),name+"_config.json");
+        string legacy=Path.Combine(dir,name+"_config.json");
+        if(!File.Exists(path) && File.Exists(legacy)) path=legacy;
+        bool exists=File.Exists(path);
+        var values=Defaults(full);
+        bool template=values.Count>0;
+        var bytes=exists?File.ReadAllBytes(path):null;
+        string fileRevision=exists?Revision(bytes):"";
+        var current=exists?(Map)json.DeserializeObject(utf.GetString(bytes).TrimStart('\uFEFF')):
+            plugin.ContainsKey("config")?plugin["config"] as Map:null;
+        if(current!=null) foreach(var entry in current) values[entry.Key]=entry.Value;
+        string source=exists?path.Substring(dir.Length+1):current!=null && current.Count>0?"config.json · 内联配置":template?"DLL 默认值":"无参数模板";
+        string revision=Revision(utf.GetBytes(dll+"\n"+source+"\n"+fileRevision+"\n"+json.Serialize(values)));
         var editable=values.Where(k=>k.Value is int || k.Value is string || k.Value is bool).ToDictionary(k=>k.Key,k=>k.Value);
         if(write) {
             var updates=(Map)body["values"];
@@ -129,10 +192,28 @@ class Host {
                 }
                 values[item.Key]=item.Value;
             }
-            ReplaceConfig(path,values,(string)body["revision"]);
+            Require((string)body["revision"]==revision,"参数已变更，请重新读取");
+            if(name=="response") {
+                Require(values.ContainsKey("enter") && !String.IsNullOrWhiteSpace(values["enter"] as string),"通用响应需要进入指令");
+                foreach(string key in new[]{"enter","after","exit"}) {
+                    if(!values.ContainsKey(key)) continue;
+                    string command=values[key] as string;
+                    Require(command!=null && utf.GetByteCount(command)<256 && !command.Any(Char.IsControl),"响应指令须为最多 255 字节的单行文本");
+                }
+            }
+            Require(utf.GetByteCount(json.Serialize(values))<768,"插件配置须小于 768 字节");
+            if(exists) ReplaceConfig(path,values,fileRevision);
+            else {
+                Require(editable.Count>0 && Directory.Exists(Path.GetDirectoryName(path)),"插件目录或参数缺失");
+                string tmp=path+"."+Guid.NewGuid()+".tmp";
+                try {
+                    File.WriteAllText(tmp,json.Serialize(values),utf);
+                    File.Move(tmp,path);
+                } finally { if(File.Exists(tmp)) File.Delete(tmp); }
+            }
             return Parameters(body,false);
         }
-        return new {name,revision=Revision(raw),values=editable};
+        return new {name,dll,source,template,revision,values=editable};
     }
     static object MonitorApi(Map body,string op) {
         using(var proc=MonitorProcess()) {
@@ -151,7 +232,7 @@ class Host {
             return MonitorApi(body,"monitor");
         }
         using(var p=MonitorProcess()) return new {
-            running=p!=null, showTray=!(cfg.ContainsKey("hidden_start") && (bool)cfg["hidden_start"]), revision=Revision(raw), modes=Modes(cfg),
+            behaviors=Behaviors(cfg), running=p!=null, showTray=!(cfg.ContainsKey("hidden_start") && (bool)cfg["hidden_start"]), revision=Revision(raw), modes=Modes(cfg),
             monitors=Items(cfg,"monitors").Select(m=>new {name=Name(m),enabled=m["enabled"],cooldown_ms=m.ContainsKey("cooldown_ms")?m["cooldown_ms"]:null}),
             executors=Items(cfg,"executors").Select(m=>new {name=Name(m),enabled=m["enabled"]}),
             links=Items(cfg,"links").Select(l=>new {monitor=l["monitor"],mode=l["mode"],exec=l["exec"]}),
@@ -331,7 +412,7 @@ class Host {
         Require(verified,"发布清单校验失败");
         var info=(Map)parser.DeserializeObject(utf.GetString(manifest));
         int hostApi=(int)info["hostApi"];
-        Require((string)info["version"]==tag.Substring(tag.Length-6) && hostApi==4,"请下载完整包升级服务");
+        Require((string)info["version"]==tag.Substring(tag.Length-6) && hostApi==5,"请下载完整包升级服务");
         byte[] html=Fetch(url+"PP_Assistant.html",8388608);
         Require(Digest(html)==(string)info["htmlSha256"] && utf.GetString(html).Contains("name=\"plugpet-version\" content=\""+info["version"]+"\""),"页面校验失败");
         return html;

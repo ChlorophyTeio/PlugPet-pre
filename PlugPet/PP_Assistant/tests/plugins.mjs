@@ -49,3 +49,12 @@ test("plugin snapshot uses a separate slot, checks base revision and verifies a 
   assert.equal(count,2);
   await assert.rejects(readPlugins(async()=>"cfg:file,1,00000000,0,41",noop),/校验/);
 });
+
+test("activation steps survive transfer and legacy profiles keep local actions",()=>{
+  const enhanced={...state,behaviors:{activity:[{type:"serial",cmd:"sa:3"},{type:"delay",ms:100}]}};
+  const wire=profile(enhanced,files,keys);
+  assert.deepEqual(decodeProfile(wire,enhanced,files,keys).next,enhanced);
+  assert.deepEqual(decodeProfile(text,enhanced,files,keys).next,enhanced);
+  for(const bad of [wire.replace("sa:3","net:join,key"),wire.replace("sa:3","字".repeat(86)),wire.replace('"ms":100','"ms":-1')])
+    assert.throws(()=>decodeProfile(bad,enhanced,files,keys));
+});

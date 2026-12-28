@@ -7,8 +7,10 @@ CFLAGS  := -O2 -Wall -Wextra -shared -static-libgcc -static-libstdc++
 
 all: $(TARGET)
 
-$(TARGET): $(SRC) ..\..\include\plugin_api.h
-	$(CC) $(CFLAGS) $(INCS) $(SRC) -o $(TARGET)
+$(TARGET): $(SRC) ..\..\include\plugin_api.h config.rc coin_rain_config.json
+	windres config.rc -O coff -o config.res
+	$(CC) $(CFLAGS) $(INCS) $(SRC) config.res -o $(TARGET)
+	@del /Q config.res
 
 clean:
 	@if exist $(TARGET) del /Q $(TARGET)
