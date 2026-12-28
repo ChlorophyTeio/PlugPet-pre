@@ -209,7 +209,7 @@ function readThresholds() {
     const config = thresholds(text.value);
     pairs.value = config.values;
     pins.value = config.gpios;
-    thresholdError.value = config.invalidPins ? "引脚配置无效，请选择可用引脚或恢复默认引脚。" : "";
+    thresholdError.value = config.invalidPins ? "引脚配置无效，请为三个按键选择不同的 GPIO。" : "";
   } catch (e) {
     thresholdError.value = String(e);
   }
@@ -664,9 +664,6 @@ watch(
           </div>
         </section>
         <div v-if="tuning">
-          <p>
-            按下阈值越低越灵敏。松开值必须低于按下值。默认按下 15%，松开 5%。
-          </p>
           <p role="status" v-if="connected && !live && noReply">
             未收到触摸数据，正在自动重试。若 Monitor
             正在运行，请暂停高频插件。也可在串口终端发送
@@ -675,12 +672,6 @@ watch(
           <p v-if="live && !live[0].perChannel">
             设备返回全局阈值。若要独立调整三路阈值，请更新固件。
           </p>
-          <div class="tools pinTools" v-if="text">
-            <span>左 / 中 / 右</span>
-            <button :disabled="pending" @click="pins = [1, 2, 7]; editThresholds()">备用 1 / 2 / 7</button>
-            <button :disabled="pending" @click="pins = defaultGpios(); editThresholds()">恢复默认引脚 4 / 5 / 6</button>
-          </div>
-          <p>换脚需 261222 或更新固件。选择已用引脚会交换两键。断电接线，写入配置后松手约 2 秒完成校准。</p>
           <p v-if="text && live && live.some((c, i) => c.gpio !== pins[i])" class="warning" role="status">
             设备采样引脚与所选不同。写入后请核对卡片顶部的实际 GPIO，若未改变请检查固件版本。
           </p>
@@ -1157,7 +1148,6 @@ watch(
   border: 1px solid var(--line);
   border-radius: 12px;
 }
-.pinTools { flex-wrap: wrap; margin: 12px 0; }
 .sensors select,
 .sensors input {
   width: 90px;
