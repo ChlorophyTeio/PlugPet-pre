@@ -23,7 +23,7 @@ const changed = computed(
 const selected = ref(-1);
 const wire = computed(()=>state.value?.links[selected.value]);
 function editWire(index:number) {
-  if (!state.value?.behaviors) {
+  if (!state.value?.behaviors || !state.value.exitBehaviors) {
     status.value="请退出旧版托盘和服务，再启动配套的 PlugPet.exe。";
     return;
   }
@@ -34,12 +34,15 @@ function removeWire() {
   state.value!.links.splice(selected.value,1);
   selected.value=-1;
 }
-function applyActions(actions:Action[], openParams:boolean) {
-  if (!wire.value || !state.value?.behaviors) return;
+const recognizer = computed(()=>state.value?.monitors.find(m=>m.name===wire.value?.monitor));
+function applyActions(actions:Action[], exits:Action[], persist:boolean, openParams:boolean) {
+  if (!wire.value || !state.value?.behaviors || !state.value.exitBehaviors) return;
   const {monitor,exec}=wire.value;
+  if (recognizer.value) recognizer.value.persist=persist;
+  if (exits.length || state.value.exitBehaviors[monitor]) state.value.exitBehaviors[monitor]=exits;
   if (actions.length || state.value.behaviors[monitor]) state.value.behaviors[monitor]=actions;
   selected.value=-1;
-  status.value="已应用进入动作，请保存全部修改。";
+  status.value="已应用进入和退出动作，请保存全部修改。";
   if (openParams) {
     view.value="插件参数";
     if (params.value?.name!==exec) void settings(exec);
@@ -98,7 +101,7 @@ async function syncPlugins(upload: boolean) {
     if (upload) {
       if (old !== null && !old.startsWith("PPPLUGIN1\n")) throw Error("卡上 plugins.txt 已被其他文件占用");
       decodeProfile(current,local,files,keys);
-      if (!confirm("将本机已保存的插件开关、连线、进入动作、常驻设置和支持的参数写入设备 TF 卡 plugins.txt？\n" +
+      if (!confirm("将本机已保存的插件开关、连线、进入和退出动作、未命中策略、常驻设置和支持的参数写入设备 TF 卡 plugins.txt？\n" +
           (old === null ? "首次写入。" : "将替换卡上现有的插件配置。") + "不上传 DLL。")) {
         status.value="已取消上传。"; return;
       }
@@ -108,8 +111,9 @@ async function syncPlugins(upload: boolean) {
     }
     if (old === null) throw Error("卡上没有插件配置，请先上传");
     const {next,changes} = decodeProfile(old,local,files,keys);
-    const details = (JSON.stringify(next.behaviors)!==JSON.stringify(local.behaviors) ? "进入动作："+JSON.stringify(next.behaviors)+"\n" : "") + changes.map(p=>p.name + " · " + JSON.stringify(p.values)).join("\n");
-    if (!confirm("从可信设备恢复到本机？将覆盖插件开关、冷却时间、常驻和 " + next.links.length +
+    const details = (JSON.stringify(next.exitBehaviors)!==JSON.stringify(local.exitBehaviors) ? "退出动作："+JSON.stringify(next.exitBehaviors)+"\n" : "") +
+      (JSON.stringify(next.behaviors)!==JSON.stringify(local.behaviors) ? "进入动作："+JSON.stringify(next.behaviors)+"\n" : "") + changes.map(p=>p.name + " · " + JSON.stringify(p.values)).join("\n");
+    if (!confirm("从可信设备恢复到本机？将覆盖插件开关、冷却时间、未命中策略、常驻和 " + next.links.length +
         " 条连线，运行中的 Monitor 会重载。\n参数变更（请核对响应指令）\n" + (details || "无"))) {
       status.value="已取消恢复。"; return;
     }
@@ -306,7 +310,7 @@ watch(()=>props.visible,visible=>{
         <small>保存后重启 Monitor 生效</small></label
       >
       <div v-show="view==='响应连线'"><Graph :key="snapshot" :state="state" :busy="busy" @edit="editWire" /></div>
-      <BehaviorEditor v-if="wire" :link="wire" :actions="state.behaviors?.[wire.monitor] ?? []"
+      <BehaviorEditor v-if="wire" :link="wire" :persist="!!recognizer?.persist" :actions="state.behaviors?.[wire.monitor] ?? []" :exits="state.exitBehaviors?.[wire.monitor] ?? []"
         :shared="state.links.filter(l=>l.monitor===wire?.monitor).length"
         @close="selected=-1" @remove="removeWire" @apply="applyActions" />
       <div v-show="view==='插件参数'" class="parameterPane">

@@ -139,8 +139,11 @@ LinkEntry s_links[kMaxLinks];
 int s_link_count = 0;
 bool s_use_links = false;
 
-MonitorBehavior s_behaviors[kMaxPlugins];
-int s_behavior_count = 0;
+struct BehaviorTable {
+    MonitorBehavior entries[kMaxPlugins];
+    int count;
+};
+BehaviorTable s_enter{}, s_exit{};
 
 int s_analysis_interval_ms = 5000;
 int s_min_probability = 50;
@@ -151,11 +154,11 @@ uint64_t s_cooldown_until = 0;
 uint64_t s_next_analysis = 0;
 
 bool s_behavior_active = false;
-int s_behavior_idx = -1;
+const MonitorBehavior *s_sequence = nullptr;
+const MonitorBehavior *s_pending_enter = nullptr;
 int s_behavior_action = 0;
 int s_behavior_wait = 0; /* 0 none / 1 delay / 2 wait_serial */
 uint64_t s_behavior_due = 0;
-int s_behavior_timeout = 0;
 char s_behavior_match[128] = "";
 char s_behavior_target_mode[kModeLen] = "";
 int s_behavior_target_monitor = -1;
@@ -1022,17 +1025,17 @@ bool parse_behavior_action(const char *obj, BehaviorAction *a)
     return false;
 }
 
-bool parse_behaviors(const char *top)
+bool parse_behaviors(const char *top, const char *key, BehaviorTable &table)
 {
-    s_behavior_count = 0;
+    table.count = 0;
     const char *vs = nullptr;
     const char *ve = nullptr;
-    if (!object_field(top, "behaviors", &vs, &ve)) {
+    if (!object_field(top, key, &vs, &ve)) {
         return false;
     }
     const char *p = skip_ws(vs);
     if (*p != '{') {
-        log_msg("[config] \"behaviors\" must be an object");
+        log_msg("[config] %s must be an object", key);
         return false;
     }
     p = skip_ws(p + 1);
@@ -1046,8 +1049,8 @@ bool parse_behaviors(const char *top)
             break;
         }
         p = skip_ws(p + 1);
-        if (*p == '[' && s_behavior_count < kMaxPlugins) {
-            MonitorBehavior &b = s_behaviors[s_behavior_count];
+        if (*p == '[' && table.count < kMaxPlugins) {
+            MonitorBehavior &b = table.entries[table.count];
             memset(&b, 0, sizeof(b));
             snprintf(b.monitor, sizeof(b.monitor), "%s", monitor);
             const char *a = skip_ws(p + 1);
@@ -1068,7 +1071,7 @@ bool parse_behaviors(const char *top)
                 }
             }
             if (b.count > 0) {
-                s_behavior_count++;
+                table.count++;
             }
         }
         p = skip_ws(skip_json_value(p));
@@ -1078,7 +1081,7 @@ bool parse_behaviors(const char *top)
             break;
         }
     }
-    log_msg("[config] behaviors=%d", s_behavior_count);
+    log_msg("[config] %s=%d", key, table.count);
     return true;
 }
 
@@ -1108,7 +1111,7 @@ bool parse_config_text(const std::string &text, PluginEntry *entries, int *count
     s_binding_count = 0;
     s_link_count = 0;
     s_use_links = false;
-    s_behavior_count = 0;
+    s_enter.count = s_exit.count = 0;
 
     const char *p = text.c_str();
     if (static_cast<unsigned char>(p[0]) == 0xEF &&
@@ -1137,7 +1140,8 @@ bool parse_config_text(const std::string &text, PluginEntry *entries, int *count
     }
     parse_bindings(p);
     parse_links(p);
-    parse_behaviors(p);
+    parse_behaviors(p, "behaviors", s_enter);
+    parse_behaviors(p, "exitBehaviors", s_exit);
     return true;
 }
 
@@ -1225,21 +1229,21 @@ void apply_selected_mode_locked()
     }
 }
 
-MonitorBehavior *find_behavior(const char *monitor)
+const MonitorBehavior *find_behavior(const BehaviorTable &table, const char *monitor)
 {
-    for (int i = 0; i < s_behavior_count; i++) {
-        if (ieq(s_behaviors[i].monitor, monitor)) {
-            return &s_behaviors[i];
+    for (int i = 0; i < table.count; i++) {
+        if (ieq(table.entries[i].monitor, monitor)) {
+            return &table.entries[i];
         }
     }
     return nullptr;
 }
 
-void disable_all_r_locked()
+void disable_transient_r_locked()
 {
     for (int i = 0; i < s_loaded_count; i++) {
         LoadedPlugin &lp = s_loaded[i];
-        if (lp.category != CAT_R || !lp.enabled) {
+        if (lp.category != CAT_R || !lp.enabled || binding_contains("always", lp.name)) {
             continue;
         }
         if (lp.api != nullptr && lp.api->disable != nullptr) {
@@ -1250,30 +1254,42 @@ void disable_all_r_locked()
     }
 }
 
-void start_behavior_locked(int monitor_idx, const char *mode,
-                           MonitorBehavior *b)
+// Stop the previous R first. The worker then drains exit and entry in order,
+// without allocating a combined action buffer or blocking the keyboard hook.
+void transition_locked(int target, const char *mode)
 {
+    bool changed = target != s_active_monitor || !ieq(mode, s_active_mode);
+    const auto *leave = changed && s_active_monitor >= 0
+        ? find_behavior(s_exit, s_loaded[s_active_monitor].name) : nullptr;
+    const auto *enter = changed && target >= 0
+        ? find_behavior(s_enter, s_loaded[target].name) : nullptr;
+    if (!leave && !enter) {
+        snprintf(s_active_mode, sizeof(s_active_mode), "%s", mode);
+        s_active_monitor = target;
+        apply_selected_mode_locked();
+        return;
+    }
     s_behavior_active = true;
-    s_behavior_idx = static_cast<int>(b - s_behaviors);
+    s_sequence = leave ? leave : enter;
+    s_pending_enter = leave ? enter : nullptr;
     s_behavior_action = 0;
     s_behavior_wait = 0;
     s_behavior_due = 0;
     s_behavior_match[0] = '\0';
-    s_behavior_timeout = 0;
     snprintf(s_behavior_target_mode, sizeof(s_behavior_target_mode), "%s",
              mode);
-    s_behavior_target_monitor = monitor_idx;
+    s_behavior_target_monitor = target;
     s_active_mode[0] = '\0';
     s_active_monitor = -1;
-    disable_all_r_locked();
-    log_msg("[behavior] M:%s mode=%s start (%d actions)", b->monitor, mode,
-            b->count);
+    disable_transient_r_locked();
+    log_msg("[behavior] exit=%d enter=%d target=%s", leave ? leave->count : 0,
+            enter ? enter->count : 0, mode);
 }
 
 void finish_behavior_locked()
 {
     s_behavior_active = false;
-    s_behavior_idx = -1;
+    s_sequence = s_pending_enter = nullptr;
     s_behavior_wait = 0;
     snprintf(s_active_mode, sizeof(s_active_mode), "%s",
              s_behavior_target_mode);
@@ -1284,11 +1300,7 @@ void finish_behavior_locked()
 
 void run_behaviors(uint64_t now)
 {
-    if (!s_behavior_active || s_behavior_idx < 0 ||
-        s_behavior_idx >= s_behavior_count) {
-        return;
-    }
-    MonitorBehavior &b = s_behaviors[s_behavior_idx];
+    if (!s_behavior_active || !s_sequence) return;
     for (;;) {
         if (s_behavior_wait == 1) {
             if (now < s_behavior_due) {
@@ -1301,7 +1313,7 @@ void run_behaviors(uint64_t now)
         if (s_behavior_wait == 2) {
             char line[256];
             bool matched = false;
-            while (esp32_serial_read_line(line, sizeof(line), 0)) {
+            while (!s_test_mode && esp32_serial_read_line(line, sizeof(line), 0)) {
                 log_msg("[esp] %s", line);
                 if (s_behavior_match[0] &&
                     strstr(line, s_behavior_match) != nullptr) {
@@ -1323,15 +1335,21 @@ void run_behaviors(uint64_t now)
             }
             return;
         }
-        if (s_behavior_action >= b.count) {
+        if (s_behavior_action >= s_sequence->count) {
+            if (s_pending_enter) {
+                s_sequence = s_pending_enter;
+                s_pending_enter = nullptr;
+                s_behavior_action = 0;
+                continue;
+            }
             EnterCriticalSection(&s_plugin_lock);
             finish_behavior_locked();
             LeaveCriticalSection(&s_plugin_lock);
             return;
         }
-        BehaviorAction &a = b.actions[s_behavior_action];
+        const BehaviorAction &a = s_sequence->actions[s_behavior_action];
         if (a.type == ACT_SERIAL) {
-            if (esp32_serial_send_line(a.text)) {
+            if (host_send_line(nullptr, a.text)) {
                 log_msg("[behavior] serial: %s", a.text);
             } else {
                 log_msg("[behavior] serial send failed: %s", a.text);
@@ -1347,7 +1365,6 @@ void run_behaviors(uint64_t now)
         } else if (a.type == ACT_WAIT_SERIAL) {
             s_behavior_wait = 2;
             s_behavior_due = now + static_cast<uint64_t>(a.value);
-            s_behavior_timeout = a.value;
             snprintf(s_behavior_match, sizeof(s_behavior_match), "%s",
                      a.text);
             log_msg("[behavior] wait serial %s (timeout %d ms)", a.text,
@@ -1422,9 +1439,9 @@ void unload_plugins_locked()
     s_binding_count = 0;
     s_link_count = 0;
     s_use_links = false;
-    s_behavior_count = 0;
+    s_enter.count = s_exit.count = 0;
     s_behavior_active = false;
-    s_behavior_idx = -1;
+    s_sequence = s_pending_enter = nullptr;
     s_behavior_action = 0;
     s_behavior_wait = 0;
     s_behavior_match[0] = '\0';
@@ -1680,9 +1697,7 @@ void run_analysis_cycle(uint64_t now)
     if (n == 0) {
         EnterCriticalSection(&s_plugin_lock);
         if (s_active_mode[0] != '\0') {
-            s_active_mode[0] = '\0';
-            s_active_monitor = -1;
-            apply_selected_mode_locked();
+            transition_locked(-1, "");
         }
         s_cooldown_until = 0;
         s_next_analysis = now + static_cast<uint64_t>(s_analysis_interval_ms);
@@ -1748,30 +1763,12 @@ void run_analysis_cycle(uint64_t now)
                        best_idx != s_active_monitor;
         uint64_t cooldown =
             static_cast<uint64_t>(s_loaded[best_idx].cooldown_ms);
-        bool linked = !s_use_links ||
-                      link_has_monitor_mode(s_loaded[best_idx].name, best_mode);
-        MonitorBehavior *bh = find_behavior(s_loaded[best_idx].name);
-        /* 箭头指令在模式激活时执行；persist 只影响分析失败后是否沿用 R。 */
-        if (changed && linked && bh != nullptr && bh->count > 0) {
-            log_msg("[analysis] winner M:%s mode=%s prob=%d -> behavior "
-                    "(%d actions) cooldown=%llums",
-                    s_loaded[best_idx].name, best_mode, best_prob, bh->count,
-                    static_cast<unsigned long long>(cooldown));
-            start_behavior_locked(best_idx, best_mode, bh);
-            s_cooldown_until = now + cooldown;
-            s_next_analysis = s_cooldown_until;
-        } else {
-            snprintf(s_active_mode, sizeof(s_active_mode), "%s", best_mode);
-            s_active_monitor = best_idx;
-            apply_selected_mode_locked();
-            s_cooldown_until = now + cooldown;
-            s_next_analysis = s_cooldown_until;
-            log_msg("[analysis] winner M:%s mode=%s prob=%d%s%s cooldown=%llums",
-                    s_loaded[best_idx].name, best_mode, best_prob,
-                    changed ? " -> switch" : " -> keep",
-                    linked ? "" : " (no M->R link)",
-                    static_cast<unsigned long long>(cooldown));
-        }
+        transition_locked(best_idx, best_mode);
+        s_cooldown_until = now + cooldown;
+        s_next_analysis = s_cooldown_until;
+        log_msg("[analysis] winner M:%s mode=%s prob=%d %s cooldown=%llums",
+                s_loaded[best_idx].name, best_mode, best_prob, changed ? "switch" : "keep",
+                static_cast<unsigned long long>(cooldown));
     } else {
         bool persist_keep = s_active_monitor >= 0 &&
                             s_active_monitor < s_loaded_count &&
@@ -1788,12 +1785,7 @@ void run_analysis_cycle(uint64_t now)
                     s_min_probability, best_prob,
                     s_loaded[s_active_monitor].name, s_active_mode);
         } else {
-            bool had = s_active_mode[0] != '\0';
-            s_active_mode[0] = '\0';
-            s_active_monitor = -1;
-            if (had) {
-                apply_selected_mode_locked();
-            }
+            if (s_active_monitor >= 0) transition_locked(-1, "");
             s_cooldown_until = 0;
             s_next_analysis =
                 now + static_cast<uint64_t>(s_analysis_interval_ms);
@@ -2190,6 +2182,7 @@ bool plugin_host_selftest(const char *config_path_utf8)
         s_test_now = s_cooldown_until;
     }
     run_analysis_cycle(s_test_now);
+    selftest_drain_behaviors();
 
     /* 3) 全屏观影 -> watching 概率 -> 切换到 coin_rain */
     s_test_now += static_cast<uint64_t>(s_analysis_interval_ms);
@@ -2202,6 +2195,16 @@ bool plugin_host_selftest(const char *config_path_utf8)
     tick_plugins(s_test_now);
     s_test_now += 6000;
     tick_plugins(s_test_now);
+
+    // Repeated winner must not replay actions. Then release fullscreen
+    // and let persist decide whether we return to idle.
+    for (int pass = 0; pass < 2; ++pass) {
+        s_test_fullscreen = pass == 0;
+        s_test_now += static_cast<uint64_t>(s_analysis_interval_ms);
+        if (s_test_now < s_cooldown_until) s_test_now = s_cooldown_until;
+        run_analysis_cycle(s_test_now);
+        selftest_drain_behaviors();
+    }
 
     int label_cmds = 0;
     int coin_cmds = 0;

@@ -93,7 +93,7 @@ test(
       const bin = await bundle();
       assert.equal(bin.status,200);
       assert.deepEqual(Buffer.from(await bin.arrayBuffer()),readFileSync(join(root,"PP_Firmware/firmware.bin")));
-      assert.equal(JSON.parse(readFileSync(join(root,"manifest.json"),"utf8")).hostApi,5);
+      assert.equal(JSON.parse(readFileSync(join(root,"manifest.json"),"utf8")).hostApi,6);
       mkdirSync(join(root,"sdcard/anim/a"),{recursive:true});
       writeFileSync(join(root,"sdcard/config.txt"),"# test");
       writeFileSync(join(root,"sdcard/anim/a/1.espimg"),"123456789");
@@ -175,12 +175,17 @@ test(
         {type:"wait_serial",match:"bk:esp",timeout_ms:2000},{type:"log",text:"完成"}];
       for(const bad of [Array(17).fill(steps[0]),[{type:"delay",ms:-1}],[{type:"serial",cmd:"a\nb"}]])
         assert.equal((await post({...state,op:"save",behaviors:{activity:bad}})).status,400);
+      assert.equal((await post({...state,op:"save",exitBehaviors:{activity:[{type:"serial",cmd:""}]}})).status,400);
+      state.monitors[0].persist=!state.monitors[0].persist;
+      state.exitBehaviors.activity=steps.slice().reverse();
       state.behaviors.activity=steps;
       const edit = { ...state, op: "save" };
       const saved = await post(edit);
       assert.equal(saved.status, 200, await saved.text());
       assert.equal(readFileSync(cfg + ".webui.bak", "utf8"), before);
       const next = JSON.parse(readFileSync(cfg, "utf8"));
+      assert.equal(next.monitors[0].persist,state.monitors[0].persist);
+      assert.deepEqual(next.exitBehaviors.activity,state.exitBehaviors.activity);
       assert.deepEqual(next.behaviors.activity,steps);
       assert.equal(next.hidden_start, !state.showTray);
       assert.equal(next.monitors[0].enabled, state.monitors[0].enabled);
@@ -203,6 +208,12 @@ test(
         200,
       );
       assert.deepEqual(JSON.parse(readFileSync(cfg, "utf8")).links, []);
+      const disconnected=await (await post({op:"monitor"})).json();
+      assert.deepEqual(disconnected.exitBehaviors.activity,state.exitBehaviors.activity);
+      disconnected.exitBehaviors.activity=[];
+      const cleared=await (await post({...disconnected,op:"save"})).json();
+      assert.equal(cleared.exitBehaviors.activity,undefined);
+      assert.deepEqual(cleared.behaviors.activity,steps);
       const duplicate = spawnSync(join(root, "PlugPet.exe"), ["--web"], {
         windowsHide: true, timeout: 4000, encoding: "utf8",
         env: { ...process.env, WEBUI_NO_BROWSER: "1", WEBUI_PORT: port },

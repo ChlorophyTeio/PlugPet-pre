@@ -115,7 +115,7 @@ const wires = computed(() =>
   props.state.links.map((l, i) => {
     const m = nodes.value.find((n) => n.left && n.plugin.name === l.monitor),
       r = nodes.value.find((n) => !n.left && n.plugin.name === l.exec);
-    const title = "编辑激活动作 · " + l.monitor + " → " + l.exec + " · " + l.mode;
+    const title = "编辑进入与退出动作 · " + l.monitor + " → " + l.exec + " · " + l.mode;
     if (!m || !r || !r.modes.includes(l.mode)) return { title, i };
     const a = output(m),
       b = { x: r.x, y: r.y + 56 + 28 * r.modes.indexOf(l.mode) };

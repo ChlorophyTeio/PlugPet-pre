@@ -1,6 +1,6 @@
 // Only settings exposed by the plugin editor travel to the card. Never send
 // host paths, revisions, transport credentials or opaque plugin settings.
-type Plugin = { name: string; enabled: boolean; cooldown_ms?: number | null };
+type Plugin = { name: string; enabled: boolean; persist?:boolean; cooldown_ms?: number | null };
 export type Action =
   | { type: "serial"; cmd: string }
   | { type: "delay"; ms: number }
@@ -19,6 +19,7 @@ export function validAction(a: Action) {
   }
 }
 export type State = {
+  exitBehaviors?: Record<string,Action[]>;
   behaviors?: Record<string,Action[]>;
   running: boolean;
   showTray?: boolean;
@@ -49,8 +50,9 @@ export function profile(state: State, params: Params[], keys: string[]) {
     name, values: Object.fromEntries(Object.entries(values).filter(([key]) => keys.includes(key))),
   })).filter(p => Object.keys(p.values).length);
   return prefix + JSON.stringify({
+    exitBehaviors: state.exitBehaviors && Object.fromEntries(monitors.map(({name})=>[name,state.exitBehaviors?.[name] ?? []])),
     behaviors: state.behaviors && Object.fromEntries(monitors.map(({name})=>[name,state.behaviors?.[name] ?? []])),
-    plugins: groups.map(({name,enabled,cooldown_ms}) => ({name,enabled,cooldown_ms})),
+    plugins: groups.map(({name,enabled,cooldown_ms,persist}) => ({name,enabled,cooldown_ms,persist})),
     links: links.map(({monitor,mode,exec})=>({monitor,mode,exec})), always, parameters,
   });
 }
@@ -68,6 +70,10 @@ export function decodeProfile(text: string, local: State, files: Params[], keys:
     const item = data.plugins.find((p: Plugin)=>p.name === plugin.name);
     check(item && typeof item.enabled === "boolean");
     plugin.enabled = item.enabled;
+    if (item.persist !== undefined) {
+      check(next.monitors.includes(plugin) && typeof item.persist==="boolean");
+      plugin.persist=item.persist;
+    }
     if (plugin.cooldown_ms != null) {
       check(Number.isInteger(item.cooldown_ms) && item.cooldown_ms >= 0 && item.cooldown_ms <= 3600000);
       plugin.cooldown_ms = item.cooldown_ms;
@@ -80,16 +86,18 @@ export function decodeProfile(text: string, local: State, files: Params[], keys:
   });
   check(data.always.every((name:string)=>executors.includes(name)));
   next.always = data.always;
-  if (data.behaviors !== undefined) {
-    check(next.behaviors && data.behaviors && typeof data.behaviors==="object" && !Array.isArray(data.behaviors));
-    for (const [name,list] of Object.entries(data.behaviors)) {
+  for (const key of ["behaviors","exitBehaviors"] as const) {
+    const incoming=data[key], target=next[key];
+    if (incoming===undefined) continue;
+    check(target && incoming && typeof incoming==="object" && !Array.isArray(incoming));
+    for (const [name,list] of Object.entries(incoming)) {
       check(next.monitors.some(m=>m.name===name) && Array.isArray(list) && list.length<=16);
       for (const action of list) {
         check(validAction(action) && !/net:(join|pair),/i.test(JSON.stringify(action)));
         const fields = {serial:["cmd"],delay:["ms"],wait_serial:["match","timeout_ms"],log:["text"]}[action.type as Action["type"]];
         check(Object.keys(action).every(k=>k==="type" || fields.includes(k)));
       }
-      next.behaviors[name]=list;
+      target[name]=list;
     }
   }
   const changes: Params[] = [];

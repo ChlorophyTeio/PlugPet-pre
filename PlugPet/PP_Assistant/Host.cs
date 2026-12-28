@@ -56,14 +56,14 @@ class Host {
             .Where(s=>s!="always").Distinct().ToArray();
     }
     static void Require(bool ok,string msg) { if(!ok) throw new InvalidDataException(msg); }
-    static Map Behaviors(Map cfg) {
-        var source=cfg.ContainsKey("behaviors")?(Map)cfg["behaviors"]:new Map();
+    static Map Behaviors(Map cfg,string key) {
+        var source=cfg.ContainsKey(key)?(Map)cfg[key]:new Map();
         return Items(cfg,"monitors").Where(m=>source.ContainsKey(Name(m)))
             .ToDictionary(Name,m=>source[Name(m)]);
     }
     static void CheckAction(Map a) {
         string type=(string)a["type"];
-        Require(new[]{"serial","delay","wait_serial","log"}.Contains(type),"无效的进入动作");
+        Require(new[]{"serial","delay","wait_serial","log"}.Contains(type),"无效的连线动作");
         if(type=="delay" || type=="wait_serial") {
             int ms=(int)a[type=="delay"?"ms":"timeout_ms"];
             Require(ms>=0 && ms<=600000,"时间范围 0–600000 ms");
@@ -79,6 +79,8 @@ class Host {
             foreach(var item in Items(cfg,group)) {
                 var edit=Items(body,group).Single(i=>Name(i)==Name(item));
                 item["enabled"]=(bool)edit["enabled"];
+                if(group=="monitors" && edit.ContainsKey("persist") && (item.ContainsKey("persist") || (bool)edit["persist"]))
+                    item["persist"]=(bool)edit["persist"];
                 if(group=="monitors" && item.ContainsKey("cooldown_ms")) {
                     int delay=(int)edit["cooldown_ms"];
                     Require(delay>=0 && delay<=3600000,"冷却时间范围 0–3600000 ms");
@@ -103,18 +105,19 @@ class Host {
         Require(links.Length<=32 && always.Length<=8 && always.All(executors.Contains),"连线或常驻插件超限");
         bindings["always"]=always;
         cfg["links"]=links;
-        if(body.ContainsKey("behaviors")) {
-            var source=cfg.ContainsKey("behaviors")?(Map)cfg["behaviors"]:new Map();
-            foreach(var pair in (Map)body["behaviors"]) {
+        foreach(var group in new[]{"behaviors","exitBehaviors"}) {
+            if(!body.ContainsKey(group)) continue;
+            var source=cfg.ContainsKey(group)?(Map)cfg[group]:new Map();
+            foreach(var pair in (Map)body[group]) {
                 Require(monitors.Contains(pair.Key),"未知识别插件");
                 if(source.ContainsKey(pair.Key) && json.Serialize(source[pair.Key])==json.Serialize(pair.Value)) continue;
                 var actions=(object[])pair.Value;
-                Require(actions.Length<=16,"最多 16 个进入动作");
+                Require(actions.Length<=16,"最多 16 个动作");
                 foreach(Map action in actions) CheckAction(action);
                 if(actions.Length==0) source.Remove(pair.Key);
                 else source[pair.Key]=actions;
             }
-            if(source.Count>0) cfg["behaviors"]=source;
+            if(source.Count>0) cfg[group]=source;
         }
         foreach(var mode in modes) {
             if(previous.Where(l=>(string)l["mode"]==mode).SequenceEqual(links.Where(l=>(string)l["mode"]==mode))) continue;
@@ -232,8 +235,8 @@ class Host {
             return MonitorApi(body,"monitor");
         }
         using(var p=MonitorProcess()) return new {
-            behaviors=Behaviors(cfg), running=p!=null, showTray=!(cfg.ContainsKey("hidden_start") && (bool)cfg["hidden_start"]), revision=Revision(raw), modes=Modes(cfg),
-            monitors=Items(cfg,"monitors").Select(m=>new {name=Name(m),enabled=m["enabled"],cooldown_ms=m.ContainsKey("cooldown_ms")?m["cooldown_ms"]:null}),
+            behaviors=Behaviors(cfg,"behaviors"), exitBehaviors=Behaviors(cfg,"exitBehaviors"), running=p!=null, showTray=!(cfg.ContainsKey("hidden_start") && (bool)cfg["hidden_start"]), revision=Revision(raw), modes=Modes(cfg),
+            monitors=Items(cfg,"monitors").Select(m=>new {name=Name(m),enabled=m["enabled"],persist=m.ContainsKey("persist") && (bool)m["persist"],cooldown_ms=m.ContainsKey("cooldown_ms")?m["cooldown_ms"]:null}),
             executors=Items(cfg,"executors").Select(m=>new {name=Name(m),enabled=m["enabled"]}),
             links=Items(cfg,"links").Select(l=>new {monitor=l["monitor"],mode=l["mode"],exec=l["exec"]}),
             always=((Map)cfg["bindings"])["always"]
@@ -412,7 +415,7 @@ class Host {
         Require(verified,"发布清单校验失败");
         var info=(Map)parser.DeserializeObject(utf.GetString(manifest));
         int hostApi=(int)info["hostApi"];
-        Require((string)info["version"]==tag.Substring(tag.Length-6) && hostApi==5,"请下载完整包升级服务");
+        Require((string)info["version"]==tag.Substring(tag.Length-6) && hostApi==6,"请下载完整包升级服务");
         byte[] html=Fetch(url+"PP_Assistant.html",8388608);
         Require(Digest(html)==(string)info["htmlSha256"] && utf.GetString(html).Contains("name=\"plugpet-version\" content=\""+info["version"]+"\""),"页面校验失败");
         return html;
