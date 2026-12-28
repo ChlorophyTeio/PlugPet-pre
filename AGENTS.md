@@ -66,6 +66,6 @@ PlugPet 是 ESP32-S3 插件化电子桌宠。Windows 上的 M 插件识别行为
 
 ## 联调与交付
 
-1. 固件联调前用 `pio device list` 核对实际端口。烧录前断开上位机并退出 Monitor，保留用户的 `Tools/UartAssist.exe`。原生构建可用 `PlugPet\PP_drive\flash.bat COM7`，发布包用 `release\PlugPetFlash.exe COM7`，将示例端口换成目标端口。
+1. 固件更新默认走 Wi-Fi OTA，沿用 [WebUI 的本地固件上传流程](PlugPet/PP_Assistant/src/Network.vue) 和已有配对。确认设备地址、当前启动槽和传输空闲，断开无线控制会话并保持设备联网。上传原生构建的 `PlugPet/PP_drive/build/esp_desk_sys.bin`，收到 `reboot` 后核对新启动槽、版本和运行状态。OTA 不可用时先排查网络和配对，不要默认要求用户按 BOOT。首次烧录或恢复需要串口时，用 `pio device list` 核对实际端口，断开上位机并退出 Monitor，保留用户的 `Tools/UartAssist.exe`。原生构建可用 `PlugPet\PP_drive\flash.bat COM7`，发布包用 `release\PlugPetFlash.exe COM7`，将示例端口换成目标端口。
 2. 真机按 [项目检查](document/项目检查.md) 验收。确认 TF 卡挂载、握手和触摸读数，再用 `sa:list` 核对帧数，播放有效编号，检查界面、触摸及打字后恢复待机的行为。
 3. 改动跨端协议时同步核对固件解析、WebUI 与相关插件。区分已执行的离线测试和实机验证，列出未验证的硬件行为。维护 Windows 批处理时保留既有 ASCII 和 CRLF 格式。
