@@ -1,5 +1,5 @@
 <#
-  UI_scan.ps1 - ESP_desk UI scan over UART
+  UI_scan.ps1 - PlugPet UI scan over UART
   ------------------------------------------------------------------
   Flow:
     cn:esp -> bk:esp        bind

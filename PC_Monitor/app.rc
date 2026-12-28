@@ -1,3 +1,0 @@
-#include "resource.h"
-
-IDI_PLUGPET ICON "../PC_Assistant/app/plugpet.ico"

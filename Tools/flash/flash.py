@@ -14,7 +14,7 @@ from serial.tools import list_ports
 import stage_fw
 
 ROOT = Path(sys.executable).parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parents[2] / "release"
-FW = ROOT / "ESP_Firmware"
+FW = ROOT / "PP_Firmware"
 APPS = {"normal": "firmware.bin", "diag": "tf_diag.bin", "gpio": "tf_gpio.bin"}
 LABEL = {"normal": "正式固件", "diag": "TF 卡只读诊断", "gpio": "空卡座万用表诊断"}
 
@@ -58,7 +58,7 @@ def main():
     if opts.stage:
         for base in (ROOT.parent / "PlugPet", ROOT.parent):
             for sub, marker in (("build", "flasher_args.json"), (".pio/build/esp32s3_n16r8", "firmware.bin")):
-                src = base / "ESP_drive" / sub
+                src = base / "PP_drive" / sub
                 if (src / marker).is_file():
                     return stage_fw.main(["stage", str(src), str(FW)])
         raise ValueError("找不到 ESP-IDF 或 PlatformIO 构建产物")

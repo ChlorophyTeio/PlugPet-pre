@@ -11,18 +11,18 @@ if exist "%~dp0PlugPet.ini" (
 title PlugPet WebUI
 set "WEBUI_NO_BROWSER="
 if /i "%~1"=="--no-browser" set "WEBUI_NO_BROWSER=1"
-if not exist "%~dp0PlugPetWeb.exe" goto missing
+if not exist "%~dp0PlugPet.exe" goto missing
 if /i "%~1"=="--stop" goto stop
-if not exist "%~dp0PC_Assistant.html" goto missing
-"%~dp0PlugPetWeb.exe"
+if not exist "%~dp0PP_Assistant.html" goto missing
+"%~dp0PlugPet.exe" --web
 if "%ERRORLEVEL%"=="0" exit /b 0
 echo [FAIL] Check .NET Framework 4.8 x64, port %WEBUI_PORT% and access permissions.
 goto failed
 :stop
-"%~dp0PlugPetWeb.exe" --stop
+"%~dp0PlugPet.exe" --stop
 exit /b %ERRORLEVEL%
 :missing
-echo [FAIL] Missing PlugPetWeb.exe or PC_Assistant.html. Extract the entire release folder.
+echo [FAIL] Missing PlugPet.exe or PP_Assistant.html. Extract the entire release folder.
 :failed
 if not defined WEBUI_NO_BROWSER pause
 exit /b 1

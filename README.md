@@ -3,7 +3,7 @@
 > **声明**
 >
 > - 本项目在开发与 README 编写过程中使用了 AI 辅助。
-> - WebUI 使用 Vue 和 TypeScript。旧版 Windows 上位机基于 [LCUI](https://github.com/lc-soft/LCUI) 开发。
+> - WebUI 使用 Vue 和 TypeScript。
 
 PlugPet 是一款基于 ESP32-S3 的插件化桌宠。Windows 端的 **M 插件**识别打字、观影等行为，**R 插件**决定如何响应。宿主通过 UART 发送文本指令，ESP32 从 TF 卡读取动画和 UI，在 240 × 240 屏幕上显示。
 
@@ -12,13 +12,13 @@ PlugPet 是一款基于 ESP32-S3 的插件化桌宠。Windows 端的 **M 插件*
 | 我想做什么 | 从哪里开始 |
 |---|---|
 | 第一次组装 ESP32-S3 N16R8 和 ST7789 屏幕 | [接线与烧录](#快速上手) |
-| 已有固件，播放自己的 GIF | [WebUI 素材制作](PC_Assistant_WebUI/README.md#制作素材并在设备播放) |
+| 已有固件，播放自己的 GIF | [WebUI 素材制作](PP_Assistant/README.md#制作素材并在设备播放) |
 | 直接使用 Windows 发布包 | [发布目录使用说明](release/README.md) |
-| 为桌宠添加新行为 | [M/R 插件开发](PC_Patch/README.md) · [宿主配置](PC_Monitor/README.md) |
+| 为桌宠添加新行为 | [M/R 插件开发](PP_Patch/README.md) · [宿主配置](PP_Monitor/README.md) |
 
 ---
 
-[接线与烧录](#快速上手) · [WebUI 使用说明](PC_Assistant_WebUI/README.md) · [固件与串口指令](ESP_drive/README.md) · [更新日志](CHANGELOG.md)
+[接线与烧录](#快速上手) · [WebUI 使用说明](PP_Assistant/README.md) · [固件与串口指令](PP_drive/README.md) · [更新日志](CHANGELOG.md)
 
 构建验证和实机验收见[项目检查](document/项目检查.md)。
 
@@ -74,7 +74,7 @@ ESP32-S3 的 TF 卡使用 **4 位 SDMMC**。卡座应引出 CMD 与四条 DAT �
 CMD 和 DAT0–DAT3 各用约 10 kΩ 上拉到 3V3。卡座已经带上拉时可沿用。
 [Espressif SD 卡上拉说明](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/sd_pullup_requirements.html)
 
-完整的 GPIO 定义见 [board_pins.h](ESP_drive/main/board_pins.h)。
+完整的 GPIO 定义见 [board_pins.h](PP_drive/main/board_pins.h)。
 
 #### USB 转串口
 
@@ -98,23 +98,23 @@ Windows 10/11 x64 解压发布包后双击 `release/PlugPetFlash.exe`，选择�
 ```bat
 release\PlugPetFlash.exe COM7
 release\PlugPetFlash.exe COM7 115200
-release\PlugPetFlash.exe --stage    :: 只从 ESP_drive 构建目录刷新 ESP_Firmware
+release\PlugPetFlash.exe --stage    :: 只从 PP_drive 构建目录刷新 PP_Firmware
 ```
 
 默认烧录随包镜像。需要使用本地编译结果时先运行 `release\PlugPetFlash.exe --stage`。
 
-[网络与系统](release/NETWORK.md) 支持 2.4 GHz Wi-Fi 配网、自动重连、网络校时和 OTA。旧单分区设备须先通过 USB 刷入完整发布包，后续无线升级只选 `release/ESP_Firmware/firmware.bin`。
+[网络与系统](release/NETWORK.md) 支持 2.4 GHz Wi-Fi 配网、自动重连、网络校时和 OTA。旧单分区设备须先通过 USB 刷入完整发布包，后续无线升级只选 `release/PP_Firmware/firmware.bin`。
 
 烧录前关闭占用
 串口的串口助手、监视器或上位机连接。详见 `release/README.md`。
 
 #### 从源码编译并烧录（PlatformIO）
 
-1. 安装 VS Code 的 **PlatformIO IDE** 扩展，打开仓库里的 `ESP_drive/` 文件夹。
+1. 安装 VS Code 的 **PlatformIO IDE** 扩展，打开仓库里的 `PP_drive/` 文件夹。
 2. 用数据线连接开发板。在 PlatformIO 终端执行 `pio device list`，记下新增的 COM 口。烧录前关闭占用该端口的监视器、上位机连接或插件宿主。
 3. 在 **Project Tasks** 里展开 `esp32s3_n16r8`，依次点 **Build → Upload → Monitor**。首次烧录使用 **Upload**，一并写入引导程序和分区表。
 
-也可在 `ESP_drive/` 的 PlatformIO 终端执行以下命令，将 `COM7` 替换为实际串口。
+也可在 `PP_drive/` 的 PlatformIO 终端执行以下命令，将 `COM7` 替换为实际串口。
 
 ```powershell
 pio device list
@@ -126,7 +126,7 @@ pio device monitor -e esp32s3_n16r8 --port COM7 --echo --eol LF
 - **停在 `Connecting…`**：CH340N 手动下载版可按住 **BOOT**，轻按并松开 **RESET/EN**，再松开 **BOOT**，然后重试 Upload。ESP32-S3 下载时 GPIO46 应悬空或保持低电平。烧完若还停在下载模式，松开 BOOT 后单按 RESET 重启。
   [Espressif 下载模式说明](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/advanced-topics/boot-mode-selection.html)
 - **没有 COM 口**：在设备管理器确认插拔时是否出现新串口，再排查数据线、USB 口和板载转串口驱动。
-- **编译报 `No module named 'idf_component_manager'`**：按构建日志确认虚拟环境路径，见 [PlatformIO 常见错误](ESP_drive/README.md#windows-首次配置缺少组件管理器)。原生 ESP-IDF 用户可用 [固件目录里的批处理](ESP_drive/README.md#原生-esp-idf)。
+- **编译报 `No module named 'idf_component_manager'`**：按构建日志确认虚拟环境路径，见 [PlatformIO 常见错误](PP_drive/README.md#windows-首次配置缺少组件管理器)。原生 ESP-IDF 用户可用 [固件目录里的批处理](PP_drive/README.md#原生-esp-idf)。
 
 ### 3. 准备资源并验证设备
 
@@ -155,21 +155,20 @@ pio device monitor -e esp32s3_n16r8 --port COM7 --echo --eol LF
 
 在同一 Windows 会话和账户下，以相同权限启动 WebUI 与 Monitor。在 WebUI 选择「共享连接」共用串口。烧录前请断开 WebUI 并从托盘退出 Monitor。
 
-需要长期运行 M/R 插件时，在 `release/PC_Monitor/` 下运行：
+需要长期运行 M/R 插件时，在 `release/PP_Monitor/` 下运行：
 
 ```bat
-PC_Monitor.exe
-PC_Monitor.exe --console
-PC_Monitor.exe --plugin-selftest
-PC_Monitor.exe --demo HELLO
-PC_Monitor.exe --demo-watch
+PP_Monitor.exe
+PP_Monitor.exe --console
+PP_Monitor.exe --plugin-selftest
+PP_Monitor.exe --demo HELLO
+PP_Monitor.exe --demo-watch
 ```
 
-双击 `PC_Monitor.exe` 后不会弹出控制台，只在通知区域（任务栏隐藏区）留一个与
-PC_Assistant 相同的小图标：**右键**只有「重载」和「退出」，**双击**显示
+双击 `PP_Monitor.exe` 后不会弹出控制台，只在通知区域（任务栏隐藏区）显示右下角带摄像机标记的独立图标：**右键**只有「重载」和「退出」，**双击**显示
 黑底等宽字体的日志窗口（包含启动日志）。**点 X 只隐藏窗口，程序继续在
 托盘运行**，退出必须使用右键菜单。`--console` 用于保持真实控制台可见的
-调试模式。`PC_Monitor.exe` 默认自动扫描 COM 口并握手；`--plugin-selftest`
+调试模式。`PP_Monitor.exe` 默认自动扫描 COM 口并握手；`--plugin-selftest`
 可离线检查插件；`--demo HELLO` 和 `--demo-watch` 用于有设备连接时测试
 字母雨和金币雨。
 
@@ -181,7 +180,7 @@ PC_Assistant 相同的小图标：**右键**只有「重载」和「退出」，
 ┌──────────────────── Windows（PC）────────────────────┐
 │  全局键盘钩子 / 前台窗口 / 全屏检测 / 空闲时间          │
 │                        │                              │
-│                PC_Monitor 宿主 PC_Monitor.exe          │
+│                PP_Monitor 宿主 PP_Monitor.exe          │
 │   ┌────────────────────┴────────────────────┐         │
 │   │ M 插件（监控型，并行分析）               │         │
 │   │   activity → typing / browsing / game   │         │
@@ -197,7 +196,7 @@ PC_Assistant 相同的小图标：**右键**只有「重载」和「退出」，
 └────────────────────────┼──────────────────────────────┘
                          ▼
 ┌──────────────── ESP32-S3（设备）──────────────────────┐
-│  ESP_drive 固件                                        │
+│  PP_drive 固件                                        │
 │  指令：sa 动画 / su 界面 / ml 动态组件 / ev 用户事件    │
 │  SD：config.txt + anim/*.espimg + ui/*.txt             │
 │  LVGL + ST7789 240×240                                 │
@@ -218,11 +217,11 @@ PC_Assistant 相同的小图标：**右键**只有「重载」和「退出」，
 
 ### 插件 ABI v4
 
-插件是导出 `plugin_get_api()` 的 DLL，通过 `PC_Patch/include/plugin_api.h`
+插件是导出 `plugin_get_api()` 的 DLL，通过 `PP_Patch/include/plugin_api.h`
 与宿主交互：
 
 - `manifest`：`display_name` / `description` / `kind` / `inputs` / `outputs`，
-  供 PC_Assistant 自动绘制 M/R 节点与端口
+  供 PP_Assistant 自动绘制 M/R 节点与端口
 - 生命周期：`init → enable → on_key / on_tick / on_analyze → disable → shutdown`
 - 宿主服务：`send_line`（发串口）、`is_connected`、`now_ms`、`log`、
   `report_probability`、`get_foreground`、`is_fullscreen`、`get_idle_ms`
@@ -237,7 +236,7 @@ M 的一个模式输出口只连接一个 R，一个 R 可被多个 M 连接；�
 
 ```
 PlugPet/
-├─ ESP_drive/                 ESP32-S3 固件（在 VS Code 中打开此目录）
+├─ PP_drive/                 ESP32-S3 固件（在 VS Code 中打开此目录）
 │  ├─ platformio.ini          PlatformIO 开发板、工具链与串口设置
 │  ├─ boards/plugpet_n16r8.json  N16R8 板型定义
 │  ├─ sdkconfig.defaults      Flash、PSRAM、LVGL 等 ESP-IDF 配置
@@ -247,13 +246,13 @@ PlugPet/
 │  ├─ main/idf_component.yml  LVGL 依赖
 │  └─ README.md               固件详细文档
 │
-├─ PC_Monitor/                M/R 插件宿主（托盘静默 + 日志窗口）
+├─ PP_Monitor/                M/R 插件宿主（托盘静默 + 日志窗口）
 │  ├─ main.cpp                生命周期与自检入口
 │  ├─ inc/ src/               键盘钩子 / 插件宿主 / 串口
 │  ├─ config.json             M/R 列表、绑定、冷却、行为
 │  └─ README.md               宿主与配置说明
 │
-├─ PC_Patch/                  插件源码
+├─ PP_Patch/                  插件源码
 │  ├─ include/plugin_api.h    插件 ABI v4
 │  ├─ M_patch/Activity Monitor/
 │  ├─ M_patch/Watching Monitor/
@@ -261,12 +260,8 @@ PlugPet/
 │  ├─ R_patch/Coin Rain/
 │  └─ R_patch/Response/        可配置的通用响应 DLL
 │
-├─ PC_Assistant/              LCUI 图形化开发助手
-│  ├─ app/                    界面、配置读写、动画/UI 预览、串口联调
-│  ├─ include/ lib/ src/      LCUI 可编译子集
-│  ├─ style/                  界面参考样式
-│  ├─ build.bat               编译并复制 exe
-│  └─ README.md               助手使用说明
+├─ PP_Assistant/              WebUI 编辑器、宿主和串口桥接
+├─ PP_Tray/                   托盘和桌面更新模块
 │
 ├─ utils/                     资源与测试工具
 │  ├─ img2esp.py              图片/帧序列 → .espimg
@@ -279,7 +274,7 @@ PlugPet/
 ├─ document/功能指令表.xlsx   串口指令规范
 ├─ release/                   已装配的免编译运行包
 │  ├─ Start_WebUI.bat         上位机入口
-│  ├─ PC_Monitor/             PC_Monitor.exe + M/R 插件 + 配置
+│  ├─ PP_Monitor/             PP_Monitor.exe + M/R 插件 + 配置
 │  └─ sdcard/                 SD 卡内容 + 助手工作副本（单一来源）
 │     ├─ config.txt           索引配置（动画 / 图片 / UI / 事件 / 常驻）
 │     ├─ anim/                7 组 .espimg 动画
@@ -299,13 +294,10 @@ PlugPet/
 build_release.bat
 build_release.bat "D:\PlugPet 发布"
 
-:: 单独构建 PC_Monitor（从 Git Bash 调用时需显式指定 SHELL）
-cd PC_Monitor
+:: 单独构建 PP_Monitor（从 Git Bash 调用时需显式指定 SHELL）
+cd PP_Monitor
 make SHELL=cmd.exe
 
-:: PC_Assistant
-cd PC_Assistant
-build.bat
 ```
 
 发布脚本先构建上位机、宿主和插件，再更新输出目录。已有的插件配置、
@@ -388,37 +380,21 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 .venv\Scripts\python.exe utils\sprite2img.py sheet.png temp\sprite test --frame 72x81 --interval 100
 ```
 
-命令行脚本使用项目 `.venv` 和 Pillow。PC_Assistant 的动画制作页可独立
+命令行脚本使用项目 `.venv` 和 Pillow。PP_Assistant 的动画制作页可独立
 导入 GIF、PNG/JPEG/BMP 等格式，生成 `.espimg` 并写入 `config.txt`。
 
 ---
 
-## 旧版 PC_Assistant 功能（仅保留源码，需单独构建）
-
-| 页面 | 能力 |
-|---|---|
-| **工作区** | 加载 `release/sdcard/config.txt`，查看动画、界面与触摸事件的数量，打开工作目录 |
-| **设备** | 连接或断开串口、打开资源目录、查询动画、停止播放、手动发送命令和复制日志 |
-| **动画助手** | 按 240×240 等比预览、悬停首帧、改间隔保存、删除动画；GIF / 图片序列导出 `.espimg` 并追加 `[anim:X]` |
-| **UI 预览** | 预览 `ui/*.txt`，编辑仪表范围及当前值，切换图层 |
-| **触摸事件** | 编辑 13 个事件的 D/U/B/O 指令，通过预览框按钮模拟触摸 |
-| **监控助手** | M/R 节点图形化连线、插件配置和运行、行为激活设置、ESP32 自动连接与 `ml` 真机测试 |
-| **联调检查** | 检查配置文件和资源引用，查看监控配置与当前串口连接 |
-
-此外侧栏底部有常驻 **指令编辑器**，可按协议生成 `sa` / `ml` / `su` /
-`pl` / `ul` / `cn` 等指令，复制或绑定到用户事件。
-
----
 
 ## 用插件配置打字动画
 
 先把待机动画和打字动画复制到 TF 卡。在 **监控助手** 选中 **通用响应** 节点，分别设置激活、停止输入和退出时的动作。点击「动画」或「界面」可轮换工作区资源，也可以粘贴指令编辑器生成的命令。将等待时间设为 `5000` 毫秒，点击 **保存响应**。
 
-点击活动监控的输出口，再点击通用响应的 **打字** 输入口，即可将这条连接从字母雨改为通用响应。运行插件宿主后，识别到打字模式时播放激活动画。停止按键 5 秒后执行延时动作，再次输入时重新激活。宿主切换模式并停用插件时执行退出动作。详见 [通用响应配置](PC_Patch/README.md#通用响应)。
+点击活动监控的输出口，再点击通用响应的 **打字** 输入口，即可将这条连接从字母雨改为通用响应。运行插件宿主后，识别到打字模式时播放激活动画。停止按键 5 秒后执行延时动作，再次输入时重新激活。宿主切换模式并停用插件时执行退出动作。详见 [通用响应配置](PP_Patch/README.md#通用响应)。
 
-## PC_Monitor 配置要点
+## PP_Monitor 配置要点
 
-`config.json`（与 `PC_Monitor.exe` 同目录）：
+`config.json`（与 `PP_Monitor.exe` 同目录）：
 
 ```json
 {
@@ -448,7 +424,7 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 
 - **`bindings`**：模式 → R 列表；存在 `links` 时优先按 `(monitor, mode)` 精确匹配
 - **`behaviors`**：M 命中后、启用 R 前顺序执行 `serial` / `delay` / `wait_serial` / `log`
-- **`persist`**：分析失败时是否沿用上次 R（PC_Assistant 的“分析失败沿用”开关）
+- **`persist`**：分析失败时是否沿用上次 R（PP_Assistant 的“分析失败沿用”开关）
 - 任一 `config.json` 或 `<name>_config.json` 改动后 **2 秒内热重载**
 - 常驻空闲实测：CPU ≈ 0，工作集 ≈ 4.7 MB，私有内存 ≈ 1.29 MB，6 线程
 
@@ -485,10 +461,10 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 
 ## 相关文档
 
-- [固件配置、串口指令与 LVGL 显示](ESP_drive/README.md)
-- [插件宿主时序与配置](PC_Monitor/README.md)
-- [M/R 插件开发与 ABI](PC_Patch/README.md)
-- [图形化助手各页面说明](PC_Assistant/README.md)
+- [固件配置、串口指令与 LVGL 显示](PP_drive/README.md)
+- [插件宿主时序与配置](PP_Monitor/README.md)
+- [M/R 插件开发与 ABI](PP_Patch/README.md)
+- [图形化助手各页面说明](PP_Assistant/README.md)
 - [串口功能指令表（Excel）](document/功能指令表.xlsx)
 
 维护者在本地提交后，可以用仓库根目录的 `push_git.bat` 推送两个仓库。指定 `pre` 或 `main` 参数可分别推送到 `yukModule/PlugPet:pre` 或 `ChlorophyTeio/PlugPet-pre:main`。
