@@ -93,6 +93,8 @@ call :plugin "%~1" "M_patch\Activity Monitor" "M_patch\activity" m_activity.dll 
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :plugin "%~1" "M_patch\Watching Monitor" "M_patch\watching" m_watching.dll watching_config.json
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+call :plugin "%~1" "R_patch\Typewriter" "R_patch\typewriter" typewriter.dll typewriter_config.json
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :plugin "%~1" "R_patch\Letter Rain" "R_patch\letter_rain" letter_rain.dll letter_rain_config.json
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :plugin "%~1" "R_patch\Coin Rain" "R_patch\coin_rain" coin_rain.dll coin_rain_config.json

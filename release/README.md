@@ -4,7 +4,7 @@
 
 右键托盘 → **桌面程序更新** → **一键更新**。先保存编辑、断开设备，停止投屏和烧录。程序从 GitHub 获取更高编号的 Windows 正式包，校验后重启托盘并恢复之前开启的模块。浏览器中已打开的页面请手动刷新。旧托盘没有该菜单时，首次需安装带 PlugPet.exe 的完整包。
 
-更新保留 PlugPet.ini、webui.port、监控配置、插件参数、配对信息、自定义插件及整个 sdcard 目录。请勿用自定义 DLL 覆盖五个内置插件的同名文件。随包 firmware.bin 会一起更新，设备固件仍由「固件升级」管理。仅更新页面可选「WebUI 更新」。
+更新保留 PlugPet.ini、webui.port、监控配置、插件参数、配对信息、自定义插件及整个 sdcard 目录。请勿用自定义 DLL 覆盖六个内置插件的同名文件。随包 firmware.bin 会一起更新，设备固件仍由「固件升级」管理。仅更新页面可选「WebUI 更新」。
 
 如果升级中意外断电，重新打开 PlugPet.exe 会尝试恢复。恢复完成前保留 .plugpet-update 目录。若托盘无法启动，关闭关联程序后从原目录运行 PlugPet.exe --update。
 
@@ -28,7 +28,7 @@ release/
   PP_Firmware/
     firmware.bin        正式应用，供 OTA 和 USB 烧录使用
     TF_GPIO.md          空卡座测试说明
-   PP_Monitor/           插件宿主（托盘常驻）、配置和五个 DLL
+   PP_Monitor/           插件宿主（托盘常驻）、配置和六个 DLL
   sdcard/               工具读写的工作副本（config.txt + anim/img/ui/fonts/sys）
   外壳/                 打印用 STL，顶盖通用，底座四选一
 ```

@@ -389,10 +389,21 @@ typedef struct {
  * 每个槽位持有一个由描述型 UI 解析器创建的控件；mov 用渲染循环自己推进
  * translate（不依赖 lv_anim/lv_timer_handler），ak 到期自动销毁。
  */
+// Optional state owned by the rectangle. Its LVGL children are deleted with it.
+typedef struct {
+    lv_obj_t *label;
+    char rows[4][96];       // outgoing line, then the three visible lines
+    char pending[2][96];    // a scroll commits only when all three lines arrive
+    int staged, pitch;
+    TickType_t started;
+    bool moving;
+} ml_rows_t;
+
 typedef struct {
     bool used;
     int num;                    /* 上位机标号（0..SYS_ML_MAX-1） */
     lv_obj_t *obj;
+    ml_rows_t *rows;
     ui_part_t part;             /* 复用描述型 UI 的缓冲/折线点所有权 */
     int lv;                     /* 0 = 动图下面，1 = 上面 */
     int mov_mode;               /* 0 none, 1 line(dx,dy), 2 to(x,y) */
@@ -2708,6 +2719,7 @@ static void ml_destroy_slot(int i, const char *why)
     if (c->part.view != NULL && c->part.view->source != NULL) {
         lv_obj_del(c->part.view->source);
     }
+    free(c->rows);
     img_buf_release(&c->part.buf);
     ui_part_view_release(&c->part);
     memset(c, 0, sizeof(*c));
@@ -2739,6 +2751,81 @@ static void ml_set_layer(lv_obj_t *o, int lv)
     }
 }
 
+// (rows,panel,index,slide) keeps ordinary label commands usable on older
+// firmware. Here the rectangle owns one clipped multiline label instead.
+static void ml_rows_text(ml_rows_t *r)
+{
+    lv_label_set_text_fmt(r->label, "%s\n%s\n%s\n%s",
+                          r->rows[0], r->rows[1], r->rows[2], r->rows[3]);
+}
+
+static void ml_rows_update(char *motion, const ui_section_t *sec)
+{
+    char *fields[5];
+    long panel, row, slide;
+    if (ml_split(ml_unwrap(motion), fields, 5) != 4 ||
+        !parse_long(fields[1], &panel) || panel < 0 || panel >= SYS_ML_MAX ||
+        !parse_long(fields[2], &row) || row < 0 || row > 2 ||
+        !parse_long(fields[3], &slide) || (slide != 0 && slide != 1)) return;
+    int slot = ml_find_num((int)panel);
+    if (slot < 0) return;
+    ml_comp_t *c = &s_ml_comps[slot];
+    if (c->part.kind != UI_PART_RECT || c->part.view || !c->obj) return;
+    ml_rows_t *r = c->rows;
+    if (!r) {
+        const lv_font_t *font = ui_font_pick(sec->font);
+        r = heap_caps_calloc(1, sizeof(*r), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!r) return;
+        c->rows = r;
+        r->pitch = lv_font_get_line_height(font) + 2;
+        lv_obj_t *clip = lv_obj_create(c->obj);
+        lv_obj_remove_style_all(clip);
+        lv_obj_clear_flag(clip, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_OVERFLOW_VISIBLE);
+        lv_obj_set_size(clip, lv_pct(100), 3 * r->pitch);
+        lv_obj_center(clip);
+        r->label = lv_label_create(clip);
+        lv_obj_set_style_text_font(r->label, font, 0);
+        lv_obj_set_style_text_line_space(r->label, 2, 0);
+        lv_obj_set_style_text_color(r->label, lv_color_hex(sec->color), 0);
+        lv_obj_set_pos(r->label, 7, -r->pitch);
+    }
+    if (slide) {
+        if (row == 0) r->staged = 0;
+        if (r->staged != row) return;
+        if (row < 2) {
+            strcpy(r->pending[row], sec->text);
+            ++r->staged;
+            return;
+        }
+        strcpy(r->rows[0], r->rows[1]);
+        strcpy(r->rows[1], r->pending[0]);
+        strcpy(r->rows[2], r->pending[1]);
+        r->moving = true;
+        r->started = xTaskGetTickCount();
+        lv_obj_set_y(r->label, 0);
+    }
+    r->staged = 0;
+    strcpy(r->rows[row + 1], sec->text);
+    ml_rows_text(r);
+    ui_refresh();
+}
+
+static bool ml_rows_tick(ml_rows_t *r, TickType_t now)
+{
+    uint32_t elapsed = (now - r->started) * portTICK_PERIOD_MS;
+    float t = elapsed >= 160 ? 1.0f : (float)elapsed / 160.0f;
+    int y = -(int)(r->pitch * t * t * (3.0f - 2.0f * t) + 0.5f);
+    bool changed = lv_obj_get_style_y(r->label, 0) != y;
+    if (changed) lv_obj_set_y(r->label, y);
+    if (elapsed >= 160) {
+        r->moving = false;
+        memset(r->rows[0], 0, sizeof(r->rows[0]));
+        ml_rows_text(r);
+        return true;
+    }
+    return changed;
+}
+
 static void ml_apply(const char *raw)
 {
     if (s_lv_disp == NULL || raw == NULL) {
@@ -2750,6 +2837,18 @@ static void ml_apply(const char *raw)
     char *op = ml_next_field(&p);
     if (op == NULL || *op == '\0') {
         ESP_LOGW(TAG, "ml: missing operation (c|k)");
+        return;
+    }
+
+    // Geometry only. Never echo key input in a diagnostic reply.
+    if (ascii_ieq(op, "rows")) {
+        long num;
+        if (!p || !parse_long(p, &num) || num < 0 || num >= SYS_ML_MAX) return;
+        int slot = ml_find_num((int)num);
+        ml_rows_t *r = slot < 0 ? NULL : s_ml_comps[slot].rows;
+        if (r) network_printf("ml:rows,%ld,%d,%d,%d\n", num, r->pitch,
+                              (int)lv_obj_get_style_y(r->label, 0), (int)r->moving);
+        else network_printf("ml:rows,%ld,none\n", num);
         return;
     }
 
@@ -2808,6 +2907,11 @@ static void ml_apply(const char *raw)
     ui_section_init(&sec, kind);
     if (lab_s != NULL && lab_s[0] != '\0') {
         ml_parse_lab(ml_unwrap(lab_s), &sec);
+    }
+
+    if (kind == UI_SEC_LABEL && mov_s && ascii_ieq_n(mov_s, "(rows,", 6)) {
+        ml_rows_update(mov_s, &sec);
+        return;
     }
 
     ml_comp_t spec;
@@ -2930,6 +3034,7 @@ static void ml_tick(void)
             dirty = true;
             continue;
         }
+        if (c->rows && c->rows->moving && ml_rows_tick(c->rows, now)) dirty = true;
         if (c->mov_mode == 0 || c->mov_ms <= 0 || c->obj == NULL) {
             continue;
         }

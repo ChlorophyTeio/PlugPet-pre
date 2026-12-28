@@ -41,6 +41,7 @@ test(
     const builtins = {
       activity:"M_patch/activity/m_activity", watching:"M_patch/watching/m_watching",
       response:"R_patch/response/response", coin_rain:"R_patch/coin_rain/coin_rain",
+      typewriter:"R_patch/typewriter/typewriter",
       letter_rain:"R_patch/letter_rain/letter_rain"
     };
     for (const dll of Object.values(builtins)) {
@@ -131,6 +132,14 @@ test(
         const p=await (await post({op:"parameters",name})).json();
         assert.equal(p.template,true,JSON.stringify(p));
         assert.ok(Object.keys(p.values).length>0);
+        if(name==="typewriter") {
+          assert.equal(p.values.anim,7);
+          assert.equal(p.values.background_opacity,220);
+          const saved=await post({...p,op:"update",values:{font:24,border_color:"#123ABC",background_opacity:0}});
+          assert.equal(saved.status,200);
+          const read=await (await post({op:"parameters",name})).json();
+          assert.deepEqual(read.values,{...p.values,font:24,border_color:"#123ABC",background_opacity:0});
+        }
         if(name==="response") {
           assert.equal((await post({...p,op:"update",values:{enter:""}})).status,400);
           p.values.enter="sa:3";
