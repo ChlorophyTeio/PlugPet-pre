@@ -69,6 +69,7 @@ static class PackageTests {
     // No program or plug-in in the archive is executed by this test.
     static void ReleaseTest(DesktopInstall target,string folder) {
         var source=new DesktopInstall(folder);
+        Assert(source.HtmlVersion==source.Current && source.FirmwareVersion==source.Current);
         var pkg=new DesktopPackage {Version=source.Current};
         File.WriteAllText(PathFor("manifest.json"),"{\"version\":\"200101\"}");
         target.Begin();
@@ -97,6 +98,10 @@ static class PackageTests {
                 Directory.CreateDirectory(Path.GetDirectoryName(PathFor(file)));
                 File.WriteAllText(PathFor(file),Original(file));
             }
+            Assert(DesktopInstall.Compare("261220","261221").Contains("→"));
+            Assert(DesktopInstall.Compare("261221","261221").Contains("已是最新"));
+            Assert(DesktopInstall.Compare("261222","261221").Contains("高于正式版"));
+            Assert(DesktopInstall.Compare("","261221")=="未读取");
             var target=new DesktopInstall(root);
             var pkg=Fixture(target,"release/");
             try {target.Stage(pkg,new CancellationToken(true));throw new Exception("cancellation ignored");}

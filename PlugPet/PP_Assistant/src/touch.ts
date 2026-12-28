@@ -1,9 +1,15 @@
+export const touchGpios = [1, 2, 4, 5, 6, 7, 13];
+export const defaultGpios = () => [4, 5, 6];
+function validGpios(pins: number[]) {
+  return pins.length === 3 && new Set(pins).size === 3 && pins.every(pin => touchGpios.includes(pin));
+}
 export const keys = ["left", "middle", "right"];
 export const defaults = () => [15, 5, 15, 5, 15, 5];
 export function thresholds(raw: string) {
   const lines = raw.split("\n"),
     values = defaults(),
     positions = [-1, -1, -1];
+  let gpioLine = -1, gpios = defaultGpios(), invalidPins = false;
   let start = -1,
     end = lines.length,
     inside = false;
@@ -19,6 +25,15 @@ export function thresholds(raw: string) {
       return;
     }
     if (!inside) return;
+    const entry = line.trim().match(/^gpios\s*=([^;#]*)/i);
+    if (entry) {
+      if (gpioLine >= 0) throw Error("重复的 gpios 项，请先合并");
+      gpioLine = i;
+      const pins = entry[1].split(",").map(v => /^\d+$/.test(v.trim()) ? Number(v) : NaN);
+      invalidPins = !validGpios(pins);
+      if (!invalidPins) gpios = pins;
+      return;
+    }
     const m = line.trim().match(/^\s*(left|middle|right)\s*=(.*)$/i);
     if (!m) return;
     const k = keys.indexOf(m[1].toLowerCase());
@@ -32,7 +47,9 @@ export function thresholds(raw: string) {
   });
   return {
     values,
-    update(input: number[]) {
+    gpios, invalidPins,
+    update(input: number[], pins = gpios) {
+      if (!validGpios(pins)) throw Error("请选择三个不同的可用触摸引脚");
       if (!raw) throw Error("请先读取设备或打开已有配置");
       if (
         input.length !== 6 ||
@@ -49,6 +66,14 @@ export function thresholds(raw: string) {
         missing: string[] = [],
         cr = raw.includes("\r\n") ? "\r" : "";
       if (start < 0) missing.push("[touch]" + cr);
+      if (gpioLine >= 0) {
+        result[gpioLine] = lines[gpioLine].replace(
+          /^([^=]+=)[ \t]*[^#;\r]*?([ \t]*(?:[#;].*)?\r?)$/,
+          (_, pre, suffix) => pre + pins.join(",") + suffix,
+        );
+      } else if (pins.join(",") !== defaultGpios().join(",")) {
+        missing.push("gpios=" + pins.join(",") + cr);
+      }
       positions.forEach((i, k) => {
         const pair = input[2 * k] + "," + input[2 * k + 1];
         if (i < 0) missing.push(keys[k] + "=" + pair + cr);

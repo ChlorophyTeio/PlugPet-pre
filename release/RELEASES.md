@@ -1,28 +1,18 @@
 # PlugPet 发布编号与下载说明
 
-## 下载 261221 正式版
+## 下载 261222 正式版
 
-[主仓库下载](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261221) · [镜像仓库下载](https://github.com/ChlorophyTeio/PlugPet-pre/releases/tag/firmware-main-261221)
-
-完整安装请选择 `PlugPet-Windows-x64-261221.zip`，解压后启动 `release/PlugPet.exe`。本版包含六个插件、打字机三行滚动和连线进入、退出动作。升级时请退出旧托盘、WebUI 和 Monitor，使用完整包或托盘桌面更新，保留原有配置及 TF 卡素材。已有同号本地测试版请手动更换完整包。
-
-已采用 ppnet 分区的设备可用本次附件 `firmware.bin` 做 OTA。首次刷写请用完整包中的 PlugPetFlash.exe。程序使用 `manifest.json` 校验更新，用户无需导入它。
-
-## 下载 261220 预览版
-
-[预览版附件](https://github.com/yukModule/PlugPet/releases/tag/firmware-pre-261220) · [最新正式版](https://github.com/yukModule/PlugPet/releases/latest)
+[主仓库下载](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261222) · [镜像仓库下载](https://github.com/ChlorophyTeio/PlugPet-pre/releases/tag/firmware-main-261222)
 
 | 文件 | 用途 |
 | --- | --- |
-| PlugPet-Windows-x64-261220.zip | 完整解压到新目录，运行 release/PlugPet.exe。仅启动 WebUI 可以运行 release/Start_WebUI.bat。 |
-| firmware.bin | 已使用 ppnet 分区的 ESP32-S3 N16R8 可用此应用镜像升级。首次刷机使用完整包中的 PlugPetFlash.exe。 |
-| manifest.json | 供程序校验版本和文件摘要，无需手动导入。 |
+| PlugPet-Windows-x64-261222.zip | 解压到新目录，运行 release/PlugPet.exe。首次给设备刷机用包内 PlugPetFlash.exe。 |
+| firmware.bin | 已使用 ppnet 分区的 ESP32-S3 N16R8 可在 WebUI 选择此应用镜像进行 OTA。 |
+| manifest.json | 供更新程序核对版本和文件摘要，无需手动导入。 |
 
-从旧版迁移时请先退出旧托盘、Monitor 和 WebUI。此次宿主与目录结构有变化，首次迁移请使用完整包。将原监控目录的 config.json、插件参数和自定义 DLL 复制到 PP_Monitor 对应位置，并保留自己的 sdcard、PlugPet.ini 和 webui.port。GitHub 自动生成的 Source code 为源码。
+本次桌面宿主接口升级到 7。旧版请先通过托盘升级完整包，或退出旧托盘、WebUI 和 Monitor，解压到新目录再迁移自定义配置、插件及素材。保留原来的 sdcard 和 TF 卡内容。
 
-## 下载 261217 正式版
-
-从 [261217 正式版附件](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261217) 下载 PlugPet-Windows-x64-261217.zip。更新前备份自定义配置和 TF 卡资源。旧版没有托盘更新入口时，请先将完整包解压到新目录，迁移配置和素材。之后可右键托盘选择「桌面程序更新」。
+桌面更新不会自动烧录设备。更换触摸引脚需要同时升级设备固件至 261222。在「工作区 → 触摸阈值」选择各键 GPIO 并写入配置，松手约两秒后核对实际采样引脚。旧配置仍默认使用 GPIO4、5、6。
 
 ## 版本号
 
@@ -47,9 +37,11 @@
 
 服务将旧页面备份为 PP_Assistant.html.bak。新页面 45 秒内没有确认启动时，正在运行的服务会恢复备份，刷新浏览器即可。正常启动后也可在更新卡片中恢复上一版。服务意外退出时，可关闭服务后手动将备份复制回 PP_Assistant.html。
 
-发布前更新 PlugPet/VERSION。先构建宿主和固件，再构建 WebUI 并运行 node publish.mjs。将 release/manifest.json 与 HTML 一同提交，确保标签下的 HTML 和清单采用 LF 换行。把 manifest.json 原样作为 Release 附件与完整包、firmware.bin 同时上传。服务会比对 GitHub 附件摘要与标签下的清单，再按清单校验页面。破坏兼容性的服务变化必须递增 hostApi（当前 6）。预览通道选择最新可用版本，正式版同号优先。
+发布前更新 PlugPet/VERSION。先构建宿主和固件，再构建 WebUI 并运行 node publish.mjs。将 release/manifest.json 与 HTML 一同提交，确保标签下的 HTML 和清单采用 LF 换行。把 manifest.json 原样作为 Release 附件与完整包、firmware.bin 同时上传。服务会比对 GitHub 附件摘要与标签下的清单，再按清单校验页面。破坏兼容性的服务变化必须递增 hostApi（当前 7）。预览通道选择最新可用版本，正式版同号优先。
 
 ## 托盘桌面更新
+
+新版选择「检查所有更新」。261220 的网页无法单独升级到 261221，宿主接口已变化。请从旧托盘的「设置与更新 → 桌面程序更新」安装完整版本。若旧机无法访问 GitHub，可在能联网的电脑下载正式版 ZIP，在新目录完整解压，迁移原有配置和素材。
 
 桌面更新以本地 manifest.json 的 version 为准，读取 yukModule/PlugPet 的 Latest 正式版。按 firmware-main-YYMMNN 打标签，附件名必须为 PlugPet-Windows-x64-YYMMNN.zip。ZIP 根目录或其中的 release/ 目录需要包含完整 Windows 程序、六个内置插件、PlugPet.exe、manifest.json、PP_Assistant.html 和 PP_Firmware/firmware.bin。使用同一批次最终构建的清单和文件，打包后不得再次转换换行符。全新安装包仍应提供默认配置和素材。
 

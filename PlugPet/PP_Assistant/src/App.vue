@@ -7,9 +7,10 @@ onMounted(() => {
   if (location.hash === "#terminal" || location.hash === "#plugins") {
     navigate(location.hash === "#terminal" ? "设备串口" : "插件管理");
     history.replaceState(null, "", location.pathname + location.search);
-  } else if (location.hash === "#updates") {
+  } else if (location.hash === "#updates" || location.hash === "#firmware") {
+    const section = location.hash === "#firmware" ? "ota" : "web";
     navigate("网络与系统");
-    nextTick(() => network.value?.jump("web"));
+    nextTick(() => network.value?.jump(section));
     history.replaceState(null, "", location.pathname + location.search);
   }
 });

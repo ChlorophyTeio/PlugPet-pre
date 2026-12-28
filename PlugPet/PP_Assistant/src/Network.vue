@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import {latest as webTag, checkedAt, ready as webReady, version as webVersion, available, channel as webChannel, working, note as updateNote, install, checkUpdate, hasBackup, releases, autoInstall as webAutoInstall, setWebAutoInstall} from "./webUpdate";
+import {desktopRequired, latest as webTag, checkedAt, ready as webReady, version as webVersion, available, channel as webChannel, working, note as updateNote, install, checkUpdate, hasBackup, releases, autoInstall as webAutoInstall, setWebAutoInstall} from "./webUpdate";
 import { listReleases, type Release } from "./releases";
 import { selectFirmwareRelease, tagVersion, deviceFirmwareVersion } from "./updateSelection";
 import { isIdle } from "./activity";
@@ -17,6 +17,13 @@ const props = defineProps<{
 }>();
 import { normalizeCode, pairOverWifi } from "./pairing";
 const emit = defineEmits(["connect", "wireless", "disconnect"]);
+const desktopNote=ref("");
+async function checkDesktop() {
+  try {
+    await bridge("desktopUpdate");
+    desktopNote.value="已打开 Windows 更新中心，请在桌面窗口中确认。";
+  } catch (e) { desktopNote.value=String(e); }
+}
 const searching = ref(false),
   devices = ref<{ ip: string; id: string }[]>([]);
 async function discover() {
@@ -390,6 +397,10 @@ let autoFwBusy = false, autoInterval = 0;
 let fwLastDetect = 0;
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 const deviceFirmware = computed(() => deviceFirmwareVersion(state.value[10] || ""));
+// Only share the numeric firmware version. Never take a second serial lease.
+watch(()=>props.connected ? deviceFirmware.value : "",v=>{
+  if (localHost) void bridge("deviceVersion",{version:v || ""}).catch(()=>{});
+});
 function fwReadyMessage(number: string) {
   return `固件 ${number} 已自动拉取并通过校验，` +
     (autoFirmware.value ? "空闲时自动升级已配对的 USB 设备。" : "可手动上传，或开启空闲时自动安装。");
@@ -1003,11 +1014,13 @@ async function flashUsb() {
                 @change="setWebAutoInstall(($event.target as HTMLInputElement).checked)" />
                 自动安装已校验的页面更新（断开设备并空闲 60 秒后）</label>
               <small v-if="connected || uploading || flashing">自动安装会等待断开设备、停止烧录/投屏并保持空闲；也可手动更新。</small>
-              <button class="primary" v-if="available" :disabled="working || connected || busy || uploading || flashing" @click="install()">{{ webReady ? "安装并刷新" : "重试下载并安装" }}</button>
+              <button class="primary" v-if="available && !desktopRequired" :disabled="working || connected || busy || uploading || flashing" @click="install()">{{ webReady ? "安装并刷新" : "重试下载并安装" }}</button>
               <button v-if="hasBackup" :disabled="working || connected || busy || uploading || flashing" @click="install(true)">恢复上一版页面</button>
             </template>
             <small v-else>请在服务所在电脑通过 127.0.0.1 打开更新功能。</small>
-            <small>此处仅更新 WebUI。更新托盘、监控和烧录工具，请右键 PlugPet 托盘 → 桌面程序更新。旧版没有此入口时请下载完整包。</small>
+            <button v-if="localHost" :class="desktopRequired?'primary':'outline'" @click="checkDesktop">检查所有更新</button>
+            <small v-if="desktopNote" role="status">{{ desktopNote }}</small>
+            <small>更新中心会检查桌面程序、WebUI 和固件。安装桌面包不会刷写设备。</small>
             <a :href="releases" target="_blank" rel="noopener" style="color:var(--accent)">下载完整包（含服务程序） ↗</a>
           </section>
       </div>

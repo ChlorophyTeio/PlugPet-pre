@@ -18,7 +18,7 @@ import { storage } from "./files";
 import { autoIndexResources, describeIndex } from "./resourceIndex";
 import { watch, watchEffect } from "vue";
 import { onMounted, onUnmounted } from "vue";
-import { defaults, thresholds, type sample } from "./touch";
+import { defaults, defaultGpios, touchGpios, thresholds, type sample } from "./touch";
 import {
   buildCommand,
   defaultCommand,
@@ -36,6 +36,7 @@ function percent(v: number | null) {
 }
 const tuning = ref(false),
   pairs = ref(defaults()),
+  pins = ref(defaultGpios()),
   thresholdError = ref("");
 function addResource(raw: string, written: boolean) {
   text.value = raw;
@@ -205,18 +206,27 @@ const info = [
 ];
 function readThresholds() {
   try {
-    pairs.value = thresholds(text.value).values;
-    thresholdError.value = "";
+    const config = thresholds(text.value);
+    pairs.value = config.values;
+    pins.value = config.gpios;
+    thresholdError.value = config.invalidPins ? "引脚配置无效，请为三个按键选择不同的 GPIO。" : "";
   } catch (e) {
     thresholdError.value = String(e);
   }
 }
 watch(text, readThresholds, { immediate: true });
+function changePin(i: number, event: Event) {
+  const pin = Number((event.target as HTMLSelectElement).value);
+  const other = pins.value.indexOf(pin);
+  if (other >= 0) pins.value[other] = pins.value[i];
+  pins.value[i] = pin;
+  editThresholds();
+}
 function editThresholds() {
   try {
-    text.value = thresholds(text.value).update(pairs.value);
+    text.value = thresholds(text.value).update(pairs.value, pins.value);
     thresholdError.value = "";
-    status.value = "阈值已更新到工作区。点击「写入配置」保存到 TF 卡并重载。";
+    status.value = "触摸配置已更新到工作区。点击「写入配置」保存到 TF 卡并重载。";
     persist();
   } catch (e) {
     thresholdError.value = String(e);
@@ -524,7 +534,7 @@ async function transfer(write: boolean) {
     }
     if (
       !confirm(
-        "将通过 " + link.value + " 写入 config.txt（含触摸阈值、事件和资源索引），不传素材。写入后将重载设备，继续吗？",
+        "将通过 " + link.value + " 写入 config.txt（含触摸引脚、阈值、事件和资源索引），不传素材。写入后将重载设备，继续吗？",
       )
     ) {
       status.value = "已取消";
@@ -654,9 +664,6 @@ watch(
           </div>
         </section>
         <div v-if="tuning">
-          <p>
-            按下阈值越低越灵敏。松开值必须低于按下值。默认按下 15%，松开 5%。
-          </p>
           <p role="status" v-if="connected && !live && noReply">
             未收到触摸数据，正在自动重试。若 Monitor
             正在运行，请暂停高频插件。也可在串口终端发送
@@ -665,12 +672,15 @@ watch(
           <p v-if="live && !live[0].perChannel">
             设备返回全局阈值。若要独立调整三路阈值，请更新固件。
           </p>
+          <p v-if="text && live && live.some((c, i) => c.gpio !== pins[i])" class="warning" role="status">
+            设备采样引脚与所选不同。写入后请核对卡片顶部的实际 GPIO，若未改变请检查固件版本。
+          </p>
           <div class="sensors">
             <div v-for="(label, i) in ['左键', '中键', '右键']" :key="label">
               <div class="reading" :class="{ pressed: live?.[i].pressed }">
                 <div class="channel">
                   <strong
-                    >{{ label }} · GPIO{{ live?.[i].gpio ?? 4 + i }}</strong
+                    >{{ label }} · GPIO{{ live?.[i].gpio ?? pins[i] }}</strong
                   ><b>{{
                     live
                       ? live[i].pressed
@@ -731,6 +741,11 @@ watch(
                       : "未连接设备"
                 }}</small>
               </div>
+              <label>触摸引脚
+                <select :aria-label="label + '触摸引脚'" :disabled="!text || pending" :value="pins[i]" @change="changePin(i, $event)">
+                  <option v-for="pin in touchGpios" :key="pin" :value="pin">GPIO{{ pin }}</option>
+                </select>
+              </label>
               <label v-for="(field, j) in ['按下 %', '松开 %']"
                 >{{ field }}
                 <input
@@ -750,6 +765,7 @@ watch(
             <button
               :disabled="!live"
               @click="
+                pins = live!.map(c => c.gpio);
                 pairs = live!.flatMap((c) => [c.press, c.release]);
                 editThresholds();
               "
@@ -1132,6 +1148,7 @@ watch(
   border: 1px solid var(--line);
   border-radius: 12px;
 }
+.sensors select,
 .sensors input {
   width: 90px;
 }

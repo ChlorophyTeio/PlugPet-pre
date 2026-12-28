@@ -415,7 +415,8 @@ class Host {
         Require(verified,"发布清单校验失败");
         var info=(Map)parser.DeserializeObject(utf.GetString(manifest));
         int hostApi=(int)info["hostApi"];
-        Require((string)info["version"]==tag.Substring(tag.Length-6) && hostApi==6,"请下载完整包升级服务");
+        Require((string)info["version"]==tag.Substring(tag.Length-6),"发布版本与清单不一致");
+        Require(hostApi==7,"需要更新桌面程序，请打开「检查所有更新」。");
         byte[] html=Fetch(url+"PP_Assistant.html",8388608);
         Require(Digest(html)==(string)info["htmlSha256"] && utf.GetString(html).Contains("name=\"plugpet-version\" content=\""+info["version"]+"\""),"页面校验失败");
         return html;
@@ -514,6 +515,17 @@ class Host {
     }
     static object Api(Map b) {
         string op=(string)b["op"];
+        if(op=="deviceVersion") {
+            string v=(string)b["version"];
+            Require(v=="" || DesktopPackage.Valid(v),"设备版本无效");
+            endpoint.Write(8,v=="" ? 0 : Int32.Parse(v));
+            return new {ok=true};
+        }
+        if(op=="desktopUpdate") {
+            using(var child=Process.Start(new ProcessStartInfo(Path.Combine(root,"PlugPet.exe"),"--update"){
+                WorkingDirectory=root,UseShellExecute=false,CreateNoWindow=true})) {}
+            return new {ok=true};
+        }
         if(op=="webUpdate") return UpdatePage(b);
         if(op=="backgroundCast")return BackgroundCast.Api(b);
         if(op=="sdcardScan" || op=="sdcardCrc") return SdcardFiles(op,b);
@@ -659,12 +671,18 @@ class Host {
             return Listen(server,stop,page,"127.0.0.1",new Uri(origin).Port);
         }
     }
+    static System.IO.MemoryMappedFiles.MemoryMappedViewAccessor endpoint;
     static int Listen(HttpListener server,System.Threading.EventWaitHandle stop,byte[] page,string host,int port) {
         // A per-process endpoint for the native tray. Never expose a control URL.
         string name="Local\\PlugPet.WebUI."+Process.GetCurrentProcess().Id;
         using(var close=new System.Threading.EventWaitHandle(false,System.Threading.EventResetMode.AutoReset,name+".stop"))
         using(var map=System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(name,16))
-        using(var state=map.CreateViewAccessor()) {
+        using(var state=map.CreateViewAccessor())
+        using(var updates=System.IO.MemoryMappedFiles.MemoryMappedFile.CreateNew(DesktopSession.StatusName(root),16))
+        using(var status=updates.CreateViewAccessor()) {
+            endpoint=status;
+            status.Write(8,0);
+            status.Write(0,port);
             state.Write(4,host=="0.0.0.0"?1:0);
             state.Write(0,port);
             return ServeLoop(server,stop,page,host,port,close);

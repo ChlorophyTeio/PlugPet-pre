@@ -14,7 +14,7 @@ if (existsSync("../../release")) {
   const host = read("PlugPet.exe");
   writeFileSync("../../release/PP_Assistant.html", html);
   writeFileSync("../../release/manifest.json", JSON.stringify({
-    version, hostApi: 6, htmlSha256: digest(html),
+    version, hostApi: 7, htmlSha256: digest(html),
     hostSha256: digest(host),
     firmwareSha256: digest(firmware)
   }, null, 2) + "\n");
