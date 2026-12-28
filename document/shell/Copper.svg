@@ -1,0 +1,52 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="148mm" height="105mm" viewBox="0 0 148 105">
+  <title>PlugPet | 0° / 13° 铜箔定位与 1:1 裁切模板</title>
+  <style>
+    text{font-family:"Microsoft YaHei","Noto Sans CJK SC",sans-serif;fill:#142d3b;font-size:3px}
+    .head{font-size:5px;font-weight:bold}.sub{font-size:2.5px;fill:#466576}
+    .bold{font-weight:bold}.mid{text-anchor:middle}
+    .thin{stroke:#3b5b6d;stroke-width:.22;fill:none}
+    .pad{fill:#ce632d}.cut{fill:none;stroke:#151515;stroke-width:.12}
+  </style>
+  <rect width="148" height="105" fill="white"/>
+  <text x="8" y="11" class="head">PlugPet   /   铜箔触摸区</text>
+  <text x="140" y="11" class="sub" text-anchor="end">0° / 13°　·　mm</text>
+  <path d="M8 15H140" class="thin"/>
+  <text x="8" y="22" class="bold">顶部向下看　·　未装 PCB</text>
+  <g transform="translate(36 50)">
+    <rect x="-19.75" y="-21.2" width="39.5" height="42.4" rx="1.6" fill="#34576b"/>
+    <rect x="-17.7" y="-18.7" width="35.4" height="37.4" fill="#f0f5f6"/>
+    <path d="M-18.75 0H-17V13H-18.75ZM18.75 0H17V13H18.75ZM-6.5 18H6.5V20.2H-6.5Z" fill="#f0f5f6"/>
+    <path d="M-14.8 19.75H-8.2V21.2H-14.8ZM14.8 19.75H8.2V21.2H14.8Z" fill="white"/>
+    <path d="M-18.6 -5.95V11.25M-6.3 -20H6.3" fill="none" stroke="#a5d2da" stroke-width=".6" stroke-dasharray="1 .5"/>
+    <path d="M-18.75 .5V12.5M18.75 .5V12.5M-6 20.2H6" stroke="#ce632d" stroke-width=".85"/>
+    <g class="mid">
+      <text y="-13.4" class="sub">USB-C 后</text>
+      <text x="-12.4" y="-3" class="sub">TF</text>
+      <text x="-12.5" y="7.6" class="bold">左</text>
+      <text x="12.5" y="7.6" class="bold">右</text>
+      <text y="15.4" class="bold">中</text>
+      <text y="26" class="sub">直焊排针侧 / 前</text>
+    </g>
+  </g>
+  <text x="68" y="22" class="bold">铜箔裁切线　·　12 × 5　·　三片</text>
+  <g class="cut">
+    <rect x="68" y="28" width="12" height="5"/>
+    <rect x="90" y="28" width="12" height="5"/>
+    <rect x="112" y="28" width="12" height="5"/>
+  </g>
+  <g class="mid sub">
+    <text x="74" y="38">左 / GPIO4</text>
+    <text x="96" y="38">中 / GPIO5</text>
+    <text x="118" y="38">右 / GPIO6</text>
+  </g>
+  <text x="68" y="49" class="bold">将铜箔长边沿板边贴在槽底平面</text>
+  <text x="68" y="56">左右槽中心在底座中线前方 6.5 mm。</text>
+  <text x="68" y="62">中间槽位于两条卡臂之间。</text>
+  <text x="68" y="68">三片独立接线，焊点朝内并做绝缘。</text>
+  <text x="68" y="74">橙线表示贴铜位置，侧面高度按槽居中。</text>
+  <path d="M8 81H140" class="thin"/>
+  <text x="8" y="89" class="bold">打印选择 100% 原尺寸，关闭适应页面。</text>
+  <text x="8" y="95" class="sub">先测量右侧标尺。铜箔大小用于首件试装，触发效果需实测。</text>
+  <path d="M100 88V92M110 89V92M120 89V92M130 89V92M140 88V92M100 91H140" class="thin"/>
+  <text x="120" y="96" class="mid sub">40 mm</text>
+</svg>

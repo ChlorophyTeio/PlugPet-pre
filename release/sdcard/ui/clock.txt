@@ -16,8 +16,10 @@
 #   - 文本：text=、font=14|16|20|24|28|32、color=RRGGBB、
 #           align=left|center|right、valign=top|center|bottom、
 #           long=wrap|dot|scroll|circular|clip
-#   - RTC：label 写 rtc=1 时，text 作为 strftime 格式，每秒刷新
-#          （%H 时 %M 分 %S 秒 %Y 年 %m 月 %d 日）
+#   - 信号：label / button / bar / arc 可写 signal=clock|cpu|ram|psram|flash|wifi；
+#           clock 的 text 使用 strftime 格式（%H 时 %M 分 %S 秒 %Y 年 %m 月 %d 日），
+#           其余信号在 bar / arc 上自动显示百分比，文字模板可用 {value} / {name}；
+#           旧 label 的 rtc=1 仍兼容。
 #   - 图片：src=相对路径、zoom=100..（百分比）
 #   - bar：min= max= value=、bg=轨道色、ind=指示条色
 #   - arc：min= max= value=、bg=、ind=、width=线宽、start_angle= bg_end_angle=
@@ -25,7 +27,7 @@
 #   - button：text=、font=、color=、bg=、radius=
 #
 # 显示：上电/`sr` 不创建（按需加载）；`su:0` 显示（图层取 config 的 lv=，或
-#       `su:0,0` 动图下面 / `su:0,1` 动图上面）；`ef:1,rtc` 打开时钟刷新。
+#       `su:0,0` 动图下面 / `su:0,1` 动图上面）；`ef:1,rtc` 打开时钟和信号刷新。
 
 [ui]
 bg=1E1E1E
@@ -51,7 +53,7 @@ color=111111
 align=center
 valign=center
 text=%H:%M:%S
-rtc=1
+signal=clock
 
 # ---- 时-分（蓝） ----
 [rect]
@@ -72,7 +74,7 @@ color=111111
 align=center
 valign=center
 text=%H-%M
-rtc=1
+signal=clock
 
 # ---- 年/月/日（粉） ----
 [rect]
@@ -93,4 +95,4 @@ color=111111
 align=center
 valign=center
 text=%Y/%m/%d
-rtc=1
+signal=clock

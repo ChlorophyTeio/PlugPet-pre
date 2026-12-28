@@ -1,6 +1,7 @@
 # sysinfo.txt — 描述型 UI 组件演示（config.txt: [ui:1] dir=ui/sysinfo.txt）
 # 语法见 ui/clock.txt 顶部注释；本页用于验证 rect/label/image/bar/arc/line/button。
-# su:1 显示（config lv=0 → 动图下面，可用 su:1,1 放到动图上面）；数值是静态示例。
+# su:1 显示（config lv=0 → 动图下面，可用 su:1,1 放到动图上面）。
+# PSRAM / CPU / Flash 三项读取设备实时百分比并自动刷新，其余仅作布局示例。
 
 [ui]
 bg=101418
@@ -41,7 +42,8 @@ w=146
 h=20
 font=14
 color=BFD7FF
-text=PSRAM 42%
+text=PSRAM {value}%
+signal=psram
 
 [bar]
 x=80
@@ -54,6 +56,7 @@ ind=4AA3FF
 min=0
 max=100
 value=42
+signal=psram
 
 [label]
 x=80
@@ -62,7 +65,8 @@ w=146
 h=20
 font=14
 color=BFD7FF
-text=CPU 12%
+text=CPU {value}%
+signal=cpu
 
 [bar]
 x=80
@@ -75,6 +79,7 @@ ind=62D26F
 min=0
 max=100
 value=12
+signal=cpu
 
 [arc]
 x=86
@@ -87,6 +92,7 @@ width=8
 min=0
 max=100
 value=65
+signal=flash
 
 [label]
 x=158
@@ -97,7 +103,8 @@ font=16
 color=FFB300
 align=center
 valign=center
-text=65%
+text=Flash {value}%
+signal=flash
 
 [line]
 x=10

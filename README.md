@@ -12,13 +12,15 @@ PlugPet 是一款基于 ESP32-S3 的插件化桌宠。Windows 端的 **M 插件*
 | 我想做什么 | 从哪里开始 |
 |---|---|
 | 第一次组装 ESP32-S3 N16R8 和 ST7789 屏幕 | [接线与烧录](#快速上手) |
-| 已有固件，播放自己的 GIF | [WebUI 素材制作](PP_Assistant/README.md#制作素材并在设备播放) |
+| 已有固件，播放自己的 GIF | [WebUI 素材制作](PlugPet/PP_Assistant/README.md#制作素材并在设备播放) |
 | 直接使用 Windows 发布包 | [发布目录使用说明](release/README.md) |
-| 为桌宠添加新行为 | [M/R 插件开发](PP_Patch/README.md) · [宿主配置](PP_Monitor/README.md) |
+| 为桌宠添加新行为 | [M/R 插件开发](PlugPet/PP_Patch/README.md) · [宿主配置](PlugPet/PP_Monitor/README.md) |
 
 ---
 
-[接线与烧录](#快速上手) · [WebUI 使用说明](PP_Assistant/README.md) · [固件与串口指令](PP_drive/README.md) · [更新日志](CHANGELOG.md)
+[接线与烧录](#快速上手) · [WebUI 使用说明](PlugPet/PP_Assistant/README.md) · [固件与串口指令](PlugPet/PP_drive/README.md) · [更新日志](CHANGELOG.md)
+
+外壳模型、打印方向及触摸铜箔位置见[外壳装配说明](document/shell/README.md)。
 
 构建验证和实机验收见[项目检查](document/项目检查.md)。
 
@@ -74,7 +76,7 @@ ESP32-S3 的 TF 卡使用 **4 位 SDMMC**。卡座应引出 CMD 与四条 DAT �
 CMD 和 DAT0–DAT3 各用约 10 kΩ 上拉到 3V3。卡座已经带上拉时可沿用。
 [Espressif SD 卡上拉说明](https://docs.espressif.com/projects/esp-idf/en/stable/esp32s3/api-reference/peripherals/sd_pullup_requirements.html)
 
-完整的 GPIO 定义见 [board_pins.h](PP_drive/main/board_pins.h)。
+完整的 GPIO 定义见 [board_pins.h](PlugPet/PP_drive/main/board_pins.h)。
 
 #### USB 转串口
 
@@ -110,11 +112,11 @@ release\PlugPetFlash.exe --stage    :: 只从 PP_drive 构建目录刷新 PP_Fir
 
 #### 从源码编译并烧录（PlatformIO）
 
-1. 安装 VS Code 的 **PlatformIO IDE** 扩展，打开仓库里的 `PP_drive/` 文件夹。
+1. 安装 VS Code 的 **PlatformIO IDE** 扩展，打开仓库里的 `PlugPet/PP_drive/` 文件夹。
 2. 用数据线连接开发板。在 PlatformIO 终端执行 `pio device list`，记下新增的 COM 口。烧录前关闭占用该端口的监视器、上位机连接或插件宿主。
 3. 在 **Project Tasks** 里展开 `esp32s3_n16r8`，依次点 **Build → Upload → Monitor**。首次烧录使用 **Upload**，一并写入引导程序和分区表。
 
-也可在 `PP_drive/` 的 PlatformIO 终端执行以下命令，将 `COM7` 替换为实际串口。
+也可在 `PlugPet/PP_drive/` 的 PlatformIO 终端执行以下命令，将 `COM7` 替换为实际串口。
 
 ```powershell
 pio device list
@@ -126,7 +128,7 @@ pio device monitor -e esp32s3_n16r8 --port COM7 --echo --eol LF
 - **停在 `Connecting…`**：CH340N 手动下载版可按住 **BOOT**，轻按并松开 **RESET/EN**，再松开 **BOOT**，然后重试 Upload。ESP32-S3 下载时 GPIO46 应悬空或保持低电平。烧完若还停在下载模式，松开 BOOT 后单按 RESET 重启。
   [Espressif 下载模式说明](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/advanced-topics/boot-mode-selection.html)
 - **没有 COM 口**：在设备管理器确认插拔时是否出现新串口，再排查数据线、USB 口和板载转串口驱动。
-- **编译报 `No module named 'idf_component_manager'`**：按构建日志确认虚拟环境路径，见 [PlatformIO 常见错误](PP_drive/README.md#windows-首次配置缺少组件管理器)。原生 ESP-IDF 用户可用 [固件目录里的批处理](PP_drive/README.md#原生-esp-idf)。
+- **编译报 `No module named 'idf_component_manager'`**：按构建日志确认虚拟环境路径，见 [PlatformIO 常见错误](PlugPet/PP_drive/README.md#windows-首次配置缺少组件管理器)。原生 ESP-IDF 用户可用 [固件目录里的批处理](PlugPet/PP_drive/README.md#原生-esp-idf)。
 
 ### 3. 准备资源并验证设备
 
@@ -167,10 +169,13 @@ PP_Monitor.exe --demo-watch
 
 双击 `PP_Monitor.exe` 后不会弹出控制台，只在通知区域（任务栏隐藏区）显示右下角带摄像机标记的独立图标：**右键**只有「重载」和「退出」，**双击**显示
 黑底等宽字体的日志窗口（包含启动日志）。**点 X 只隐藏窗口，程序继续在
-托盘运行**，退出必须使用右键菜单。`--console` 用于保持真实控制台可见的
+托盘运行**，退出必须使用右键菜单。把 `config.json` 顶层的
+`"hidden_start"` 设为 `true` 后改为全隐藏启动：没有托盘图标和窗口，
+启动时会关闭同一路径的旧实例并保留新实例，只能从任务管理器结束进程；
+该开关只在启动时读取。`--console` 用于保持真实控制台可见的
 调试模式。`PP_Monitor.exe` 默认自动扫描 COM 口并握手；`--plugin-selftest`
 可离线检查插件；`--demo HELLO` 和 `--demo-watch` 用于有设备连接时测试
-字母雨和金币雨。
+打字模式和观影模式。
 
 ---
 
@@ -189,6 +194,7 @@ PP_Monitor.exe --demo-watch
 │            概率仲裁（最高且 ≥ 阈值）+ 冷却              │
 │   ┌────────────────────┴────────────────────┐         │
 │   │ R 插件（执行型）                         │         │
+│   │   typewriter  → 打字机（三行滚动）       │         │
 │   │   letter_rain → 打字字母雨               │         │
 │   │   coin_rain   → 金币字母雨               │         │
 │   └────────────────────┬────────────────────┘         │
@@ -208,7 +214,7 @@ PP_Monitor.exe --demo-watch
 | 类型 | 职责 | 生命周期 | 内置插件 |
 |---|---|---|---|
 | **M**（Monitor） | 周期分析用户行为，用 `report_probability()` 报告各模式概率 | 加载后常驻，按 `analysis_interval_ms` 并行分析 | `activity`、`watching` |
-| **R**（Executor） | 被模式激活后执行动作（串口指令、动态组件等） | 仅当绑定模式胜出时启用，冷却后可能被停用 | `letter_rain`、`coin_rain`、`response` |
+| **R**（Executor） | 被模式激活后执行动作（串口指令、动态组件等） | 仅当绑定模式胜出时启用，冷却后可能被停用 | `typewriter`、`letter_rain`、`coin_rain`、`response` |
 
 宿主每 `analysis_interval_ms`（默认 5 s）让所有 M 在独立线程中**并行分析**，
 取概率最高且 ≥ `min_probability`（默认 50）的模式，启用该模式绑定的 R，
@@ -217,7 +223,7 @@ PP_Monitor.exe --demo-watch
 
 ### 插件 ABI v4
 
-插件是导出 `plugin_get_api()` 的 DLL，通过 `PP_Patch/include/plugin_api.h`
+插件是导出 `plugin_get_api()` 的 DLL，通过 `PlugPet/PP_Patch/include/plugin_api.h`
 与宿主交互：
 
 - `manifest`：`display_name` / `description` / `kind` / `inputs` / `outputs`，
@@ -235,34 +241,16 @@ M 的一个模式输出口只连接一个 R，一个 R 可被多个 M 连接；�
 ## 目录结构
 
 ```
-PlugPet/
-├─ PP_drive/                 ESP32-S3 固件（在 VS Code 中打开此目录）
-│  ├─ platformio.ini          PlatformIO 开发板、工具链与串口设置
-│  ├─ boards/plugpet_n16r8.json  N16R8 板型定义
-│  ├─ sdkconfig.defaults      Flash、PSRAM、LVGL 等 ESP-IDF 配置
-│  ├─ partitions.csv          Flash 分区表
-│  ├─ main/main.c             显示 / 配置 / 动画缓存 / LVGL / 串口 / 事件
-│  ├─ main/board_pins.h       屏幕、SD 卡和触摸引脚
-│  ├─ main/idf_component.yml  LVGL 依赖
-│  └─ README.md               固件详细文档
-│
-├─ PP_Monitor/                M/R 插件宿主（托盘静默 + 日志窗口）
-│  ├─ main.cpp                生命周期与自检入口
-│  ├─ inc/ src/               键盘钩子 / 插件宿主 / 串口
-│  ├─ config.json             M/R 列表、绑定、冷却、行为
-│  └─ README.md               宿主与配置说明
-│
-├─ PP_Patch/                  插件源码
-│  ├─ include/plugin_api.h    插件 ABI v4
-│  ├─ M_patch/Activity Monitor/
-│  ├─ M_patch/Watching Monitor/
-│  ├─ R_patch/Letter Rain/
-│  ├─ R_patch/Coin Rain/
-│  └─ R_patch/Response/        可配置的通用响应 DLL
-│
-├─ PP_Assistant/              WebUI 编辑器、宿主和串口桥接
-├─ PP_Tray/                   托盘和桌面更新模块
-│
+仓库根目录/
+├─ PlugPet/                   固件与 Windows 程序源码
+│  ├─ PP_drive/              ESP32-S3 固件，PlatformIO 与 ESP-IDF 在此构建
+│  ├─ PP_Tray/                托盘与更新模块
+│  ├─ PP_Assistant/           Vue 编辑器、本机服务及串口桥接
+│  ├─ PP_Monitor/             Windows 插件宿主
+│  └─ PP_Patch/               插件 ABI、示例及 M/R 插件源码
+├─ shared/                    上位机与宿主共享的串口代码
+├─ shell/                     SolidWorks 零件、装配体和 STL 打印模型
+├─ document/shell/            外壳装配说明和铜箔裁切模板
 ├─ utils/                     资源与测试工具
 │  ├─ img2esp.py              图片/帧序列 → .espimg
 │  ├─ gif2img.py              GIF → 逐帧 PNG
@@ -277,10 +265,10 @@ PlugPet/
 │  ├─ PP_Monitor/             PP_Monitor.exe + M/R 插件 + 配置
 │  └─ sdcard/                 SD 卡内容 + 助手工作副本（单一来源）
 │     ├─ config.txt           索引配置（动画 / 图片 / UI / 事件 / 常驻）
-│     ├─ anim/                7 组 .espimg 动画
+│     ├─ anim/                8 组 .espimg 动画
 │     ├─ ui/                  7 个描述型界面（clock / sysinfo / 测试页）
 │     └─ img/  fonts/  sys/   预留图片、LVGL 字体盘、系统文件
-├─ build_release.bat          构建上位机、宿主和 5 个插件并装配
+├─ build_release.bat          构建上位机、宿主和 6 个插件并装配
 ├─ LICENSE                    Apache-2.0
 └─ README.md
 ```
@@ -290,13 +278,20 @@ PlugPet/
 ## Windows 从源码构建
 
 ```bat
-:: 编译上位机、宿主及 5 个插件，输出到 release\
+:: 以下命令均从仓库根目录执行。修改前端后先更新 HTML
+pushd PlugPet\PP_Assistant
+call npm ci
+call npm run build
+popd
+
+:: 编译上位机、宿主及 6 个插件，输出到 release\
 build_release.bat
 build_release.bat "D:\PlugPet 发布"
 
 :: 单独构建 PP_Monitor（从 Git Bash 调用时需显式指定 SHELL）
-cd PP_Monitor
+pushd PlugPet\PP_Monitor
 make SHELL=cmd.exe
+popd
 
 ```
 
@@ -337,7 +332,7 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 ```
 
 - 动画最多 16 个（`[anim:0..15]`），静态图 8 个，UI 界面 8 个
-- 动画帧缓存全放 PSRAM，切换动画零 SD I/O；缓存上限 6 MB，LRU 淘汰
+- 短动画整段缓存到 PSRAM；较大但能完整放入缓存预算的 RGBA 动画（每像素 3 字节）改为紧凑全帧缓存，将 RGB565 与压缩后的 alpha 通道分开存放，播放时在内存中解码并直接写出各镜像方向，下一帧在刷屏等待期间预解码，不再逐帧读卡。仍然放不下的超大动画用两块缓冲从 TF 卡流式播放。缓存总上限 6 MB，LRU 淘汰；放不下或分配失败时回退流式播放
 - `.espimg` = 32 B 头（`ESPI` magic / 尺寸 / CRC32 / 格式）+ 像素；
   `format=0` 为 RGB565，`format=1` 为 RGB565 + alpha8（透明背景）
 
@@ -345,12 +340,14 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 
 | 指令 | 作用 |
 |---|---|
-| `sa:<idx>[,x,y,m,times,stop,clean[,back]]` | 播放动画：位置 / 镜像 / 次数 / 暂停帧 / 清除帧 / 播完回包 |
+| `sa:<idx>[,x,y,m,times,stop,clean[,back[,ov]]]` | 播放动画：位置 / 镜像 / 次数 / 暂停帧 / 清除帧 / 播完回包 / `ov=1` 保留上一画面叠加 |
 | `sa:stop` / `sa:list` | 停止播放 / 列出动画与缓存状态 |
+| `pl:img,<n>,<x>,<y>,<w>,<h>,<m>,<ov>` | 显示图片；空位置用配置值，宽高为 0 用原尺寸，`ov=1` 保留上一画面叠加 |
 | `pl:anim,<n>` / `ul:anim,<n>` | 预加载 / 卸载动画（`anim` 可分片后台加载） |
 | `ul:all` / `ul:n,<class>,<num>` | 清空非常驻资源 / 只保留指定资源 |
-| `su:<idx>[,<lv>]` | 显示描述型 UI，可临时覆盖图层 |
-| `ml:c,<num>,<kind>,<属性>,<mov>,<lv>,<ak>` | 创建/修改动态 LVGL 组件（字母雨、金币雨） |
+| `su:<idx>[,<lv>[,<ov>[,<x>,<y>]]]` | 显示描述型 UI，可临时覆盖图层；`ov=1` 保留当前画面并叠在最前 |
+| `clr:<ui\|anim\|img\|all>` | 仅隐藏全部界面 / 动画和冻结叠加快照 / 图片 / 全部画面，不卸载资源或动态组件 |
+| `ml:c,<num>,<kind>,<属性>,<mov>,<lv>,<ak>` | 创建/修改动态 LVGL 组件（打字机、字母雨、金币雨） |
 | `ml:k,<num>` / `ml:k,all` | 销毁动态组件 |
 | `ev:<0..12>` | 触发用户事件（L/M/R 的 U/D/B/O、upSD） |
 | `cn:ram` / `cn:esp` | 查询 PSRAM / 握手（回 `bk:esp`） |
@@ -363,9 +360,14 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 
 `release/sdcard/ui/*.txt` 用 `key=value` 描述整屏 240×240 界面，支持
 `[rect]` `[label]` `[image]` `[bar]` `[arc]` `[line]` `[button]`，
-颜色、透明度、圆角、字体（Montserrat 14–32）、对齐、长文本模式、RTC
-时间等。上电和 `sr` 不会创建这些界面，只有 `su:X` 时才按需加载，
+颜色、透明度、圆角、字体（Montserrat 14–32）、对齐、长文本模式和实时
+信号等。文字、按钮可显示日期时间或设备指标，进度条和圆弧可自动显示 CPU、
+RAM、PSRAM、Flash 或 Wi-Fi 百分比；信号字段为 `signal=clock|cpu|ram|psram|flash|wifi`。上电和 `sr` 不会创建这些界面，只有 `su:X` 时才按需加载，
 `ul:ui,X` 可完全卸载。
+
+控件还可设 `rotate=0..359`（顺时针）和 `mirror=x|y|xy`，绕控件图层框中心先镜像再旋转；实时信号、角点缩放、设备端快照渲染与旧工程默认值保持兼容。控件变换字段需要 ppnet-261207 或更新固件，整屏显示方向仍由系统设置控制。
+
+无线投屏与 Windows 后台串流可在投屏前开启「背景抠色」，透明区域在设备上显示为黑色；投屏显示期间暂时遮住桌宠，停止或断线后恢复。具体网络说明见 [投屏与后台串流](release/NETWORK.md)。
 
 ### 资源流水线
 
@@ -388,9 +390,9 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 
 ## 用插件配置打字动画
 
-先把待机动画和打字动画复制到 TF 卡。在 **监控助手** 选中 **通用响应** 节点，分别设置激活、停止输入和退出时的动作。点击「动画」或「界面」可轮换工作区资源，也可以粘贴指令编辑器生成的命令。将等待时间设为 `5000` 毫秒，点击 **保存响应**。
+发布包默认把活动监控的打字模式连接到[打字机](PlugPet/PP_Patch/R_patch/Typewriter/README.md)。将 `release/sdcard/` 中的配置和素材同步到 TF 卡，打开「插件管理 → 插件参数 → 打字机」设置动画编号、字号、文字颜色、文本框底色、边框颜色和背景透明度。固件 261221 起支持三行整体上滚。插件会显示全局按键，输入敏感信息前请暂停监控。
 
-点击活动监控的输出口，再点击通用响应的 **打字** 输入口，即可将这条连接从字母雨改为通用响应。运行插件宿主后，识别到打字模式时播放激活动画。停止按键 5 秒后执行延时动作，再次输入时重新激活。宿主切换模式并停用插件时执行退出动作。详见 [通用响应配置](PP_Patch/README.md#通用响应)。
+只需要切换动画时，可在响应连线中改接[通用响应](PlugPet/PP_Patch/README.md#通用响应)，再设置进入、延迟和退出指令。
 
 ## PP_Monitor 配置要点
 
@@ -398,6 +400,7 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 
 ```json
 {
+  "hidden_start": false,
   "analysis_interval_ms": 5000,
   "min_probability": 50,
   "monitors": [
@@ -422,6 +425,7 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 }
 ```
 
+- **`hidden_start`**：`true` 时全隐藏启动——不显示托盘图标和窗口（只能在任务管理器结束），启动时自动关闭同一路径的旧实例并保留新实例
 - **`bindings`**：模式 → R 列表；存在 `links` 时优先按 `(monitor, mode)` 精确匹配
 - **`behaviors`**：M 命中后、启用 R 前顺序执行 `serial` / `delay` / `wait_serial` / `log`
 - **`persist`**：分析失败时是否沿用上次 R（PP_Assistant 的“分析失败沿用”开关）
@@ -461,10 +465,10 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 
 ## 相关文档
 
-- [固件配置、串口指令与 LVGL 显示](PP_drive/README.md)
-- [插件宿主时序与配置](PP_Monitor/README.md)
-- [M/R 插件开发与 ABI](PP_Patch/README.md)
-- [图形化助手各页面说明](PP_Assistant/README.md)
+- [固件配置、串口指令与 LVGL 显示](PlugPet/PP_drive/README.md)
+- [插件宿主时序与配置](PlugPet/PP_Monitor/README.md)
+- [M/R 插件开发与 ABI](PlugPet/PP_Patch/README.md)
+- [图形化助手各页面说明](PlugPet/PP_Assistant/README.md)
 - [串口功能指令表（Excel）](document/功能指令表.xlsx)
 
 维护者在本地提交后，可以用仓库根目录的 `push_git.bat` 推送两个仓库。指定 `pre` 或 `main` 参数可分别推送到 `yukModule/PlugPet:pre` 或 `ChlorophyTeio/PlugPet-pre:main`。

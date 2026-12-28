@@ -17,26 +17,29 @@ __pycache__/
 
 # ---------- PP_drive（ESP-IDF 固件工程）----------
 # 编译产物，可用 build.bat 重新生成
-PP_drive/build/
+PlugPet/PP_drive/build/
 # 组件管理器按 main/idf_component.yml + dependencies.lock 自动下载
-PP_drive/managed_components/
+PlugPet/PP_drive/managed_components/
 # 由 sdkconfig.defaults 生成
-PP_drive/sdkconfig
-PP_drive/sdkconfig.old
+PlugPet/PP_drive/sdkconfig
+PlugPet/PP_drive/sdkconfig.old
 assets/output
 
 # ---------- PP_Monitor（M/R 插件宿主）----------
-PP_Monitor/PP_Monitor.exe
-PP_Monitor/obj/
+PlugPet/PP_Monitor/PP_Monitor.exe
+PlugPet/PP_Monitor/obj/
 
 # ---------- PP_Patch（插件源码，编译产物）----------
-PP_Patch/**/obj/
-PP_Patch/**/*.dll
+PlugPet/PP_Patch/**/obj/
+PlugPet/PP_Patch/**/*.dll
 
 
 # ---------- 本地调试 / 临时目录 ----------
 temp/
 CLAUDE.md
+AGENT.md
+Task
+AGENTS.md
 
 # ---------- IDE 配置（含本机绝对路径）----------
 .vscode/

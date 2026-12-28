@@ -1,15 +1,14 @@
 # PlugPet Windows 发布目录
 
-推荐双击 **PlugPet.exe**，默认启动行为监控。双击托盘图标打开控制面板，右键可独立启停监控和 WebUI、设置端口和局域网访问、打开烧录工具。关闭浏览器保留后台服务。切换端口或退出前，请断开串口，停止投屏并等待烧录和更新完成。设置保存在 PlugPet.ini 和 webui.port。独立启动脚本仍可使用。
-
-
 ## 启动和退出
 
 右键托盘 → **桌面程序更新** → **一键更新**。先保存编辑、断开设备，停止投屏和烧录。程序从 GitHub 获取更高编号的 Windows 正式包，校验后重启托盘并恢复之前开启的模块。浏览器中已打开的页面请手动刷新。旧托盘没有该菜单时，首次需安装带 PlugPet.exe 的完整包。
 
-更新保留 PlugPet.ini、webui.port、监控配置、插件参数、配对信息、自定义插件及整个 sdcard 目录。请勿用自定义 DLL 覆盖五个内置插件的同名文件。随包 firmware.bin 会一起更新，设备固件仍由「固件升级」管理。仅更新页面可选「WebUI 更新」。
+更新保留 PlugPet.ini、webui.port、监控配置、插件参数、配对信息、自定义插件及整个 sdcard 目录。请勿用自定义 DLL 覆盖六个内置插件的同名文件。随包 firmware.bin 会一起更新，设备固件仍由「固件升级」管理。仅更新页面可选「WebUI 更新」。
 
 如果升级中意外断电，重新打开 PlugPet.exe 会尝试恢复。恢复完成前保留 .plugpet-update 目录。若托盘无法启动，关闭关联程序后从原目录运行 PlugPet.exe --update。
+
+推荐双击 **PlugPet.exe**，默认启动行为监控。双击托盘图标打开控制面板，右键可独立启停监控和 WebUI、设置端口和局域网访问、打开烧录工具。关闭浏览器保留后台服务。切换端口或退出前，请断开串口，停止投屏并等待烧录和更新完成。设置保存在 PlugPet.ini 和 webui.port。独立启动脚本仍可使用。
 
 想临时播放视频？升级到 ppnet-3.1 后，在「网络与系统」无线连接，再打开「无线投屏」。选择「选择视频并后台播放」后可以关闭浏览器，保留服务窗口。详见[操作步骤](NETWORK.md)。
 
@@ -29,9 +28,16 @@ release/
   PP_Firmware/
     firmware.bin        正式应用，供 OTA 和 USB 烧录使用
     TF_GPIO.md          空卡座测试说明
-  PP_Monitor/           插件宿主（托盘常驻）、配置和五个 DLL
+   PP_Monitor/           插件宿主（托盘常驻）、配置和六个 DLL
   sdcard/               工具读写的工作副本（config.txt + anim/img/ui/fonts/sys）
+  外壳/                 打印用 STL，顶盖通用，底座四选一
 ```
+
+打印时从 [外壳](外壳/) 选择 `顶盖.STL` 和一个底座，保持文件朝向与 100% 比例。13° 仰角底座有未增高、增高 2.5 mm 和增高 5 mm 三版，增高量按垂直桌面的方向计算，整圈落地面贴热床。原 `13度仰角底座.STL` 对应增高 5 mm 版。`辅助焊接屏幕.STL` 是可选的焊接定位工具。
+
+启动 `release\PP_Monitor\PP_Monitor.exe` 后，右键 PlugPet 托盘图标可以统一控制
+WebUI、选择 WebUI 端口并打开 `PlugPetFlash.exe`。端口会保存在 `webui.port`；
+也可以继续使用 `Start_WebUI.bat` 启动 WebUI。
 
 运行根目录的 `build_release.bat` 可重新构建。传入输出目录可生成独立的发布副本，
 例如 `build_release.bat "D:\PlugPet 发布"`。已有的监控配置、插件配置和 `sdcard`

@@ -33,11 +33,12 @@ if errorlevel 1 (
 pushd "%~dp0"
 if errorlevel 1 exit /b 1
 set "ROOT=%CD%"
+set "SRC=%CD%\PlugPet"
 set "STEP=Build plugins"
 call :plugins build
 if not "%ERRORLEVEL%"=="0" goto fail
 set "STEP=Build PP_Monitor"
-call :build "%ROOT%\PP_Monitor"
+call :build "%SRC%\PP_Monitor"
 if not "%ERRORLEVEL%"=="0" goto fail
 
 set "STEP=Prepare release directory"
@@ -50,14 +51,14 @@ call :plugins publish
 if not "%ERRORLEVEL%"=="0" goto fail
 
 set "STEP=Publish PP_Monitor"
-call :copy_file "%ROOT%\PP_Monitor\PP_Monitor.exe" "%MON%\PP_Monitor.exe"
+call :copy_file "%SRC%\PP_Monitor\PP_Monitor.exe" "%MON%\PP_Monitor.exe"
 if not "%ERRORLEVEL%"=="0" goto fail
 call :seed "%ROOT%\release\PP_Monitor\config.json" "%MON%\config.json"
 if not "%ERRORLEVEL%"=="0" goto fail
 set "STEP=Build PlugPet and publish WebUI"
-call "%ROOT%\PP_Assistant\build_host.bat" "%OUT%"
+call "%SRC%\PP_Assistant\build_host.bat" "%OUT%"
 if not "%ERRORLEVEL%"=="0" goto fail
-call :copy_file "%ROOT%\PP_Assistant\PP_Assistant.html" "%OUT%\PP_Assistant.html"
+call :copy_file "%SRC%\PP_Assistant\PP_Assistant.html" "%OUT%\PP_Assistant.html"
 if not "%ERRORLEVEL%"=="0" goto fail
 call :seed "%ROOT%\release\Start_WebUI.bat" "%OUT%\Start_WebUI.bat"
 if not "%ERRORLEVEL%"=="0" goto fail
@@ -92,6 +93,8 @@ call :plugin "%~1" "M_patch\Activity Monitor" "M_patch\activity" m_activity.dll 
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :plugin "%~1" "M_patch\Watching Monitor" "M_patch\watching" m_watching.dll watching_config.json
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
+call :plugin "%~1" "R_patch\Typewriter" "R_patch\typewriter" typewriter.dll typewriter_config.json
+if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :plugin "%~1" "R_patch\Letter Rain" "R_patch\letter_rain" letter_rain.dll letter_rain_config.json
 if not "%ERRORLEVEL%"=="0" exit /b %ERRORLEVEL%
 call :plugin "%~1" "R_patch\Coin Rain" "R_patch\coin_rain" coin_rain.dll coin_rain_config.json
@@ -100,7 +103,7 @@ call :plugin "%~1" "R_patch\Response" "R_patch\response" response.dll response_c
 exit /b %ERRORLEVEL%
 
 :plugin
-set "SOURCE=%ROOT%\PP_Patch\%~2"
+set "SOURCE=%SRC%\PP_Patch\%~2"
 if /I "%~1"=="build" goto build_plugin
 set "DEST=%MON%\%~3"
 if not exist "%DEST%\." (
