@@ -13,6 +13,7 @@ PP_Patch/
   devkit/                             可编译的 M/R 最小示例
   M_patch/Activity Monitor/            m_activity.dll  行为概率
   M_patch/Watching Monitor/            m_watching.dll  全屏观影
+  R_patch/Typewriter/                  typewriter.dll  打字机（三行滚动）
   R_patch/Letter Rain/                 letter_rain.dll 打字字母雨
   R_patch/Coin Rain/                   coin_rain.dll   金币字母雨
   R_patch/Response/                    response.dll    通用响应
@@ -20,7 +21,7 @@ PP_Patch/
 
 ## 通用响应
 
-`response.dll` 是 ABI v4 的 R 插件。发布包默认注册该插件，初始绑定沿用字母雨和金币雨。保留旧版宿主配置的用户可将 [发布包配置](../../release/PP_Monitor/config.json) 中名为 `response` 的条目合并到 `executors`，再重载宿主。
+`response.dll` 是 ABI v4 的 R 插件。发布包默认注册该插件，默认打字绑定[打字机](R_patch/Typewriter/README.md)，观影绑定金币雨。保留旧版宿主配置的用户可将 [发布包配置](../../release/PP_Monitor/config.json) 中名为 `response` 的条目合并到 `executors`，再重载宿主。
 
 在上位机「监控助手」选中「通用响应」，可编辑 [response_config.json](R_patch/Response/response_config.json)。每个动作是一条 UTF-8 串口命令，最多 255 字节。
 
@@ -112,6 +113,7 @@ PP_Patch/
 ```
 M_patch/activity/{m_activity.dll, activity_config.json}
 M_patch/watching/{m_watching.dll, watching_config.json}
+R_patch/typewriter/{typewriter.dll, typewriter_config.json}
 R_patch/letter_rain/{letter_rain.dll, letter_rain_config.json}
 R_patch/coin_rain/{coin_rain.dll, coin_rain_config.json}
 ```
@@ -191,7 +193,7 @@ cd release\PP_Monitor
 PP_Monitor.exe --plugin-selftest
 ```
 
-流程：3 个按键 → 分析出 typing → 启用 letter_rain → 冷却后无 typing 停用 →
+流程：3 个按键 → 分析出 typing → 启用 typewriter → 冷却后无 typing 停用 →
 模拟全屏 → watching → 启用 coin_rain（生成金币）→ 销毁。
 期望 `letter>0 coin>0 kill>0` / `PASS`。
 

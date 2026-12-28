@@ -43,6 +43,6 @@
 
 ## 托盘桌面更新
 
-桌面更新以本地 manifest.json 的 version 为准，读取 yukModule/PlugPet 的 Latest 正式版。按 firmware-main-YYMMNN 打标签，附件名必须为 PlugPet-Windows-x64-YYMMNN.zip。ZIP 根目录或其中的 release/ 目录需要包含完整 Windows 程序、五个内置插件、PlugPet.exe、manifest.json、PP_Assistant.html 和 PP_Firmware/firmware.bin。使用同一批次最终构建的清单和文件，打包后不得再次转换换行符。全新安装包仍应提供默认配置和素材。
+桌面更新以本地 manifest.json 的 version 为准，读取 yukModule/PlugPet 的 Latest 正式版。按 firmware-main-YYMMNN 打标签，附件名必须为 PlugPet-Windows-x64-YYMMNN.zip。ZIP 根目录或其中的 release/ 目录需要包含完整 Windows 程序、六个内置插件、PlugPet.exe、manifest.json、PP_Assistant.html 和 PP_Firmware/firmware.bin。使用同一批次最终构建的清单和文件，打包后不得再次转换换行符。全新安装包仍应提供默认配置和素材。
 
 上传前在 PP_Tray 中运行 test_update.bat release ..\..\release，确认随包程序和清单匹配。更新时只读取明确列出的程序文件，拒绝同号和旧版。用户资源不会被发布包中的示例覆盖。当前没有将下载的固件自动烧录到设备的操作。

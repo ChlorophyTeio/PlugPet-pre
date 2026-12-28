@@ -175,7 +175,7 @@ PP_Monitor.exe --demo-watch
 该开关只在启动时读取。`--console` 用于保持真实控制台可见的
 调试模式。`PP_Monitor.exe` 默认自动扫描 COM 口并握手；`--plugin-selftest`
 可离线检查插件；`--demo HELLO` 和 `--demo-watch` 用于有设备连接时测试
-字母雨和金币雨。
+打字模式和观影模式。
 
 ---
 
@@ -194,6 +194,7 @@ PP_Monitor.exe --demo-watch
 │            概率仲裁（最高且 ≥ 阈值）+ 冷却              │
 │   ┌────────────────────┴────────────────────┐         │
 │   │ R 插件（执行型）                         │         │
+│   │   typewriter  → 打字机（三行滚动）       │         │
 │   │   letter_rain → 打字字母雨               │         │
 │   │   coin_rain   → 金币字母雨               │         │
 │   └────────────────────┬────────────────────┘         │
@@ -213,7 +214,7 @@ PP_Monitor.exe --demo-watch
 | 类型 | 职责 | 生命周期 | 内置插件 |
 |---|---|---|---|
 | **M**（Monitor） | 周期分析用户行为，用 `report_probability()` 报告各模式概率 | 加载后常驻，按 `analysis_interval_ms` 并行分析 | `activity`、`watching` |
-| **R**（Executor） | 被模式激活后执行动作（串口指令、动态组件等） | 仅当绑定模式胜出时启用，冷却后可能被停用 | `letter_rain`、`coin_rain`、`response` |
+| **R**（Executor） | 被模式激活后执行动作（串口指令、动态组件等） | 仅当绑定模式胜出时启用，冷却后可能被停用 | `typewriter`、`letter_rain`、`coin_rain`、`response` |
 
 宿主每 `analysis_interval_ms`（默认 5 s）让所有 M 在独立线程中**并行分析**，
 取概率最高且 ≥ `min_probability`（默认 50）的模式，启用该模式绑定的 R，
@@ -264,10 +265,10 @@ M 的一个模式输出口只连接一个 R，一个 R 可被多个 M 连接；�
 │  ├─ PP_Monitor/             PP_Monitor.exe + M/R 插件 + 配置
 │  └─ sdcard/                 SD 卡内容 + 助手工作副本（单一来源）
 │     ├─ config.txt           索引配置（动画 / 图片 / UI / 事件 / 常驻）
-│     ├─ anim/                7 组 .espimg 动画
+│     ├─ anim/                8 组 .espimg 动画
 │     ├─ ui/                  7 个描述型界面（clock / sysinfo / 测试页）
 │     └─ img/  fonts/  sys/   预留图片、LVGL 字体盘、系统文件
-├─ build_release.bat          构建上位机、宿主和 5 个插件并装配
+├─ build_release.bat          构建上位机、宿主和 6 个插件并装配
 ├─ LICENSE                    Apache-2.0
 └─ README.md
 ```
@@ -283,7 +284,7 @@ call npm ci
 call npm run build
 popd
 
-:: 编译上位机、宿主及 5 个插件，输出到 release\
+:: 编译上位机、宿主及 6 个插件，输出到 release\
 build_release.bat
 build_release.bat "D:\PlugPet 发布"
 
@@ -346,7 +347,7 @@ touchLD=[sa:1,6,70,x,2,,,b],[ul:all]
 | `ul:all` / `ul:n,<class>,<num>` | 清空非常驻资源 / 只保留指定资源 |
 | `su:<idx>[,<lv>[,<ov>[,<x>,<y>]]]` | 显示描述型 UI，可临时覆盖图层；`ov=1` 保留当前画面并叠在最前 |
 | `clr:<ui\|anim\|img\|all>` | 仅隐藏全部界面 / 动画和冻结叠加快照 / 图片 / 全部画面，不卸载资源或动态组件 |
-| `ml:c,<num>,<kind>,<属性>,<mov>,<lv>,<ak>` | 创建/修改动态 LVGL 组件（字母雨、金币雨） |
+| `ml:c,<num>,<kind>,<属性>,<mov>,<lv>,<ak>` | 创建/修改动态 LVGL 组件（打字机、字母雨、金币雨） |
 | `ml:k,<num>` / `ml:k,all` | 销毁动态组件 |
 | `ev:<0..12>` | 触发用户事件（L/M/R 的 U/D/B/O、upSD） |
 | `cn:ram` / `cn:esp` | 查询 PSRAM / 握手（回 `bk:esp`） |
@@ -389,9 +390,9 @@ RAM、PSRAM、Flash 或 Wi-Fi 百分比；信号字段为 `signal=clock|cpu|ram|
 
 ## 用插件配置打字动画
 
-先把待机动画和打字动画复制到 TF 卡。在 **监控助手** 选中 **通用响应** 节点，分别设置激活、停止输入和退出时的动作。点击「动画」或「界面」可轮换工作区资源，也可以粘贴指令编辑器生成的命令。将等待时间设为 `5000` 毫秒，点击 **保存响应**。
+发布包默认把活动监控的打字模式连接到[打字机](PlugPet/PP_Patch/R_patch/Typewriter/README.md)。将 `release/sdcard/` 中的配置和素材同步到 TF 卡，打开「插件管理 → 插件参数 → 打字机」设置动画编号、字号、文字颜色、文本框底色、边框颜色和背景透明度。固件 261221 起支持三行整体上滚。插件会显示全局按键，输入敏感信息前请暂停监控。
 
-点击活动监控的输出口，再点击通用响应的 **打字** 输入口，即可将这条连接从字母雨改为通用响应。运行插件宿主后，识别到打字模式时播放激活动画。停止按键 5 秒后执行延时动作，再次输入时重新激活。宿主切换模式并停用插件时执行退出动作。详见 [通用响应配置](PlugPet/PP_Patch/README.md#通用响应)。
+只需要切换动画时，可在响应连线中改接[通用响应](PlugPet/PP_Patch/README.md#通用响应)，再设置进入、延迟和退出指令。
 
 ## PP_Monitor 配置要点
 

@@ -111,6 +111,14 @@ w=130
 h=149
 t=30
 
+[anim:7]
+name=work
+dir=anim/neco_work
+frames=7
+w=240
+h=240
+t=100
+
 # ------------------------------------------------------------------
 # 静态图片（LVGL lv_img）：dir 可写 .espimg 文件，或写目录
 # 写目录时自动查找 /sdcard/<dir>/<name>.espimg

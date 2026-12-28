@@ -21,6 +21,12 @@
   ],
   "executors": [
     {
+      "name": "typewriter",
+      "dll": "..\\PP_Patch\\R_patch\\Typewriter\\typewriter.dll",
+      "enabled": true,
+      "config": {}
+    },
+    {
       "name": "letter_rain",
       "dll": "..\\PP_Patch\\R_patch\\Letter Rain\\letter_rain.dll",
       "enabled": true,
@@ -40,7 +46,7 @@
     }
   ],
   "bindings": {
-    "typing": [ "letter_rain" ],
+    "typing": [ "typewriter" ],
     "browsing": [],
     "game": [],
     "watching": [ "coin_rain" ],

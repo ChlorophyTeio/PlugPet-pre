@@ -137,6 +137,7 @@ sealed class DesktopPackage {
 sealed class DesktopInstall {
     // No config, scripts, user plug-ins, browser data or TF assets. Update
     // the bundled image together with the manifest. No device access here.
+    const string Typewriter = "PP_Monitor/R_patch/typewriter/typewriter.dll";
     internal static readonly string[] Files={
         "PlugPet.exe","PlugPetBus.dll","PlugPetFlash.exe",
         "PP_Monitor/PP_Monitor.exe",
@@ -144,7 +145,7 @@ sealed class DesktopInstall {
         "PP_Monitor/M_patch/watching/m_watching.dll",
         "PP_Monitor/R_patch/coin_rain/coin_rain.dll",
         "PP_Monitor/R_patch/letter_rain/letter_rain.dll",
-        "PP_Monitor/R_patch/response/response.dll",
+        "PP_Monitor/R_patch/response/response.dll", Typewriter,
         "PP_Assistant.html","PP_Firmware/firmware.bin","manifest.json"
     };
     readonly string root, work, journal;
@@ -246,14 +247,17 @@ sealed class DesktopInstall {
     internal void Apply(int resume) {
         ValidatePaths();
         Check(!Pending,"已有更新操作。");
-        foreach(var name in Files)
+        // Older installations have no typewriter directory or binding. Update
+        // existing binaries only, without installing or enabling a new plugin.
+        var installed=Files.Where(name=>name!=Typewriter || File.Exists(Target(name))).ToArray();
+        foreach(var name in installed)
             Check(File.Exists(Target(name)) && File.Exists(Slot(name,".new")) && !File.Exists(Slot(name,".old")),
                   "安装不完整，请重新解压完整包。缺少或冲突的文件："+name);
         using(var marker=new FileStream(journal,FileMode.CreateNew,FileAccess.Write)) {
             marker.WriteByte((byte)('0'+resume));
             marker.Flush(true);
         }
-        foreach(var name in Files)
+        foreach(var name in installed)
             File.Replace(Slot(name,".new"),Target(name),Slot(name,".old"));
     }
     internal void Rollback() {

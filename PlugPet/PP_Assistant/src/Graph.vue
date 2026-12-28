@@ -24,6 +24,7 @@ const labels = new Map(
   }),
 );
 const inputs = new Map([
+  ["typewriter", ["typing"]],
   ["letter_rain", ["typing"]],
   ["coin_rain", ["watching", "game"]],
 ]);

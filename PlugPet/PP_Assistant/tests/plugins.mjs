@@ -58,3 +58,16 @@ test("activation steps survive transfer and legacy profiles keep local actions",
   for(const bad of [wire.replace('"persist":true','"persist":1'),wire.replace("sa:0","net:pair,secret"),wire.replace("sa:3","net:join,key"),wire.replace("sa:3","字".repeat(86)),wire.replace('"ms":100','"ms":-1')])
     assert.throws(()=>decodeProfile(bad,enhanced,files,keys));
 });
+
+test("typewriter colors and opacity round-trip with strict ranges", () => {
+  const values = {font:24, anim:7, text_color:"#112233", background_color:"#abcdef",
+    border_color:"#999999", background_opacity:220};
+  const local = [{name:"typewriter", values, revision:"local"}];
+  const fields = Object.keys(values);
+  const snapshot = profile(state,local,fields);
+  const restore = value => decodeProfile(value,state,local,fields).changes;
+  assert.deepEqual(restore(snapshot.replace("#999999","#FFFFFF").replace("220","0"))[0].values,
+    {border_color:"#FFFFFF",background_opacity:0});
+  for (const [from,to] of [["#abcdef","red"],["#999999","#aaa"],["220","256"],['"anim":7','"anim":16'],['"font":24','"font":26']])
+    assert.throws(()=>restore(snapshot.replace(from,to)));
+});

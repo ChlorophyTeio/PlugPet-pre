@@ -112,6 +112,12 @@ export function decodeProfile(text: string, local: State, files: Params[], keys:
       check(typeof v === "boolean" ||
         (typeof v === "string" && v.length<=1024 && !/[\r\n\0]/.test(v) && !/net:(join|pair),/i.test(v)) ||
         (typeof v === "number" && Number.isInteger(v) && v>=0 && v<=(key.includes("prob")?100:3600000)));
+      if (name === "typewriter") {
+        if (key.endsWith("_color")) check(typeof v === "string" && /^#[0-9a-f]{6}$/i.test(v));
+        if (key === "background_opacity") check(typeof v === "number" && v <= 255);
+        if (key === "anim") check(typeof v === "number" && v <= 15);
+        if (key === "font") check(typeof v === "number" && [14,16,20,24,28,32].includes(v));
+      }
       if (v !== file.values[key]) patch[key] = v;
     }
     if (Object.keys(patch).length) changes.push({...file,values:patch});
@@ -122,6 +128,7 @@ export function decodeProfile(text: string, local: State, files: Params[], keys:
 export const pluginNames = new Map(Object.entries({
   activity: "活动监控",
   watching: "全屏观影",
+  typewriter: "打字机",
   letter_rain: "字母雨",
   coin_rain: "金币雨",
   response: "通用响应",

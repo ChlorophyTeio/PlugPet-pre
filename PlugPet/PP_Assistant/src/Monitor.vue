@@ -2,6 +2,7 @@
 import { ref, watch, computed } from "vue";
 import { bridge, applyMonitorLink } from "./bridge";
 import BehaviorEditor from "./BehaviorEditor.vue";
+import { fonts } from "./project";
 import Graph from "./Graph.vue";
 import { ConfigDeviceError, readPlugins, writePlugins } from "./workspace";
 import { pluginNames, profile, decodeProfile, type Action, type State, type Params } from "./pluginProfile";
@@ -70,6 +71,11 @@ const titles: Record<string, string> = {
   margin_ms: "余量 (ms)",
   size: "尺寸",
   font: "字号",
+  anim: "播放动画",
+  text_color: "文字颜色",
+  background_color: "文本框背景颜色",
+  border_color: "文本框边框颜色",
+  background_opacity: "背景透明度",
   layer: "图层",
   enter: "进入指令",
   after: "延迟指令",
@@ -180,6 +186,7 @@ async function saveAll() {
   if (!state.value || busy.value || (!dirty.value && !changed.value)) return;
   if (!confirm("保存已修改的插件参数和连线？运行中的 Monitor 将重新加载。")) return;
   busy.value = true;
+  const reloadLinks = dirty.value;
   let savedParams = false;
   try {
     if (params.value && changed.value) {
@@ -194,7 +201,9 @@ async function saveAll() {
       snapshot.value = JSON.stringify(result);
     }
     status.value = "已保存，请启动 Monitor 运行插件。";
-    if (state.value.running) {
+    if (state.value.running && !reloadLinks) {
+      status.value = "参数已保存，Monitor 将自动重载。";
+    } else if (state.value.running) {
       try {
         await bridge("reload");
         status.value = "已保存，已请求 Monitor 重载。";
@@ -331,6 +340,14 @@ watch(()=>props.visible,visible=>{
           <p>{{ params.source }} {{ params.template ? ' · 已读取 DLL 参数模板' : '' }}</p>
           <p v-if="!Object.keys(params.values).length">没有可编辑参数。请检查 DLL 是否提供 PP_CONFIG 或同目录的 {{ params.name }}_config.json。</p>
           <p v-if="params.name==='response'">进入指令必填。延迟指令从进入成功后开始计时，退出指令在插件停用时发送。</p>
+          <div v-if="params.name === 'typewriter' && params.values.text_color" class="typePreview">
+            <div :style="{
+              color: String(params.values.text_color),
+              borderColor: String(params.values.border_color),
+              backgroundColor: String(params.values.background_color) + Number(params.values.background_opacity).toString(16).padStart(2, '0'),
+              fontSize: Number(params.values.font) + 'px',
+            }">PlugPet<span>|</span></div>
+          </div>
           <label
             :key="params.name + k"
             class="param"
@@ -338,8 +355,23 @@ watch(()=>props.visible,visible=>{
             :title="String(k)"
           >
             {{ titles[k] || k }}
+            <select v-if="params.name === 'typewriter' && k === 'font'" v-model.number="params.values[k]">
+              <option v-for="size in fonts" :key="size" :value="size">{{ size }} px</option>
+            </select>
+            <select v-else-if="params.name === 'typewriter' && k === 'anim'" v-model.number="params.values[k]">
+              <option v-for="n in 16" :key="n" :value="n - 1">[anim:{{ n - 1 }}]</option>
+            </select>
+            <span class="typeStyle" v-else-if="params.name === 'typewriter' && k.endsWith('_color')">
+              <input type="color" v-model="params.values[k]" />
+              <code>{{ String(v).toUpperCase() }}</code>
+            </span>
+            <span class="typeStyle" v-else-if="params.name === 'typewriter' && k === 'background_opacity'">
+              <input type="range" min="0" max="255" :value="255 - Number(v)"
+                @input="params.values[k] = 255 - Number(($event.target as HTMLInputElement).value)" />
+              <output>{{ Math.round((255 - Number(v)) * 100 / 255) }}%</output>
+            </span>
             <input
-              v-if="typeof v === 'boolean'"
+              v-else-if="typeof v === 'boolean'"
               type="checkbox"
               v-model="params.values[k]"
             />
@@ -391,7 +423,14 @@ watch(()=>props.visible,visible=>{
 .parameterPane .tools button {border:1px solid var(--line);padding:10px 15px}
 .parameterPane .tools button[aria-pressed=true] {color:var(--accent);background:var(--wash);border-color:var(--accent)}
 .parameterPane .param {margin:0;padding:10px 4px;border-bottom:1px solid var(--line);grid-template-columns:minmax(165px,1fr) minmax(140px,1.6fr);white-space:normal;overflow-wrap:anywhere}
+.typePreview {padding:14px;border-radius:8px;background:repeating-conic-gradient(#c4cbd3 0 25%, #eef1f5 0 50%) 0 0/20px 20px}
+.typePreview div {margin:auto;max-width:232px;border:1px solid;border-radius:7px;padding:6px 8px;line-height:1.25;overflow:hidden}
+.typeStyle {display:flex;align-items:center;gap:10px;min-width:0}
+.typeStyle input[type=color] {width:54px;height:32px;padding:2px;cursor:pointer}
+.typeStyle input[type=range] {min-width:0;width:min(190px,65%);accent-color:var(--accent)}
+.typeStyle output {font-variant-numeric:tabular-nums}
 .parameterPane section > button {margin-top:14px}
+.parameterPane .param select,
 .parameterPane .param input[type=number] {width:125px}
 .pluginEditor .profileSync {padding:16px 0;border-bottom:1px solid var(--line);background:none;border-radius:0}
 .pluginEditor .mismatch {padding-left:14px}
