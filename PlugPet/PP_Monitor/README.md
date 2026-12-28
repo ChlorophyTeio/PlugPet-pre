@@ -177,6 +177,7 @@ build_release.bat           :: 装配助手、宿主和 6 个插件到 release\
 | `config` | 内联配置；若存在 `<name>_config.json` 则后者优先 |
 | `persist` | `monitors[]` 可选：分析失败沿用（见下） |
 | `links` | 可选：`[{monitor,mode,exec}]`，按获胜 M+模式精确启用 R；存在时优先于 `bindings` |
+| `exitBehaviors` | 与 `behaviors` 相同的按 M 分组动作数组。切换或返回空闲时，在停用非常驻 R 后执行，完成再进入下一状态。重复命中或 persist 保留原状态时不执行。 |
 | `behaviors` | 可选：每个 M 的箭头行为（serial/delay/wait_serial/log），在启用 R 前顺序执行 |
 
 - 支持 UTF-8 BOM；标准 JSON，不支持注释。

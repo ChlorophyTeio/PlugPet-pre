@@ -50,6 +50,12 @@ test(
       copyFileSync(new URL("../../../release/"+path,import.meta.url),join(root,path));
     }
     const cfg = join(root, "PP_Monitor", "config.json");
+    // The working copy may still be using the five-plugin setup.
+    const fixture=JSON.parse(readFileSync(cfg,"utf8"));
+    if(!fixture.executors.some(p=>p.name==="typewriter")) {
+      fixture.executors.push({name:"typewriter",dll:builtins.typewriter+".dll",enabled:false,config:{}});
+      writeFileSync(cfg,JSON.stringify(fixture));
+    }
     const before = readFileSync(cfg, "utf8");
     const proc = spawn(join(root, "PlugPet.exe"), ["--web"], {
       windowsHide: true,
