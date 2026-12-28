@@ -1,28 +1,18 @@
 # PlugPet 发布编号与下载说明
 
-## 下载 261221 正式版
+## 下载 261222 正式版
 
-[主仓库下载](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261221) · [镜像仓库下载](https://github.com/ChlorophyTeio/PlugPet-pre/releases/tag/firmware-main-261221)
-
-完整安装请选择 `PlugPet-Windows-x64-261221.zip`，解压后启动 `release/PlugPet.exe`。本版包含六个插件、打字机三行滚动和连线进入、退出动作。升级时请退出旧托盘、WebUI 和 Monitor，使用完整包或托盘桌面更新，保留原有配置及 TF 卡素材。已有同号本地测试版请手动更换完整包。
-
-已采用 ppnet 分区的设备可用本次附件 `firmware.bin` 做 OTA。首次刷写请用完整包中的 PlugPetFlash.exe。程序使用 `manifest.json` 校验更新，用户无需导入它。
-
-## 下载 261220 预览版
-
-[预览版附件](https://github.com/yukModule/PlugPet/releases/tag/firmware-pre-261220) · [最新正式版](https://github.com/yukModule/PlugPet/releases/latest)
+[主仓库下载](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261222) · [镜像仓库下载](https://github.com/ChlorophyTeio/PlugPet-pre/releases/tag/firmware-main-261222)
 
 | 文件 | 用途 |
 | --- | --- |
-| PlugPet-Windows-x64-261220.zip | 完整解压到新目录，运行 release/PlugPet.exe。仅启动 WebUI 可以运行 release/Start_WebUI.bat。 |
-| firmware.bin | 已使用 ppnet 分区的 ESP32-S3 N16R8 可用此应用镜像升级。首次刷机使用完整包中的 PlugPetFlash.exe。 |
-| manifest.json | 供程序校验版本和文件摘要，无需手动导入。 |
+| PlugPet-Windows-x64-261222.zip | 解压到新目录，运行 release/PlugPet.exe。首次给设备刷机用包内 PlugPetFlash.exe。 |
+| firmware.bin | 已使用 ppnet 分区的 ESP32-S3 N16R8 可在 WebUI 选择此应用镜像进行 OTA。 |
+| manifest.json | 供更新程序核对版本和文件摘要，无需手动导入。 |
 
-从旧版迁移时请先退出旧托盘、Monitor 和 WebUI。此次宿主与目录结构有变化，首次迁移请使用完整包。将原监控目录的 config.json、插件参数和自定义 DLL 复制到 PP_Monitor 对应位置，并保留自己的 sdcard、PlugPet.ini 和 webui.port。GitHub 自动生成的 Source code 为源码。
+本次桌面宿主接口升级到 7。旧版请先通过托盘升级完整包，或退出旧托盘、WebUI 和 Monitor，解压到新目录再迁移自定义配置、插件及素材。保留原来的 sdcard 和 TF 卡内容。
 
-## 下载 261217 正式版
-
-从 [261217 正式版附件](https://github.com/yukModule/PlugPet/releases/tag/firmware-main-261217) 下载 PlugPet-Windows-x64-261217.zip。更新前备份自定义配置和 TF 卡资源。旧版没有托盘更新入口时，请先将完整包解压到新目录，迁移配置和素材。之后可右键托盘选择「桌面程序更新」。
+桌面更新不会自动烧录设备。更换触摸引脚需要同时升级设备固件至 261222。在「工作区 → 触摸阈值」选择各键 GPIO 并写入配置，松手约两秒后核对实际采样引脚。旧配置仍默认使用 GPIO4、5、6。
 
 ## 版本号
 
