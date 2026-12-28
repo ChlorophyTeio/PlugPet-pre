@@ -25,9 +25,7 @@
 #define SD_PIN_D2  21
 #define SD_PIN_D3  14
 
-#define TOUCH_PAD_LEFT   TOUCH_PAD_NUM4
-#define TOUCH_PAD_MIDDLE TOUCH_PAD_NUM5
-#define TOUCH_PAD_RIGHT  TOUCH_PAD_NUM6
+/* Default logical order. On ESP32-S3 touch channel N is GPION. */
 #define TOUCH_GPIO_LEFT   4
 #define TOUCH_GPIO_MIDDLE 5
 #define TOUCH_GPIO_RIGHT  6

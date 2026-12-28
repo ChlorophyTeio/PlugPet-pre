@@ -242,9 +242,14 @@ static touch_threshold_t s_touch_thresholds[EVT_BTN_COUNT] = {
 };
 static portMUX_TYPE s_touch_lock = portMUX_INITIALIZER_UNLOCKED;
 
-static void touch_set_thresholds(const touch_threshold_t thresholds[EVT_BTN_COUNT])
+#define TOUCH_DEFAULT_PINS { TOUCH_GPIO_LEFT, TOUCH_GPIO_MIDDLE, TOUCH_GPIO_RIGHT }
+static const int s_default_pins[EVT_BTN_COUNT] = TOUCH_DEFAULT_PINS;
+static int s_requested_pins[EVT_BTN_COUNT] = TOUCH_DEFAULT_PINS;
+
+static void touch_set_config(const touch_threshold_t thresholds[EVT_BTN_COUNT], const int *pins)
 {
     portENTER_CRITICAL(&s_touch_lock);
+    memcpy(s_requested_pins, pins, sizeof(s_requested_pins));
     memcpy(s_touch_thresholds, thresholds, sizeof(s_touch_thresholds));
     portEXIT_CRITICAL(&s_touch_lock);
 }
@@ -894,6 +899,25 @@ static bool parse_long_dec(const char *s, long *out)
         return false;
     }
     *out = v;
+    return true;
+}
+
+// Only free S3 touch channels on this board. GPIO3, 8..12 drive the LCD, 14 is SD D3.
+static bool parse_touch_pins(char *value, int pins[EVT_BTN_COUNT])
+{
+    int next[EVT_BTN_COUNT];
+    for (int i = 0; i < EVT_BTN_COUNT; ++i) {
+        char *comma = strchr(value, ',');
+        if ((comma != NULL) != (i + 1 < EVT_BTN_COUNT)) return false;
+        if (comma) *comma++ = '\0';
+        long n;
+        if (!parse_long_dec(trim_ws(value), &n) ||
+            !(n == 1 || n == 2 || (n >= 4 && n <= 7) || n == 13)) return false;
+        for (int j = 0; j < i; ++j) if (next[j] == n) return false;
+        next[i] = (int)n;
+        value = comma;
+    }
+    memcpy(pins, next, sizeof(next));
     return true;
 }
 
@@ -4085,6 +4109,8 @@ static bool sys_config_load(void)
     memset(&s_cfg, 0, sizeof(s_cfg));
 
     touch_threshold_t thresholds[EVT_BTN_COUNT];
+    int pins[EVT_BTN_COUNT] = TOUCH_DEFAULT_PINS;
+    bool pins_seen = false;
     memcpy(thresholds, s_touch_defaults, sizeof(thresholds));
     bool has_section = false;
     int section = SEC_NONE;
@@ -4257,6 +4283,14 @@ static bool sys_config_load(void)
                 }
             }
         } else if (section == SEC_TOUCH) {
+            if (ascii_ieq(key, "gpios")) {
+                if (pins_seen || !parse_touch_pins(val, pins)) {
+                    ESP_LOGW(TAG, "invalid or duplicate [touch] gpios, using defaults");
+                    memcpy(pins, s_default_pins, sizeof(pins));
+                }
+                pins_seen = true;
+                continue;
+            }
             const char *keys[EVT_BTN_COUNT] = {"left", "middle", "right"};
             for (int i = 0; i < EVT_BTN_COUNT; i++) {
                 if (!ascii_ieq(key, keys[i])) {
@@ -4400,7 +4434,7 @@ static bool sys_config_load(void)
     }
     s_cfg.always_count = kept;
 
-    touch_set_thresholds(thresholds);
+    touch_set_config(thresholds, pins);
     s_cfg.loaded = true;
     ESP_LOGI(TAG, "config loaded: %d anim(s), %d img(s), %d ui(s), bg=0x%06lX, "
              "mirror=%s, always=%d",
@@ -6919,7 +6953,7 @@ static bool sd_update_commit(const char *path, const char *rel)
 static void system_read_config(void)
 {
     if (!sys_config_load()) {
-        touch_set_thresholds(s_touch_defaults);
+        touch_set_config(s_touch_defaults, s_default_pins);
         sys_config_free_timelines(&s_cfg);
         memset(&s_cfg, 0, sizeof(s_cfg));
     }
@@ -7928,19 +7962,11 @@ static void queue_cmd(const sys_cmd_t *cmd)
 
 /* ============================== 触摸输入 ============================== */
 /*
- * 左/中/右触摸引脚在 board_pins.h 中定义。
+ * 左/中/右默认引脚在 board_pins.h 中定义，可由 [touch] gpios 覆盖。
  * 用 legacy touch_pad 轮询 raw vs benchmark，滞回 + 去抖后向渲染任务投递
  * SYS_CMD_EVENT（U/D）；B/O 由 sa 的 back 在 event_on_back() 里推进。
  */
-static const touch_pad_t s_touch_pads[EVT_BTN_COUNT] = {
-    TOUCH_PAD_LEFT,
-    TOUCH_PAD_MIDDLE,
-    TOUCH_PAD_RIGHT,
-};
-
-static const int s_touch_gpios[EVT_BTN_COUNT] = {
-    TOUCH_GPIO_LEFT, TOUCH_GPIO_MIDDLE, TOUCH_GPIO_RIGHT,
-};
+static int s_active_pins[EVT_BTN_COUNT] = TOUCH_DEFAULT_PINS;
 
 typedef struct {
     uint32_t raw;
@@ -7957,10 +7983,12 @@ static touch_sample_t s_touch_snapshot[EVT_BTN_COUNT];
 static void touch_report(bool include_thresholds)
 {
     touch_sample_t snapshot[EVT_BTN_COUNT];
+    int gpios[EVT_BTN_COUNT];
     char reply[192];
     touch_threshold_t thresholds[EVT_BTN_COUNT];
 
     portENTER_CRITICAL(&s_touch_lock);
+    memcpy(gpios, s_active_pins, sizeof(gpios));
     memcpy(snapshot, s_touch_snapshot, sizeof(snapshot));
     memcpy(thresholds, s_touch_thresholds, sizeof(thresholds));
     portEXIT_CRITICAL(&s_touch_lock);
@@ -7970,7 +7998,7 @@ static void touch_report(bool include_thresholds)
     for (int i = 0; i < EVT_BTN_COUNT; i++) {
         const touch_sample_t *sample = &snapshot[i];
         int n = snprintf(reply + used, sizeof(reply) - used, ",%d,%lu,%lu,%lu,%d",
-                         s_touch_gpios[i], (unsigned long)sample->raw,
+                         gpios[i], (unsigned long)sample->raw,
                          (unsigned long)sample->filtered,
                          (unsigned long)sample->baseline, sample->pressed ? 1 : 0);
         if (n < 0 || n >= (int)sizeof(reply) - used - 1) {
@@ -8016,9 +8044,8 @@ static uint32_t touch_median5(const uint32_t *src)
     return v[TOUCH_MEDIAN / 2];
 }
 
-static void touch_task(void *arg)
+static void touch_poll(const int *gpios)
 {
-    (void)arg;
     static const char *const names[EVT_BTN_COUNT] = {"L", "M", "R"};
     uint32_t bench[EVT_BTN_COUNT] = {0};
     uint32_t hist[EVT_BTN_COUNT][TOUCH_MEDIAN];
@@ -8036,7 +8063,7 @@ static void touch_task(void *arg)
         uint32_t s[TOUCH_MEDIAN];
         for (int j = 0; j < TOUCH_MEDIAN; j++) {
             s[j] = 0;
-            touch_read(s_touch_pads[i], &s[j]);
+            touch_read((touch_pad_t)gpios[i], &s[j]);
             vTaskDelay(pdMS_TO_TICKS(TOUCH_POLL_MS));
         }
         bench[i] = touch_median5(s);
@@ -8045,21 +8072,23 @@ static void touch_task(void *arg)
             hist[i][j] = bench[i];
         }
         ESP_LOGI(TAG, "touch %s: GPIO%d baseline=%u", names[i],
-                 s_touch_gpios[i], (unsigned)bench[i]);
+                 gpios[i], (unsigned)bench[i]);
     }
 
     while (true) {
         touch_threshold_t thresholds[EVT_BTN_COUNT];
         portENTER_CRITICAL(&s_touch_lock);
+        bool changed = memcmp(gpios, s_requested_pins, sizeof(s_requested_pins)) != 0;
         memcpy(thresholds, s_touch_thresholds, sizeof(thresholds));
         portEXIT_CRITICAL(&s_touch_lock);
+        if (changed) return;
         for (int i = 0; i < EVT_BTN_COUNT; i++) {
             uint32_t raw = 0;
             uint32_t med;
             uint32_t b = bench[i];
             int64_t pct;
 
-            if (touch_read(s_touch_pads[i], &raw) != ESP_OK) {
+            if (touch_read((touch_pad_t)gpios[i], &raw) != ESP_OK) {
                 continue;
             }
             for (int j = 1; j < TOUCH_MEDIAN; j++) {
@@ -8117,28 +8146,39 @@ static void touch_task(void *arg)
     }
 }
 
-static int touch_input_init(void)
+// This task exclusively owns the peripheral. A threshold-only edit keeps the baseline.
+static void touch_task(void *arg)
 {
-    esp_err_t err = touch_pad_init();
-    if (err != ESP_OK) {
-        ESP_LOGW(TAG, "touch_pad_init failed: %s", esp_err_to_name(err));
-        return -1;
-    }
-    for (int i = 0; i < EVT_BTN_COUNT; i++) {
-        err = touch_pad_config(s_touch_pads[i]);
-        if (err != ESP_OK) {
-            ESP_LOGW(TAG, "touch_pad_config(GPIO%d) failed: %s",
-                     s_touch_gpios[i], esp_err_to_name(err));
-            return -1;
+    (void)arg;
+    int gpios[EVT_BTN_COUNT];
+    for (;;) {
+        portENTER_CRITICAL(&s_touch_lock);
+        memcpy(gpios, s_requested_pins, sizeof(gpios));
+        memset(s_touch_snapshot, 0, sizeof(s_touch_snapshot));
+        portEXIT_CRITICAL(&s_touch_lock);
+
+        esp_err_t err = touch_pad_clear_channel_mask(TOUCH_PAD_BIT_MASK_ALL);
+        for (int i = 0; i < EVT_BTN_COUNT && err == ESP_OK; ++i)
+            err = touch_pad_config((touch_pad_t)gpios[i]);
+        if (err == ESP_OK) err = touch_pad_fsm_start();
+        if (err == ESP_OK) {
+            portENTER_CRITICAL(&s_touch_lock);
+            memcpy(s_active_pins, gpios, sizeof(gpios));
+            portEXIT_CRITICAL(&s_touch_lock);
+            touch_poll(gpios);
+            touch_pad_fsm_stop();
+        } else {
+            ESP_LOGW(TAG, "touch setup failed: %s", esp_err_to_name(err));
+            vTaskDelay(pdMS_TO_TICKS(2000));
         }
     }
-    touch_pad_set_fsm_mode(TOUCH_FSM_MODE_TIMER);
-    touch_pad_fsm_start();
-    ESP_LOGI(TAG, "touch ready: L=GPIO%d M=GPIO%d R=GPIO%d (poll %dms, down=%d%%, up<%d%%)",
-             TOUCH_GPIO_LEFT, TOUCH_GPIO_MIDDLE, TOUCH_GPIO_RIGHT,
-             TOUCH_POLL_MS, TOUCH_ACTIVE_PCT, TOUCH_RELEASE_PCT);
-    xTaskCreate(touch_task, "sys_touch", 4096, NULL, 2, NULL);
-    return 0;
+}
+
+static int touch_input_init(void)
+{
+    if (touch_pad_init() != ESP_OK ||
+        touch_pad_set_fsm_mode(TOUCH_FSM_MODE_TIMER) != ESP_OK) return -1;
+    return xTaskCreate(touch_task, "sys_touch", 4096, NULL, 2, NULL) == pdPASS ? 0 : -1;
 }
 
 static void print_help(void)
