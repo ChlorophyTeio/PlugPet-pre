@@ -53,7 +53,8 @@ int main(void)
     assert(anim_timeline_total_ms(NULL, 0, 3, 1) == 15); /* low clamp: 5 ms */
     assert(anim_timeline_total_ms(NULL, 0, 2, 999999) == 120000); /* high clamp: 60 s */
     assert(anim_timeline_frame_ms(irregular, count, count + 1, 30, 0) == 30);
-    check_frame(irregular, count, count + 1, 30, 90000, 0, 2, 60, 90);
+    check_frame(irregular, count, count + 1, 30, 89999, 0, 2, 60, 90);
+    check_frame(irregular, count, count + 1, 30, 90000, 0, 3, 90, 120);
 
     /* A complete uniform timeline has the same rate as the old t fallback. */
     uint16_t uniform[999];

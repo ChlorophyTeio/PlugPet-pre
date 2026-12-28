@@ -5930,6 +5930,9 @@ static void anim_start(const sys_cmd_t *cmd, bool startup)
          * 刚解出的首帧一起释放，动画就停在第一帧。
          */
         composition_clear();
+    } else {
+        /* 叠加已拍下旧画面。先隐藏控件再回收旧帧，保留其它图层。 */
+        anim_stop_playing(true);
     }
 
     /* 播放优先：放弃其它动画的后台预加载，避免内存/时间互相挤占 */
@@ -5938,14 +5941,6 @@ static void anim_start(const sys_cmd_t *cmd, bool startup)
                  s_anim_job.idx, idx);
         anim_job_abort(false);
     }
-    /*
-     * A previous streamed animation may still hold two frame buffers. Drop
-     * them before reserving cache space for the new playback, otherwise stale
-     * decode buffers can make a switch fail even though they are no longer
-     * needed.
-     */
-    anim_stream_reset();
-
     bool was_cached = s_anim_cache[idx].valid;
     int mode = (cmd->mirror_x ? 1 : 0) | (cmd->mirror_y ? 2 : 0);
     anim_cache_t *c = anim_cache_ensure(idx);
@@ -5967,6 +5962,9 @@ static void anim_start(const sys_cmd_t *cmd, bool startup)
         ESP_LOGE(TAG, "cannot start anim %d", idx);
         return;
     }
+    /* 基础帧就绪后立即保护新缓存。首次生成镜像或分配解码缓冲时，
+     * LRU 才能按需淘汰已隐藏的旧动画，常驻资源仍由 pinned 保护。 */
+    s_cur_anim = idx;
     int count = c->count;
     int total_frames = a->frames;
     const img_buf_t *active = c->base;
@@ -6015,7 +6013,6 @@ static void anim_start(const sys_cmd_t *cmd, bool startup)
         }
     }
     s_anim_frame_count = total_frames;
-    s_cur_anim = idx;
     s_cur_frame = 0;
     s_anim_active = true;
     s_play_times = cmd->times;
@@ -6122,6 +6119,10 @@ static void anim_prefetch_frame(anim_cache_t *cache, int desired,
                                 uint64_t desired_cycle, bool stop_due,
                                 bool packed, bool streaming)
 {
+    /* 普通整段缓存直接切换描述符，不能发起读卡或覆盖后台预加载任务。 */
+    if (!packed && !streaming) {
+        return;
+    }
     int want = -1;
     uint64_t want_cycle = desired_cycle;
     if (stop_due) {
