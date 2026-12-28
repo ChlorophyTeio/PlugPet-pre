@@ -7,7 +7,7 @@ import subprocess
 
 root = Path(__file__).resolve().parents[2]
 release = root / "release"
-fw = release / "ESP_Firmware"
+fw = release / "PP_Firmware"
 tools = Path(__file__).with_name("vendor")
 images = Path(__file__).with_name("images")
 # A local --stage set must have all three support files.
@@ -20,7 +20,7 @@ os.environ["PYTHONPATH"] = str(tools)
 os.environ["PYTHONDONTWRITEBYTECODE"] = "1"
 with tempfile.TemporaryDirectory() as work:
     subprocess.run([sys.executable, "-m", "PyInstaller", "--clean", "--noconfirm", "--onefile",
-        "--name", "PlugPetFlash", "--icon", str(src / "PC_Assistant/app/plugpet.ico"),
+        "--name", "PlugPetFlash", "--icon", str(src / "PP_Assistant/plugpet.ico"),
         "--paths", str(tools), "--collect-data", "esptool",
         "--hidden-import", "serial.tools.list_ports_windows",
         *(arg for path in inputs for arg in ("--add-data", str(path) + ":images")),

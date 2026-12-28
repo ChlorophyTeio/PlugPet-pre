@@ -1,4 +1,0 @@
-#include "resource.h"
-
-IDI_PLUGPET ICON "plugpet.ico"
-IDR_RESOURCE_SYNC RCDATA "DL_SD.ps1"

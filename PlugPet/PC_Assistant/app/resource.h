@@ -1,7 +1,0 @@
-#ifndef PCASSIST_RESOURCE_H
-#define PCASSIST_RESOURCE_H
-
-#define IDI_PLUGPET 101
-#define IDR_RESOURCE_SYNC 102
-
-#endif

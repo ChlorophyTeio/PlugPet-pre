@@ -18,7 +18,7 @@ if not "%~2"=="" goto bad_args
 
 set "OUT=%~f1"
 if not defined OUT for %%I in ("%~dp0release") do set "OUT=%%~fI"
-set "MON=%OUT%\PC_Monitor"
+set "MON=%OUT%\PP_Monitor"
 set "MAKE_EXE=mingw32-make.exe"
 where /q "%MAKE_EXE%"
 if errorlevel 1 (
@@ -37,8 +37,8 @@ set "SRC=%CD%\PlugPet"
 set "STEP=Build plugins"
 call :plugins build
 if not "%ERRORLEVEL%"=="0" goto fail
-set "STEP=Build PC_Monitor"
-call :build "%SRC%\PC_Monitor"
+set "STEP=Build PP_Monitor"
+call :build "%SRC%\PP_Monitor"
 if not "%ERRORLEVEL%"=="0" goto fail
 
 set "STEP=Prepare release directory"
@@ -50,18 +50,15 @@ set "STEP=Publish plugins"
 call :plugins publish
 if not "%ERRORLEVEL%"=="0" goto fail
 
-set "STEP=Build PlugPet tray"
-call "%SRC%\PC_Tray\build.bat" "%OUT%"
-if errorlevel 1 goto fail
-set "STEP=Publish PC_Monitor"
-call :copy_file "%SRC%\PC_Monitor\PC_Monitor.exe" "%MON%\PC_Monitor.exe"
+set "STEP=Publish PP_Monitor"
+call :copy_file "%SRC%\PP_Monitor\PP_Monitor.exe" "%MON%\PP_Monitor.exe"
 if not "%ERRORLEVEL%"=="0" goto fail
-call :seed "%ROOT%\release\PC_Monitor\config.json" "%MON%\config.json"
+call :seed "%ROOT%\release\PP_Monitor\config.json" "%MON%\config.json"
 if not "%ERRORLEVEL%"=="0" goto fail
-set "STEP=Publish WebUI"
-call "%SRC%\PC_Assistant_WebUI\build_host.bat" "%OUT%"
+set "STEP=Build PlugPet and publish WebUI"
+call "%SRC%\PP_Assistant\build_host.bat" "%OUT%"
 if not "%ERRORLEVEL%"=="0" goto fail
-call :copy_file "%SRC%\PC_Assistant_WebUI\PC_Assistant.html" "%OUT%\PC_Assistant.html"
+call :copy_file "%SRC%\PP_Assistant\PP_Assistant.html" "%OUT%\PP_Assistant.html"
 if not "%ERRORLEVEL%"=="0" goto fail
 call :seed "%ROOT%\release\Start_WebUI.bat" "%OUT%\Start_WebUI.bat"
 if not "%ERRORLEVEL%"=="0" goto fail
@@ -74,9 +71,9 @@ for %%F in (PlugPetFlash.exe NETWORK.md) do (
     call :copy_file "%ROOT%\release\%%F" "%OUT%\%%F"
     if errorlevel 1 goto fail
 )
-if not exist "%OUT%\ESP_Firmware\." mkdir "%OUT%\ESP_Firmware"
+if not exist "%OUT%\PP_Firmware\." mkdir "%OUT%\PP_Firmware"
 for %%F in (firmware.bin TF_GPIO.md) do (
-    call :copy_file "%ROOT%\release\ESP_Firmware\%%F" "%OUT%\ESP_Firmware\%%F"
+    call :copy_file "%ROOT%\release\PP_Firmware\%%F" "%OUT%\PP_Firmware\%%F"
     if errorlevel 1 goto fail
 )
 if exist "%OUT%\sdcard\." goto done
@@ -85,7 +82,7 @@ if not "%ERRORLEVEL%"=="0" goto fail
 
 :done
 set "STEP=Refresh desktop release manifest"
-powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $out=$env:OUT; $m=Get-Content -Raw -LiteralPath (Join-Path $env:ROOT 'release\manifest.json')|ConvertFrom-Json; function Get-ReleaseDigest($file){$sha=[Security.Cryptography.SHA256]::Create(); try{[BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes((Join-Path $out $file)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}}; $m.htmlSha256=Get-ReleaseDigest 'PC_Assistant.html'; $m.hostSha256=Get-ReleaseDigest 'PlugPetWeb.exe'; $m.firmwareSha256=Get-ReleaseDigest 'ESP_Firmware\firmware.bin'; [IO.File]::WriteAllText((Join-Path $out 'manifest.json'),((($m|ConvertTo-Json) -replace [char]13,'' )+[char]10))"
+powershell.exe -NoProfile -NonInteractive -Command "$ErrorActionPreference='Stop'; $out=$env:OUT; $m=Get-Content -Raw -LiteralPath (Join-Path $env:ROOT 'release\manifest.json')|ConvertFrom-Json; function Get-ReleaseDigest($file){$sha=[Security.Cryptography.SHA256]::Create(); try{[BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes((Join-Path $out $file)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}}; $m.htmlSha256=Get-ReleaseDigest 'PP_Assistant.html'; $m.hostSha256=Get-ReleaseDigest 'PlugPet.exe'; $m.firmwareSha256=Get-ReleaseDigest 'PP_Firmware\firmware.bin'; [IO.File]::WriteAllText((Join-Path $out 'manifest.json'),((($m|ConvertTo-Json) -replace [char]13,'' )+[char]10))"
 if errorlevel 1 goto fail
 echo [OK] Release assembled at "%OUT%"
 popd
@@ -104,7 +101,7 @@ call :plugin "%~1" "R_patch\Response" "R_patch\response" response.dll response_c
 exit /b %ERRORLEVEL%
 
 :plugin
-set "SOURCE=%SRC%\PC_Patch\%~2"
+set "SOURCE=%SRC%\PP_Patch\%~2"
 if /I "%~1"=="build" goto build_plugin
 set "DEST=%MON%\%~3"
 if not exist "%DEST%\." (
