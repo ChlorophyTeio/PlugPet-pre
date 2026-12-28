@@ -12,7 +12,7 @@ constexpr auto mon=L"PP_Monitor\\PP_Monitor.exe";
 constexpr auto web=L"PlugPet.exe";
 constexpr auto flash=L"PlugPetFlash.exe";
 enum Action { Open=1, Toggle, Restart, Copy, Port, Lan, AutoWeb, Monitor,
-              AutoMon, Log, Reload, Flash, Folder, Login, Exit, GitHub, Updates, DesktopUpdates, TerminalPage, PluginsPage };
+              AutoMon, Log, Reload, Flash, Folder, Login, Exit, GitHub, Updates=17, DesktopUpdates, TerminalPage, PluginsPage, FirmwarePage=21 };
 HWND window;
 NOTIFYICONDATAW icon{};
 wchar_t root[MAX_PATH], config[MAX_PATH], login[MAX_PATH+4];
@@ -287,6 +287,7 @@ void dispatch(int cmd) {
         break;
     }
     case DesktopUpdates: { HANDLE updater=launch(web,L"--update"); if(updater) CloseHandle(updater); }break;
+    case FirmwarePage: openWeb(false,L"#firmware");break;
     case Updates: openWeb(false,L"#updates");break;
     case PluginsPage: openWeb(false,L"#plugins");break;
     case TerminalPage: openWeb(false,L"#terminal");break;
@@ -345,7 +346,7 @@ void menu() {
     AppendMenuW(main,MF_SEPARATOR,0,nullptr);
     item(settings,Login,L"开机自启",autostart());
     AppendMenuW(settings,MF_SEPARATOR,0,nullptr);
-    item(settings,DesktopUpdates,L"桌面程序更新…");
+    item(main,DesktopUpdates,L"检查所有更新…");
     item(settings,Updates,L"WebUI 更新…");
     item(settings,GitHub,L"GitHub");
     AppendMenuW(main,MF_POPUP,(UINT_PTR)settings,L"设置与更新");

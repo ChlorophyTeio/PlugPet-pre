@@ -95,12 +95,15 @@ test(
         (await post({ op: "monitor" }, "https://example.com")).status,
         403,
       );
+      assert.equal((await post({op:"deviceVersion",version:"261220"})).status,200);
+      assert.equal((await post({op:"deviceVersion",version:"invalid"})).status,400);
+      assert.equal((await post({op:"deviceVersion",version:""})).status,200);
       const bundle = (site = origin) => post({}, site, "/bundled-firmware");
       assert.equal((await bundle("https://example.com")).status,403);
       const bin = await bundle();
       assert.equal(bin.status,200);
       assert.deepEqual(Buffer.from(await bin.arrayBuffer()),readFileSync(join(root,"PP_Firmware/firmware.bin")));
-      assert.equal(JSON.parse(readFileSync(join(root,"manifest.json"),"utf8")).hostApi,6);
+      assert.equal(JSON.parse(readFileSync(join(root,"manifest.json"),"utf8")).hostApi,7);
       mkdirSync(join(root,"sdcard/anim/a"),{recursive:true});
       writeFileSync(join(root,"sdcard/config.txt"),"# test");
       writeFileSync(join(root,"sdcard/anim/a/1.espimg"),"123456789");

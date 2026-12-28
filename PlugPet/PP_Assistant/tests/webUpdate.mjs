@@ -80,6 +80,14 @@ test("WebUI update checks, stages in background and applies without fetching aga
     assert.equal(update.ready.value,false);
     assert.equal(update.available.value,false);
     assert.equal(update.latest.value,tag);
+    tag = "firmware-main-261207";
+    const list = globalThis.fetch;
+    globalThis.fetch = async (url,opts) => String(url).startsWith("https://api.github.com/")
+      ? list(url,opts) : Response.json({error:"需要更新桌面程序，请打开「检查所有更新」。"},{status:400});
+    await update.checkUpdate(true);
+    assert.equal(update.desktopRequired.value,true);
+    assert.equal(update.ready.value,false);
+    assert.match(update.note.value,/检查所有更新/);
     globalThis.fetch = fetchBefore;
   } finally {
     delete globalThis.window;

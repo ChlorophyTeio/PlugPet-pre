@@ -39,6 +39,30 @@ static class DesktopSession {
         GetWindowThreadProcessId(window,out pid);
         return tray!=null && pid==tray.Id ? window : IntPtr.Zero;
     }
+    internal static string StatusName(string folder) {
+        string path=Path.GetFullPath(folder).TrimEnd('\\','/').ToUpperInvariant();
+        using(var sha=System.Security.Cryptography.SHA256.Create())
+            return @"Local\PlugPet.UpdateStatus."+BitConverter.ToString(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(path))).Replace("-","");
+    }
+    internal static int WebState(int offset) {
+        try {
+            using(var m=System.IO.MemoryMappedFiles.MemoryMappedFile.OpenExisting(StatusName(Root),System.IO.MemoryMappedFiles.MemoryMappedFileRights.Read))
+            using(var view=m.CreateViewAccessor(0,16,System.IO.MemoryMappedFiles.MemoryMappedFileAccess.Read))
+                return view.ReadInt32(offset);
+        } catch(IOException) {return 0;} catch(UnauthorizedAccessException) {return 0;}
+    }
+    internal static void OpenPage(bool firmware) {
+        int port=WebState(0);
+        if(port>0 && port<=65535) {
+            Process.Start("http://127.0.0.1:"+port+(firmware?"/#firmware":"/#updates"));
+            return;
+        }
+        using(var tray=Running("PlugPet.exe")) {
+            // WM_COMMAND identifiers FirmwarePage and Updates in main.cpp.
+            if(tray==null || !PostMessage(TrayWindow(tray),0x111,new IntPtr(firmware?21:17),IntPtr.Zero))
+                throw new IOException("请先启动本目录的 PlugPet 托盘。");
+        }
+    }
     static int Stop() {
         using(var flash=Running("PlugPetFlash.exe"))
         using(var tray=Running("PlugPet.exe"))
@@ -78,6 +102,14 @@ static class DesktopSession {
         Start(resume);
     }
     internal static void Replace(DesktopInstall install) {
+        // A user may enter from the standalone WebUI without a running tray.
+        using(var tray=Running("PlugPet.exe")) {
+            if(tray==null) {
+                if(FindWindow("PlugPetControlCenter",null)!=IntPtr.Zero)
+                    throw new IOException("请先退出另一目录的 PlugPet 托盘。");
+                Start(0);
+            }
+        }
         int resume=Stop();
         try {
             install.Apply(resume);
@@ -107,26 +139,74 @@ sealed class UpdateForm : Form {
     DesktopPackage candidate;
     bool busy, replacing, finished;
 
+    readonly Label[] rows={new Label(),new Label(),new Label(),new Label()};
+    readonly Button refresh=new Button(), firmware=new Button(), web=new Button(), releases=new Button(), local=new Button();
+    string zipPath;
+    void Versions(string latest) {
+        int device=DesktopSession.WebState(8);
+        string[] versions={install.Current,install.HtmlVersion,install.FirmwareVersion,device>0?device.ToString("D6"):""};
+        for(int i=0;i<rows.Length;i++) {
+            rows[i].Text=DesktopInstall.Compare(versions[i],latest);
+            rows[i].ForeColor=rows[i].Text.Contains("→")?Color.FromArgb(111,209,251):Color.Gainsboro;
+        }
+    }
+    void Page(bool device) {
+        try {DesktopSession.OpenPage(device);}
+        catch(Exception ex){detail.Text=ex.Message;}
+    }
     internal UpdateForm(DesktopInstall target) {
         install=target;
-        Text="PlugPet · 桌面更新";
+        Text="PlugPet · 更新中心";
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
         Font=new Font("Microsoft YaHei UI",10);
         BackColor=Color.FromArgb(28,28,28);
         ForeColor=Color.WhiteSmoke;
-        ClientSize=new Size(500,294);
+        ClientSize=new Size(552,436);
         StartPosition=FormStartPosition.CenterScreen;
         FormBorderStyle=FormBorderStyle.FixedDialog;
         MaximizeBox=false;
         title.Font=new Font(Font.FontFamily,15,FontStyle.Bold);
-        title.SetBounds(24,22,452,36);
-        summary.SetBounds(24,66,452,50);
+        title.SetBounds(24,18,504,34);
+        summary.SetBounds(24,58,376,28);
         summary.ForeColor=Color.FromArgb(111,209,251);
-        bar.SetBounds(24,116,452,8);
-        detail.SetBounds(24,141,452,80);
+        string[] labels={"桌面程序与插件","WebUI 页面","随包固件","ESP32 最近上报"};
+        for(int i=0;i<4;i++) {
+            int y=100+i*36;
+            var label=new Label { Text=labels[i] };
+            label.SetBounds(24,y,145,28);
+            rows[i].SetBounds(174,y,235,28);
+            Controls.AddRange(new Control[]{label,rows[i]});
+        }
+        refresh.SetBounds(412,47,116,31);refresh.Text="重新检查";
+        refresh.Click+=delegate{candidate=null;Run();};
+        web.SetBounds(412,129,116,31);web.Text="页面更新";
+        firmware.SetBounds(412,201,116,31);firmware.Text="固件升级";
+        web.Click+=delegate{Page(false);};
+        firmware.Click+=delegate{Page(true);};
+        bar.SetBounds(24,246,504,6);
+        detail.SetBounds(24,270,504,96);
         detail.ForeColor=Color.Gainsboro;
-        primary.SetBounds(339,231,137,39);
-        cancel.SetBounds(224,231,103,39);
+        detail.AutoEllipsis=true;
+        releases.SetBounds(24,376,106,38);releases.Text="发布页";
+        releases.Click+=delegate{
+            try {Process.Start("https://github.com/"+DesktopPackage.Repo+"/releases/latest");}
+            catch(Exception e){detail.Text=e.Message;}
+        };
+        local.SetBounds(139,376,120,38);local.Text="选择本地包";
+        local.Click+=delegate{
+            if(candidate==null || busy) return;
+            using(var pick=new OpenFileDialog {Filter="PlugPet Windows x64 (*.zip)|*.zip",Title="选择正式版 "+candidate.Version+" 完整包"}) {
+                if(pick.ShowDialog(this)==DialogResult.OK) {zipPath=pick.FileName;Run();}
+            }
+        };
+        foreach(var button in new[]{refresh,web,firmware,releases,local}) {
+            button.FlatStyle=FlatStyle.Flat;
+            button.FlatAppearance.BorderSize=0;
+            button.BackColor=Color.FromArgb(49,52,54);
+            Controls.Add(button);
+        }
+        primary.SetBounds(386,376,142,38);
+        cancel.SetBounds(277,376,100,38);
         primary.FlatStyle=cancel.FlatStyle=FlatStyle.Flat;
         primary.FlatAppearance.BorderSize=cancel.FlatAppearance.BorderSize=0;
         primary.BackColor=Color.FromArgb(0,112,166);
@@ -144,7 +224,11 @@ sealed class UpdateForm : Form {
     }
     async void Run() {
         if(busy) return;
+        if(candidate!=null && MessageBox.Show(this,"安装 "+candidate.Version+" 并重启程序？请先保存编辑、断开设备并停止投屏。用户配置与素材将保留，ESP32 不会自动刷写。","确认安装",MessageBoxButtons.OKCancel,MessageBoxIcon.Information)!=DialogResult.OK){zipPath=null;return;}
         busy=true;
+        refresh.Visible=false;
+        local.Visible=false;
+        web.Enabled=firmware.Enabled=candidate==null && !install.Pending;
         request=new CancellationTokenSource();
         var token=request.Token;
         primary.Enabled=false;
@@ -163,24 +247,21 @@ sealed class UpdateForm : Form {
             }
             string current=install.Current;
             if(candidate==null) {
-                title.Text="正在检查桌面更新";
-                summary.Text="本机 "+current+"    ·    GitHub 正式版";
-                detail.Text="仅在检查和安装期间运行更新器。";
-                candidate=await Task.Run(()=>DesktopPackage.Latest(current,token));
+                title.Text="正在检查所有更新";
+                summary.Text="正在查询 GitHub 正式版…";
+                detail.Text="只检查版本，不会自动安装或占用设备串口。";
+                Versions("");
+                var latest=await Task.Run(()=>DesktopPackage.Stable(token));
                 token.ThrowIfCancellationRequested();
-                if(candidate==null) {
-                    title.Text="暂无更新";
-                    detail.Text="没有比本机更高的 Windows 正式版。";
-                    finished=true;
-                } else {
-                    title.Text="发现新版 PlugPet";
-                    summary.Text=current+"   →   "+candidate.Version+"      ·      Windows x64"+
-                        (candidate.Size>0?String.Format("    {0:F1} MiB",candidate.Size/1048576.0):"");
-                    detail.Text="请先保存编辑并断开设备。安装后将重启托盘并恢复正在运行的模块。\n保留设置、配对和素材，不刷写 ESP32。";
-                }
+                Versions(latest.Version);
+                summary.Text="正式版 "+latest.Version+"     ·     检查时间 "+DateTime.Now.ToString("HH:mm:ss");
+                candidate=String.CompareOrdinal(latest.Version,current)>0?latest:null;
+                title.Text=candidate==null?"检查完成":"发现桌面更新";
+                detail.Text=(candidate==null?"桌面程序无需升级。":"桌面更新包含插件、WebUI 和随包固件，保留个人配置及素材。")+
+                    "\nESP32 需单独升级。未读取时，请在 WebUI 连接设备后重新检查。";
                 return;
             }
-            title.Text="正在下载 "+candidate.Version;
+            title.Text=(zipPath==null?"正在下载 ":"正在读取本地包 ")+candidate.Version;
             detail.Text="下载和校验期间可以取消，当前程序继续运行。";
             bar.Style=ProgressBarStyle.Continuous;
             bar.Value=0;
@@ -190,7 +271,12 @@ sealed class UpdateForm : Form {
                 summary.Text=percent+"%  ·  Windows x64";
             });
             install.Begin();
-            await Task.Run(()=>candidate.Download(install.Archive,((IProgress<int>)progress).Report,token));
+            if(zipPath==null) await Task.Run(()=>candidate.Download(install.Archive,((IProgress<int>)progress).Report,token));
+            else await Task.Run(()=>{
+                var size=new FileInfo(zipPath).Length;
+                DesktopPackage.Check(size>0 && size<=DesktopPackage.Limit && (candidate.Size==0 || size==candidate.Size),"请选择 "+candidate.Version+" 的 Windows 完整包。");
+                File.Copy(zipPath,install.Archive);
+            });
             title.Text="正在校验完整包和发布清单";
             await Task.Run(()=>install.Stage(candidate,token));
             token.ThrowIfCancellationRequested();
@@ -200,6 +286,7 @@ sealed class UpdateForm : Form {
             title.Text="正在安装，请勿关闭电源";
             detail.Text="等待程序安全退出，替换程序文件并重启托盘。";
             await Task.Run(()=>DesktopSession.Replace(install));
+            Versions(candidate.Version);
             title.Text="桌面程序已更新";
             summary.Text="当前版本 "+candidate.Version;
             detail.Text="用户配置和素材已保留。已打开的 WebUI 页面请刷新。";
@@ -210,9 +297,13 @@ sealed class UpdateForm : Form {
             var response=we==null?null:we.Response as HttpWebResponse;
             string reason=response!=null && ((int)response.StatusCode==403 || (int)response.StatusCode==429)
                 ?"GitHub 限制了请求，请稍后重试。":e.Message;
+            if(we!=null && response==null && !token.IsCancellationRequested)
+                reason="连接 GitHub 失败，请检查 Windows 系统代理、网络和系统时间。"+we.Message;
             detail.Text=token.IsCancellationRequested?"未替换程序文件。":reason;
-            summary.Text="PlugPet   ·   Windows x64";
-            candidate=null;
+            summary.Text=candidate==null?"PlugPet   ·   Windows x64":"目标版本 "+candidate.Version;
+            if(candidate!=null && !replacing && !token.IsCancellationRequested && (we!=null || zipPath!=null))
+                detail.Text+="\n可从发布页下载 "+candidate.Version+" 的 ZIP，点击「选择本地包」校验安装。";
+            else candidate=null;
         } finally {
             try {install.Clean();} catch(IOException) {} catch(UnauthorizedAccessException) {}
             busy=replacing=false;
@@ -221,7 +312,10 @@ sealed class UpdateForm : Form {
             primary.Enabled=cancel.Enabled=true;
             cancel.Visible=!finished;
             cancel.Text="关闭";
-            primary.Text=finished?"完成":candidate!=null?"一键更新":"重试";
+            zipPath=null;
+            refresh.Visible=local.Visible=candidate!=null && !finished;
+            web.Enabled=firmware.Enabled=!install.Pending;
+            primary.Text=finished?"完成":candidate!=null?"一键更新":"重新检查";
         }
     }
 }

@@ -16,6 +16,7 @@ export const ready = ref(false);
 export const releases = "https://github.com/yukModule/PlugPet/releases";
 type Entry = {tag_name:string; draft:boolean; prerelease:boolean; assets:{name:string;size:number;digest:string}[]};
 type Result = {done:boolean; backup?:boolean; staged?:string; tag?:string; busy?:boolean; canApply?:boolean};
+export const desktopRequired=ref(false);
 const AUTO_KEY = "plugpet.update.webui.auto";
 export const autoInstall = ref(storageGet(AUTO_KEY) !== "0");
 const update = (action:string, args={}) => bridge<Result>("webUpdate",{action,...args});
@@ -69,6 +70,7 @@ export async function initUpdate(blocker:() => boolean = () => false) {
 
 async function pull(entry:Entry) {
   if (pulling) return;
+  desktopRequired.value=false;
   pulling = true;
   syncWorking();
   const number = tagVersion(entry.tag_name);
@@ -89,7 +91,8 @@ async function pull(entry:Entry) {
   } catch (e) {
     if (!ready.value) {
       available.value = true;
-      note.value = "新版本拉取失败，稍后会自动重试。" + String(e);
+      desktopRequired.value=/需要更新桌面程序|完整包升级服务/.test(String(e));
+      note.value = desktopRequired.value ? "新版页面需要配套的桌面程序。点击「检查所有更新」安装完整版本。" : "新版本拉取失败，稍后会自动重试。" + String(e);
     }
   } finally {
     pulling = false;
@@ -106,6 +109,7 @@ export async function checkUpdate(force = false) {
   if (checking || pulling || applying || !localHost) return;
   try { localStorage.setItem("plugpet.update.webui.channel",channel.value); } catch {}
   if (channel.value === "main" && latest.value.startsWith("firmware-pre-")) clearCandidate();
+  desktopRequired.value=false;
   checking = true;
   lastCheck = Date.now();
   syncWorking();

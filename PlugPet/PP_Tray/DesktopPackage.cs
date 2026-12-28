@@ -120,13 +120,17 @@ sealed class DesktopPackage {
             try {Fetch("https://api.github.com/repos/"+Repo+"/releases/latest",bytes,2000000,null,cancel);}
             catch(WebException ex) {
                 using(var res=ex.Response as HttpWebResponse) {
-                    if(res==null || ((int)res.StatusCode!=403 && (int)res.StatusCode!=429)) throw;
+                    if(res!=null && (int)res.StatusCode!=403 && (int)res.StatusCode!=429 && (int)res.StatusCode<500) throw;
                 }
                 cancel.ThrowIfCancellationRequested();
                 return PublicRelease(current,cancel);
             }
             return Parse(Encoding.UTF8.GetString(bytes.ToArray()),current);
         }
+    }
+    // The desktop package is also the source for the matching HTML and bundled BIN.
+    internal static DesktopPackage Stable(CancellationToken cancel) {
+        return Latest("000101",cancel);
     }
     internal void Download(string path,Action<int> progress,CancellationToken cancel) {
         using(var output=new FileStream(path,FileMode.CreateNew,FileAccess.Write,FileShare.None))
@@ -156,6 +160,35 @@ sealed class DesktopInstall {
         ValidatePaths();
     }
     internal string Archive {get{return Path.Combine(work,"package.tmp");}}
+    internal string HtmlVersion {
+        get {
+            string path=Target("PP_Assistant.html");
+            if(!File.Exists(path)) return "";
+            using(var file=File.OpenText(path)) {
+                var buf=new char[8192];
+                return Regex.Match(new string(buf,0,file.ReadBlock(buf,0,buf.Length)),
+                    "name=\\\"plugpet-version\\\" content=\\\"([0-9]{6})\\\"").Groups[1].Value;
+            }
+        }
+    }
+    internal string FirmwareVersion {
+        get {
+            string path=Target("PP_Firmware/firmware.bin");
+            if(!File.Exists(path)) return "";
+            using(var file=File.OpenRead(path)) {
+                var buf=new byte[32];
+                file.Position=48;
+                if(file.Read(buf,0,buf.Length)!=buf.Length) return "";
+                return Regex.Match(Encoding.ASCII.GetString(buf),"^ppnet-([0-9]{6})\\x00").Groups[1].Value;
+            }
+        }
+    }
+    internal static string Compare(string current,string latest) {
+        if(!DesktopPackage.Valid(current)) return "未读取";
+        if(!DesktopPackage.Valid(latest)) return current;
+        int order=String.CompareOrdinal(current,latest);
+        return current+(order<0 ? "  →  "+latest : order>0 ? "  高于正式版" : "  已是最新");
+    }
     internal bool Pending {get{return File.Exists(journal);}}
     internal int Resume {get{return int.Parse(File.ReadAllText(journal));}}
     static void Check(bool ok,string message) {DesktopPackage.Check(ok,message);}
